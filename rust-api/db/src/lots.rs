@@ -49,6 +49,33 @@ pub fn rebuild_lots(
     account_id: i32,
     security_id: i32,
 ) -> Result<(), Error> {
+    let splits = pair_splits(sql, book_id, account_id, security_id)?;
+    rebuild_from(sql, book_id, account_id, security_id, &splits)
+}
+
+/// The lots and allocations that a rebuild of the pair would write, with
+/// nothing written. The ledger audit compares them with the stored rows.
+pub fn replay_pair(
+    sql: &impl Sql,
+    book_id: i32,
+    account_id: i32,
+    security_id: i32,
+) -> Result<ledger_core::lots::ReplayResult, Error> {
+    Ok(replay_lots(&pair_splits(
+        sql,
+        book_id,
+        account_id,
+        security_id,
+    )?))
+}
+
+/// The investment splits of one pair in replay order.
+fn pair_splits(
+    sql: &impl Sql,
+    book_id: i32,
+    account_id: i32,
+    security_id: i32,
+) -> Result<Vec<ReplaySplit>, Error> {
     // A stock split has no account and applies to every account that holds
     // the security, so it is read with this account's own rows.
     let query = format!(
@@ -72,8 +99,7 @@ pub fn rebuild_lots(
         String,
     );
     let rows: Vec<SplitRow> = sql.query(&query, &params![book_id, security_id, account_id])?;
-    let splits = rows
-        .into_iter()
+    rows.into_iter()
         .map(
             |(
                 id,
@@ -99,15 +125,23 @@ pub fn rebuild_lots(
                 })
             },
         )
-        .collect::<Result<Vec<_>, Error>>()?;
+        .collect::<Result<Vec<_>, Error>>()
+}
 
+fn rebuild_from(
+    sql: &impl Sql,
+    book_id: i32,
+    account_id: i32,
+    security_id: i32,
+    splits: &[ReplaySplit],
+) -> Result<(), Error> {
     // Allocations cascade from lots, so deleting the lots clears both.
     sql.execute(
         "DELETE FROM investment_lots WHERE book_id = ?1 AND account_id = ?2 AND security_id = ?3",
         &params![book_id, account_id, security_id],
     )?;
 
-    let result = replay_lots(&splits);
+    let result = replay_lots(splits);
     if result.lots.is_empty() {
         return Ok(());
     }

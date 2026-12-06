@@ -1,5 +1,7 @@
 "use client";
 
+import { useMarkModalTouched } from "@/components/ui/Modal";
+import { useCombobox } from "@/components/ui/useCombobox";
 import { useState, useRef, useEffect, useId, useMemo } from "react";
 import { cn } from "@/lib/utils";
 import { ACCOUNT_TYPE_LABELS, buildCategoryLabelMap } from "@/lib/wasm-client";
@@ -32,7 +34,7 @@ interface AccountAutocompleteProps {
 export function AccountAutocomplete({
   accounts,
   value,
-  onChange,
+  onChange: onChangeProp,
   label,
   labelHidden,
   placeholder = "Search for an account...",
@@ -45,12 +47,15 @@ export function AccountAutocomplete({
   size = "default",
   warning = false,
 }: AccountAutocompleteProps) {
+  // A pick from the list or the calendar fires no DOM input event, so it
+  // tells an open Modal that a field changed (`confirmDiscard`).
+  const markTouched = useMarkModalTouched();
+  const onChange = ((...args: Parameters<typeof onChangeProp>) => {
+    markTouched();
+    return onChangeProp(...args);
+  }) as typeof onChangeProp;
   const isCompact = size === "compact";
   const [searchTerm, setSearchTerm] = useState<string | null>(null);
-  const [isOpen, setIsOpen] = useState(false);
-  const [highlightedIndex, setHighlightedIndex] = useState(0);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const dropdownRef = useRef<HTMLDivElement>(null);
   const reactId = useId();
   const inputId = `account-autocomplete-${reactId}`;
 
@@ -192,6 +197,16 @@ export function AccountAutocomplete({
     [groupedAccounts]
   );
 
+  // The ref callback apart: a value given to `ref` counts as a ref, and
+  // the rest of the result is read while the component renders.
+  const { setInputElement, ...combobox } = useCombobox({
+    items: flatAccounts,
+    onSelect: (account) => onChange(account.id),
+    // The search ends with the list; the field shows the account again.
+    onClose: () => setSearchTerm(null),
+  });
+  const { isOpen, highlightedIndex, setHighlightedIndex } = combobox;
+
   // When search term changes, highlight the first account that directly matched
   // (skip context-only parents that were added for hierarchy visibility)
   const prevSearchRef = useRef(searchTerm);
@@ -206,61 +221,7 @@ export function AccountAutocomplete({
     if (firstMatch >= 0 && firstMatch !== highlightedIndex) {
       setHighlightedIndex(firstMatch);
     }
-  }, [flatAccounts, highlightedIndex, matchedIds, searchTerm]);
-
-  useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (
-        dropdownRef.current &&
-        !dropdownRef.current.contains(event.target as Node) &&
-        inputRef.current &&
-        !inputRef.current.contains(event.target as Node)
-      ) {
-        setIsOpen(false);
-      }
-    };
-
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (!isOpen && e.key !== "Escape") {
-      setIsOpen(true);
-      return;
-    }
-
-    switch (e.key) {
-      case "ArrowDown":
-        e.preventDefault();
-        setHighlightedIndex((prev) =>
-          prev < flatAccounts.length - 1 ? prev + 1 : prev
-        );
-        break;
-      case "ArrowUp":
-        e.preventDefault();
-        setHighlightedIndex((prev) => (prev > 0 ? prev - 1 : 0));
-        break;
-      case "Enter":
-        if (e.metaKey || e.ctrlKey) {
-          setIsOpen(false);
-          setSearchTerm(null);
-          return; // Let event propagate to form handler
-        }
-        e.preventDefault();
-        if (flatAccounts[highlightedIndex]) {
-          onChange(flatAccounts[highlightedIndex].id);
-          setIsOpen(false);
-          setSearchTerm(null);
-        }
-        break;
-      case "Escape":
-        e.preventDefault();
-        setIsOpen(false);
-        setSearchTerm(null);
-        break;
-    }
-  };
+  }, [flatAccounts, highlightedIndex, matchedIds, searchTerm, setHighlightedIndex]);
 
   return (
     <div className={cn("relative", className)}>
@@ -283,7 +244,7 @@ export function AccountAutocomplete({
       )}
       <div className="relative">
         <input
-          ref={inputRef}
+          ref={setInputElement}
           id={inputId}
           type="text"
           className={cn(
@@ -297,24 +258,17 @@ export function AccountAutocomplete({
           autoComplete="off"
           spellCheck={false}
           value={searchTerm ?? (selectedAccount ? buildAccountDisplay(selectedAccount, "input") : "")}
+          {...combobox.inputProps}
           onChange={(e) => {
             setSearchTerm(e.target.value);
-            setIsOpen(true);
+            combobox.open();
           }}
-          onFocus={() => setIsOpen(true)}
-          onBlur={() => {
-            // Delay closing to allow click events on dropdown items to fire
-            setTimeout(() => {
-              setIsOpen(false);
-              setSearchTerm(null);
-            }, 200);
-          }}
-          onKeyDown={handleKeyDown}
           style={{ paddingRight: selectedAccount && allowClear && searchTerm === null ? "2rem" : undefined }}
         />
         {selectedAccount && allowClear && searchTerm === null && (
           <button
             type="button"
+            aria-label={label ? `Clear ${label}` : "Clear account"}
             className="absolute inset-y-0 right-0 flex items-center pr-2 text-fg-tertiary hover:text-fg-secondary"
             onClick={(e) => {
               e.stopPropagation();
@@ -322,7 +276,7 @@ export function AccountAutocomplete({
               setSearchTerm(null);
             }}
           >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
             </svg>
           </button>
@@ -331,7 +285,8 @@ export function AccountAutocomplete({
 
       {isOpen && (
         <div
-          ref={dropdownRef}
+          {...combobox.listboxProps}
+          aria-label={`${label ?? "Account"} options`}
           className={cn(
             "absolute z-50 w-full min-w-[16rem] bg-surface-elevated rounded-lg border border-border shadow-lg max-h-80 overflow-y-auto",
             dropUp ? "bottom-full mb-1" : "mt-1"
@@ -343,8 +298,11 @@ export function AccountAutocomplete({
             </div>
           ) : (
             groupedAccounts.map((group) => (
-              <div key={group.type}>
-                <div className="px-3 py-1.5 text-xs font-semibold text-fg-secondary uppercase bg-surface-secondary sticky top-0">
+              <div key={group.type} role="group" aria-label={group.label}>
+                <div
+                  aria-hidden="true"
+                  className="px-3 py-1.5 text-xs font-semibold text-fg-secondary uppercase bg-surface-secondary sticky top-0"
+                >
                   {group.label}
                 </div>
                 {group.accounts.map((account) => {
@@ -355,7 +313,7 @@ export function AccountAutocomplete({
                   return (
                     <button
                       key={account.id}
-                      type="button"
+                      {...combobox.optionProps(globalIdx)}
                       className={cn(
                         "w-full text-left px-3 py-2 text-sm transition-colors",
                         isHighlighted && "bg-accent-subtle",
@@ -363,12 +321,6 @@ export function AccountAutocomplete({
                         !isHighlighted && !isSelected && "hover:bg-surface-tertiary",
                         account.parentId && "pl-6"
                       )}
-                      onClick={() => {
-                        onChange(account.id);
-                        setIsOpen(false);
-                        setSearchTerm(null);
-                      }}
-                      onMouseEnter={() => setHighlightedIndex(globalIdx)}
                     >
                       <div className="flex items-center justify-between">
                         <div className="flex-1">

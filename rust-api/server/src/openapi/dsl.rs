@@ -8,15 +8,12 @@
 //! document keeps it.
 
 use serde_json::Value;
-use utoipa::{
-    Number,
-    openapi::{
-        RefOr,
-        extensions::Extensions,
-        schema::{
-            AnyOfBuilder, ArrayBuilder, KnownFormat, ObjectBuilder, Ref, Schema, SchemaFormat,
-            SchemaType, Type,
-        },
+use utoipa::openapi::{
+    RefOr,
+    extensions::Extensions,
+    schema::{
+        AnyOfBuilder, ArrayBuilder, KnownFormat, ObjectBuilder, Ref, Schema, SchemaFormat,
+        SchemaType, Type,
     },
 };
 
@@ -92,10 +89,6 @@ pub(super) fn object(properties: Vec<(&str, S, bool)>) -> S {
 pub(super) trait Refine: Sized {
     fn describe(self, text: &str) -> Self;
     fn format(self, format: KnownFormat) -> Self;
-    fn exclusive_minimum(self, value: i64) -> Self;
-    fn minimum(self, value: i64) -> Self;
-    fn min_length(self, value: usize) -> Self;
-    fn min_items(self, value: usize) -> Self;
     fn constant(self, value: Value) -> Self;
 }
 
@@ -104,10 +97,6 @@ fn object_mut<'a>(schema: &'a mut S, keyword: &str) -> &'a mut utoipa::openapi::
         RefOr::T(Schema::Object(object)) => object,
         _ => panic!("{keyword} applies to a typed schema only"),
     }
-}
-
-fn number(value: i64) -> Number {
-    Number::Int(isize::try_from(value).expect("a schema bound fits in isize"))
 }
 
 impl Refine for S {
@@ -125,29 +114,6 @@ impl Refine for S {
 
     fn format(mut self, format: KnownFormat) -> Self {
         object_mut(&mut self, "format").format = Some(SchemaFormat::KnownFormat(format));
-        self
-    }
-
-    fn exclusive_minimum(mut self, value: i64) -> Self {
-        object_mut(&mut self, "exclusiveMinimum").exclusive_minimum = Some(number(value));
-        self
-    }
-
-    fn minimum(mut self, value: i64) -> Self {
-        object_mut(&mut self, "minimum").minimum = Some(number(value));
-        self
-    }
-
-    fn min_length(mut self, value: usize) -> Self {
-        object_mut(&mut self, "minLength").min_length = Some(value);
-        self
-    }
-
-    fn min_items(mut self, value: usize) -> Self {
-        match &mut self {
-            RefOr::T(Schema::Array(array)) => array.min_items = Some(value),
-            _ => panic!("minItems applies to an array only"),
-        }
         self
     }
 

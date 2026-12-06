@@ -494,6 +494,82 @@ describe("Plaid sync HTTP parity", () => {
     expect((await stagedRows()).map((staged) => staged.plaidTransactionId)).toEqual(["chk-1"]);
   });
 
+  // The cursor belongs to the connection, not to one account. A sync drops
+  // the rows of an account that has no mapping and moves the cursor past
+  // them, so a mapping made later must fetch the recent rows again.
+  it("stages the recent rows of an account that is mapped after a sync, once", async () => {
+    const { checking, checkingLink, token, path } = await connection({ syncCursor: "cursor-0" });
+    const food = await createAccount({ name: "Food", type: "expense" });
+    const savings = await createAccount({ name: "Savings", type: "asset" });
+    const local = await createTransactionWithSplits({ date: daysAgo(20), splits: [{ accountId: checking.id, amount: -500 }, { accountId: food.id, amount: 500 }] });
+    // A link and a pending row on the mapped account, from earlier syncs.
+    await createPlaidReconciliation({
+      plaidAccountLinkId: checkingLink.id, plaidTransactionId: "chk-matched", date: daysAgo(20), amountCents: 500,
+      name: "Matched", resolutionStatus: "matched", reviewReason: "plaid_modified", matchedTransactionId: local.id,
+    });
+    await createPlaidReconciliation({ plaidAccountLinkId: checkingLink.id, plaidTransactionId: "chk-pending", date: daysAgo(3), amountCents: 700, name: "Pending" });
+    const savingsItem = plaidItem({ transaction_id: "sav-1", account_id: "plaid-unmapped", amount: 42, name: "Interest", date: daysAgo(2) });
+
+    // The sync drops the row of the account that has no mapping.
+    plaid.reply("access-1", "cursor-0", page({ added: [savingsItem], next_cursor: "cursor-1" }));
+    expect((await sync(path)).synced).toEqual({ added: 0, modified: 0, removed: 0 });
+    const before = await stagedRows();
+    expect(before.map((staged) => staged.plaidTransactionId)).toEqual(["chk-matched", "chk-pending"]);
+
+    const mapped = await client.request(`/api/b/1/sync/tokens/${token.id}/accounts`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ assignments: [{ plaidAccountId: "plaid-unmapped", counterpoiseAccountId: savings.id }] }),
+    });
+    expect(mapped.status).toBe(200);
+    const flags = async () => Object.fromEntries((await rows<{ plaidAccountId: string; backfillPending: boolean }>(
+      "SELECT plaid_account_id, backfill_pending FROM plaid_accounts ORDER BY id")).map((link) => [link.plaidAccountId, link.backfillPending]));
+    expect(await flags()).toEqual({ "plaid-checking": false, "plaid-card": false, "plaid-unmapped": true });
+
+    // From the start, Plaid has every row of the connection. The rows of
+    // the checking account are already staged, with other values here, so
+    // a write to them would show.
+    plaid.reply("access-1", null, page({
+      added: [
+        plaidItem({ transaction_id: "chk-matched", amount: 9, name: "Changed", date: daysAgo(1) }),
+        plaidItem({ transaction_id: "chk-pending", amount: 9, name: "Changed", date: daysAgo(1) }),
+        savingsItem,
+        plaidItem({ transaction_id: "sav-old", account_id: "plaid-unmapped", date: daysAgo(30) }),
+        plaidItem({ transaction_id: "sav-pending", account_id: "plaid-unmapped", pending: true }),
+      ],
+      next_cursor: "cursor-start",
+    }));
+    plaid.reply("access-1", "cursor-1", page({ next_cursor: "cursor-2" }));
+    plaid.requests.length = 0;
+    const result = await sync(path);
+    expect(result).toMatchObject({ synced: { added: 1, modified: 0, removed: 0 }, pendingCount: 2, reviewCount: 1 });
+    expect(plaid.requests.map((body) => body.cursor ?? null)).toEqual([null, "cursor-1"]);
+    const after = await stagedRows();
+    expect(after.slice(0, 2)).toEqual(before);
+    expect(after.slice(2)).toEqual([expect.objectContaining({
+      plaidTransactionId: "sav-1", plaidAccountLinkId: expect.any(Number), amountCents: 4200, resolutionStatus: "pending", reviewReason: null,
+    })]);
+    expect((await rows<PlaidToken>("SELECT * FROM plaid_tokens ORDER BY id"))[0].syncCursor).toBe("cursor-2");
+    expect(await flags()).toEqual({ "plaid-checking": false, "plaid-card": false, "plaid-unmapped": false });
+    const queue = await (await client.request("/api/b/1/sync/reconcile?limit=500")).json() as { items: Array<{ plaidTransactionId: string }> };
+    expect(queue.items.filter((item) => item.plaidTransactionId === "sav-1")).toHaveLength(1);
+
+    // The next sync fetches only the changes, and keeps each row as it is.
+    plaid.reply("access-1", "cursor-2", page({ next_cursor: "cursor-3" }));
+    plaid.requests.length = 0;
+    expect((await sync(path)).synced).toEqual({ added: 0, modified: 0, removed: 0 });
+    expect(plaid.requests.map((body) => body.cursor ?? null)).toEqual(["cursor-2"]);
+    expect(await stagedRows()).toEqual(after);
+
+    // A move of a mapping to another account drops no rows, so it asks for no backfill.
+    const other = await createAccount({ name: "Other Checking", type: "asset" });
+    const moved = await client.request(`/api/b/1/sync/tokens/${token.id}/accounts`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ assignments: [{ plaidAccountId: "plaid-checking", counterpoiseAccountId: other.id }] }),
+    });
+    expect(moved.status).toBe(200);
+    expect(await flags()).toEqual({ "plaid-checking": false, "plaid-card": false, "plaid-unmapped": false });
+  });
+
   it("matches pending rows to transactions through the payees of earlier matches", async () => {
     const { checking, card, checkingLink, cardLink, path } = await connection({ syncCursor: "cursor-0" });
     const food = await createAccount({ name: "Food", type: "expense" });

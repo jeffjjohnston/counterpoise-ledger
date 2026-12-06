@@ -76,6 +76,18 @@ no `investmentSplits` key, and the update route keeps the investment splits
 that the transaction has. Before this rule, a save from investment mode
 deleted the splits that the form did not show.
 
+A transaction with one investment split opens in investment mode only when
+the save of the restored fields writes the same ledger splits and the same
+investment split again (`investmentSaveKeeps()`, with
+`buildInvestmentEntry()`, the builder that `useInvestmentEntry` saves with).
+Investment mode writes the cash leg to the cash account of the investment
+account. An imported trade can have its cash leg in another account, for
+example `Buy CCC from Checking` in `tests/fixtures/moneydance-edge-cases.json`.
+A save from investment mode moved that leg to the brokerage cash account.
+Such a transaction now opens in journal mode, and so
+does any other transaction with investment splits that investment mode
+cannot write again unchanged.
+
 The update route refuses splits that leave out the investment account of a
 stored investment split, when the request sends no `investmentSplits`. The
 investment cash child counts as its parent, because a dividend stores the
@@ -163,6 +175,14 @@ catches a rebuild that *fails*. A rebuild that succeeds and is wrong — say
 from a bug in the replay engine — starts up cleanly and serves incorrect cost
 basis and realized gains with no error anywhere, which no automated signal
 here can distinguish from a correct one.
+
+The cost basis of a partial sell and the proceeds of each allocation are
+`a × b / c` with cents and micros, a product that passes 2^53 for a large lot.
+`mul_div_round()` in `rust-api/core/src/accounting.rs` computes them in `i128`
+with `Math.round` ties; `f64` lost a cent there. The daily ledger audit
+compares the stored lots with a new replay, so a stored lot that an older
+build wrote a cent off shows on the status page until a write to its pair
+rebuilds it (or `ledger-cli rebuild-lots --force`).
 
 Short positions (sell-to-open) are **not** modeled — the `action` enum has no
 open/close discriminator, `rust-api/core/src/investments.rs` skips positions

@@ -68,6 +68,9 @@ vi.mock("@/components/transactions/TransactionForm", () => ({
 }));
 
 vi.mock("@/components/ui/Modal", () => ({
+  // The controls call it to report a pick; the mock has no dialog to tell.
+  useMarkModalTouched: () => () => {},
+  isModalOpen: () => false,
   Modal: ({
     isOpen,
     title,
@@ -109,6 +112,48 @@ describe("PayeeDetailPage", () => {
     payee: { id: 1, bookId: 1, name: "Blue Bottle", createdAt: new Date() },
     splits: [],
     investmentSplits: [],
+  });
+
+  it("lets a writer correct a conflicting name and save a payee with history", async () => {
+    let name = "Blue Bottle";
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/b/1/payees/1") {
+        if (init?.method === "PATCH") {
+          if (JSON.parse(String(init.body)).name === "Taken") {
+            return Response.json({ error: "A payee with this name already exists in this book" }, { status: 409 });
+          }
+          name = "Blue Bottle Coffee";
+          return Response.json({ id: 1, bookId: 1, name, createdAt: "2026-01-01T00:00:00Z" });
+        }
+        return Response.json({ id: 1, name, transactionCount: 1 });
+      }
+      if (url.startsWith("/api/b/1/transactions?")) {
+        return Response.json({ transactions: [buildTransaction(101)], totalCount: 1 });
+      }
+      return Response.json([]);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<PayeeDetailPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Rename" }));
+    const field = screen.getByRole("textbox", { name: "Payee name" });
+    expect(field).toHaveValue("Blue Bottle");
+    const save = screen.getByRole("button", { name: "Save" });
+    fireEvent.change(field, { target: { value: "   " } });
+    expect(save).toBeDisabled();
+    fireEvent.change(field, { target: { value: "  Blue   Bottle " } });
+    expect(save).toBeDisabled();
+    fireEvent.change(field, { target: { value: "Taken" } });
+    fireEvent.click(save);
+    expect(await screen.findByRole("alert")).toHaveTextContent("already exists");
+    expect(field).toHaveValue("Taken");
+    fireEvent.change(field, { target: { value: "Blue  Bottle Coffee" } });
+    fireEvent.click(save);
+    expect(await screen.findByRole("heading", { name: "Blue Bottle Coffee" })).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith("/api/b/1/payees/1", expect.objectContaining({
+      method: "PATCH", body: JSON.stringify({ name: "Blue  Bottle Coffee" }),
+    }));
+    expect(screen.getByText("1 transaction")).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Payee name" })).not.toBeInTheDocument();
   });
 
   it("opens the edit transaction modal when a transaction row is clicked", async () => {

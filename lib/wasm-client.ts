@@ -31,6 +31,8 @@ function call<T>(operation: string, args: unknown[]): T {
 
 const wrap = (operation: string) => (...args: unknown[]) => call(operation, args);
 
+export const normalizePayeeName = (name: string) => call<string>("normalizePayeeName", [name]);
+
 export const validateSplits = wrap("validateSplits") as Accounting["validateSplits"];
 const MAX_I64 = 9_223_372_036_854_775_807n;
 export const getInvestmentGrossAmountCents: Accounting["getInvestmentGrossAmountCents"] = (shares, price) => {

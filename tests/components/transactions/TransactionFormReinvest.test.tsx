@@ -126,7 +126,7 @@ describe("TransactionForm Dividend Reinvest", () => {
     );
     fireEvent.focus(screen.getByLabelText("Security"));
     const option = await waitFor(() => {
-      const found = screen.getAllByRole("button").find((button) => button.textContent?.includes("ACME"));
+      const found = screen.getAllByRole("option").find((button) => button.textContent?.includes("ACME"));
       expect(found).toBeDefined();
       return found!;
     });

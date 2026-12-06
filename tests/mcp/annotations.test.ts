@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import manifest from "@/rust-api/server/mcp-tools.json";
+import { nonEmpty } from "@/tests/helpers/non-empty";
 
 type ToolAnnotations = {
   readOnlyHint?: boolean;
@@ -76,6 +77,7 @@ const EXPECTED_ANNOTATIONS: Record<string, ToolAnnotations> = {
   list_payees: READ,
   get_payee: READ,
   create_payee: CREATE,
+  update_payee: UPDATE,
   delete_payee: DESTRUCTIVE,
   create_issue_report: CREATE,
   list_issue_reports: READ,
@@ -116,7 +118,7 @@ describe("tool annotations", () => {
     expect(registeredNames).toEqual(expectedNames);
   });
 
-  it.each(Object.entries(EXPECTED_ANNOTATIONS))(
+  it.each(nonEmpty(Object.entries(EXPECTED_ANNOTATIONS)))(
     "assigns %s its expected preset",
     (name, expected) => {
       const tool = tools.find((t) => t.name === name);

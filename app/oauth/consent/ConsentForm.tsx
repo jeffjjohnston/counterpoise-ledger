@@ -3,6 +3,12 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { apiGet, apiPost, toMessage } from "@/lib/api-client";
+import {
+  CredentialLimitsFields,
+  NO_LIMITS,
+  limitsError,
+  type CredentialLimits,
+} from "@/components/account/CredentialLimitsFields";
 
 /** What `GET /api/oauth/consent` gives for a request that passed the checks. */
 export type ConsentDetails = {
@@ -19,6 +25,8 @@ export type ConsentDetails = {
   loopbackOnly: boolean;
   username: string | null;
   server: string;
+  /** The books of the user, to limit the connection to. */
+  books: { id: number; name: string; role: string }[];
 };
 
 /** A decision: the page goes to the app's redirect URI. */
@@ -83,6 +91,7 @@ export function ConsentForm({
   const [departure, setDeparture] = useState<Departure | null>(null);
   const [stalled, setStalled] = useState(false);
   const [deciding, setDeciding] = useState(false);
+  const [limits, setLimits] = useState<CredentialLimits>(NO_LIMITS);
   const leaving = departure !== null;
 
   useEffect(() => {
@@ -117,9 +126,18 @@ export function ConsentForm({
 
   const decide = async (approve: boolean) => {
     setError("");
+    const invalid = approve ? limitsError(limits) : null;
+    if (invalid) {
+      setError(invalid);
+      return;
+    }
     setDeciding(true);
     try {
-      const data = await apiPost<Redirect | Refused>("/api/oauth/consent", { query, approve });
+      const data = await apiPost<Redirect | Refused>("/api/oauth/consent", {
+        query,
+        approve,
+        ...(approve ? { bookIds: limits.bookIds, readOnly: limits.readOnly } : {}),
+      });
       if ("returnTo" in data) {
         setRefused(data);
         setDeciding(false);
@@ -203,10 +221,17 @@ export function ConsentForm({
           {details && !refused && !leaving && (
             <div className="space-y-4" data-testid="consent-ready">
               <p className="text-sm text-fg">
-                <strong>{details.client.name}</strong> will be able to read and change the data in
-                every book that you can open, with the Counterpoise MCP tools. Your role in each
-                book still applies.
+                <strong>{details.client.name}</strong> will be able to use the Counterpoise MCP
+                tools in the books that you choose. Your role in each book still applies.
               </p>
+
+              <CredentialLimitsFields
+                books={details.books ?? []}
+                value={limits}
+                onChange={setLimits}
+                idPrefix="consent"
+                disabled={deciding}
+              />
 
               <dl className="text-sm border border-border rounded-lg divide-y divide-border">
                 <div className="flex justify-between gap-4 px-4 py-2">

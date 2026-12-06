@@ -5,6 +5,7 @@ const DAY = 24 * HOUR;
 export type JobName =
   | "backup"
   | "prune"
+  | "ledger-audit"
   | "recurring"
   | "plaid-sync"
   | "price-sync"
@@ -93,6 +94,13 @@ export const JOB_SCHEDULES: Record<
     staleAfterMs: 2 * DAY,
     label: "Backup pruning",
     schedule: "Daily 4am",
+  },
+  // daily 4:30am
+  "ledger-audit": {
+    maxGapMs: 1 * DAY,
+    staleAfterMs: 2 * DAY,
+    label: "Ledger audit",
+    schedule: "Daily 4:30am",
   },
   // monthly on the 1st
   reindex: {

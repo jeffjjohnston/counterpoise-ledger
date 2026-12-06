@@ -169,13 +169,13 @@ test.describe("recurring transactions", () => {
     await accountInputs.nth(0).fill("Groceries");
     // Click the first matching account in the autocomplete dropdown
     const dropdown0 = page.locator(".absolute.z-50").filter({ hasText: "Groceries" }).first();
-    await dropdown0.getByRole("button").filter({ hasText: /Groceries/ }).first().click();
+    await dropdown0.getByRole("option").filter({ hasText: /Groceries/ }).first().click();
 
     // Second split: Checking account (credit)
     await accountInputs.nth(1).click();
     await accountInputs.nth(1).fill("Checking");
     const dropdown1 = page.locator(".absolute.z-50").filter({ hasText: "Checking" }).first();
-    await dropdown1.getByRole("button").filter({ hasText: /Checking/ }).first().click();
+    await dropdown1.getByRole("option").filter({ hasText: /Checking/ }).first().click();
 
     // Fill amounts: debit 150 on first row, credit 150 on second row
     const amountInputs = page.getByPlaceholder("0.00");
@@ -249,8 +249,8 @@ test.describe("recurring transactions", () => {
     await page.goto(`/b/${bookId}/recurring/${rule.id}`);
     await expect(page.getByRole("heading", { name: ruleName })).toBeVisible();
 
-    page.on("dialog", (dialog) => dialog.accept());
     await page.getByRole("button", { name: "Delete" }).click();
+    await page.getByRole("dialog", { name: "Delete recurring rule?" }).getByRole("button", { name: "Delete" }).click();
 
     // The rule no longer exists, so the page it was on must not stay open.
     await expect(page).toHaveURL(new RegExp(`/b/${bookId}/recurring$`));

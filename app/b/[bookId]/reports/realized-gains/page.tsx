@@ -12,7 +12,9 @@ import { formatCurrency, formatDate } from "@/lib/wasm-client";
 import { csvEscape, datedCsvFilename, triggerDownload } from "@/lib/csv";
 import { cn } from "@/lib/utils";
 import { apiGet } from "@/lib/api-client";
-import type { AccountWithBalance } from "@/types";
+import { dateParam, idParam, useQueryUpdate } from "@/lib/url-state";
+import { useSearchParams } from "@/lib/navigation";
+import { useBookAccounts } from "@/components/BookAccountsProvider";
 
 // The tables that the report reads: the sales (investment splits and their
 // transactions), the lots and their allocations (which change with the lots),
@@ -20,8 +22,6 @@ import type { AccountWithBalance } from "@/types";
 const GAINS_TABLES = new Set([
   "investment_splits", "investment_lots", "transactions", "securities", "accounts",
 ]);
-// The investment accounts of the Account filter.
-const ACCOUNT_TABLES = new Set(["accounts"]);
 
 type Term = "short" | "long" | "unknown";
 
@@ -84,15 +84,22 @@ function gainClass(gainCents: number | null): string {
 
 export default function RealizedGainsPage() {
   const bookId = useBookId();
-  const [range, setRange] = useState(currentTaxYear);
-  const [accountId, setAccountId] = useState("");
-  const [accounts, setAccounts] = useState<AccountWithBalance[]>([]);
+  // The range and the account live in the URL, so a reload and Back keep
+  // them. A missing or bad date is the current tax year's.
+  const searchParams = useSearchParams();
+  const updateQuery = useQueryUpdate();
+  const taxYear = currentTaxYear();
+  const range = {
+    startDate: dateParam(searchParams, "from") || taxYear.startDate,
+    endDate: dateParam(searchParams, "to") || taxYear.endDate,
+  };
+  const accountId = String(idParam(searchParams, "accountId") ?? "");
+  const setAccountId = (id: string) => updateQuery({ accountId: id });
   const [result, setResult] = useState<RealizedGainsResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // Each live update adds one. The request of each kind runs again on a change.
   const [gainsRevision, setGainsRevision] = useState(0);
-  const [accountsRevision, setAccountsRevision] = useState(0);
   // The filters (book, dates and account) of the result on the screen. A
   // request for the same filters is a background reload: it does not show the
   // loading state, and if it fails, the old result stays.
@@ -102,36 +109,17 @@ export default function RealizedGainsPage() {
   // book. The reload keeps the dates and the account filter. The abort on
   // the cleanup of each effect below makes the latest request win.
   useLiveReload(GAINS_TABLES, () => setGainsRevision((revision) => revision + 1));
-  useLiveReload(ACCOUNT_TABLES, () => setAccountsRevision((revision) => revision + 1));
 
   // Investment accounts only — lots exist nowhere else, so offering any other
   // account would be an option guaranteed to return nothing. Inactive accounts
   // are included: an archived brokerage can still hold historical disposals,
-  // and excluding it would silently drop them from a tax-year total.
-  useEffect(() => {
-    const controller = new AbortController();
-    apiGet<AccountWithBalance[]>(`/api/b/${bookId}/accounts?includeInactive=true`, {
-      signal: controller.signal,
-    })
-      .then((data) =>
-        setAccounts(
-          flattenAccounts(data).filter(
-            (a) => a.type === "asset" && a.subtype === "investment"
-          )
-        )
-      )
-      .catch((err) => {
-        // The controller's own signal is the authoritative answer to "was this
-        // cancelled?". Name matching alone misses a Firefox abort and a body
-        // truncated mid-stream, both of which reject with TypeError.
-        if (controller.signal.aborted) return;
-        if ((err as { name?: string })?.name === "AbortError") return;
-        // A missing account list only costs the filter, not the report — leave
-        // it empty rather than blocking the page on it.
-        console.error("Failed to load accounts for the realized gains filter:", err);
-      });
-    return () => controller.abort();
-  }, [bookId, accountsRevision]);
+  // and excluding it would silently drop them from a tax-year total. The
+  // book's shared list reloads itself on a change of the accounts.
+  const { accounts: bookAccounts } = useBookAccounts();
+  const accounts = useMemo(
+    () => flattenAccounts(bookAccounts).filter((a) => a.type === "asset" && a.subtype === "investment"),
+    [bookAccounts]
+  );
 
   const accountOptions = useMemo(
     () => [
@@ -242,14 +230,14 @@ export default function RealizedGainsPage() {
             label="From"
             size="compact"
             value={range.startDate}
-            onChange={(startDate) => setRange((r) => ({ ...r, startDate }))}
+            onChange={(startDate) => updateQuery({ from: startDate })}
           />
           <DateInput
             id="realized-gains-end-date"
             label="To"
             size="compact"
             value={range.endDate}
-            onChange={(endDate) => setRange((r) => ({ ...r, endDate }))}
+            onChange={(endDate) => updateQuery({ to: endDate })}
           />
           <Button onClick={exportCsv} variant="secondary" disabled={!result?.rows.length} className="col-span-2">
             Export CSV

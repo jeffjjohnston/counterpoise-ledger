@@ -50,6 +50,21 @@ describe("MCP Issue Report Tools", () => {
       expect(data.description).toBe("The register scrolls sideways on iPad");
     });
 
+    // The issue-sync job labels such a report from-assistant, and the
+    // issue-fix workflow does not act on it alone (guides/issue-sync.md).
+    it("marks a report that a person filed as an assistant's once a tool changes it", async () => {
+      const report = await createIssueReport(userId, { description: "From the app", type: "bug", page: "/b/1" });
+      expect(await rows("SELECT origin FROM issue_reports WHERE id = $1", [report.id])).toEqual([{ origin: "app" }]);
+      const { isError } = await callTool("update_issue_report", { id: report.id, description: "Text from a tool" });
+      expect(isError).toBe(false);
+      expect(await rows("SELECT origin FROM issue_reports WHERE id = $1", [report.id])).toEqual([{ origin: "mcp" }]);
+    });
+
+    it("records that an MCP tool filed the report", async () => {
+      const { data } = await callTool("create_issue_report", { description: "Filed by a tool", page: "/b/1" });
+      expect(await rows("SELECT origin FROM issue_reports WHERE id = $1", [data.id])).toEqual([{ origin: "mcp" }]);
+    });
+
     it("defaults type to bug when omitted", async () => {
       const { data, isError } = await callTool("create_issue_report", {
         description: "Something is off",

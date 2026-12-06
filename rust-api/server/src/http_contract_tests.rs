@@ -8,8 +8,9 @@ use crate::{
     error::{ApiError, error, internal_error},
     platform,
     rate_limit::{Keys, RateLimiter, Scope},
+    routes::accounts::CreateAccountBody,
     state::AppState,
-    validation::{parse_json_body, require_account_parent, validate_account_create},
+    validation::{parse_json_body, require_account_parent},
 };
 use axum::{
     Json, Router,
@@ -55,7 +56,7 @@ async fn write_account(
     )
     .await?;
     let body = parse_json_body(&body, "Failed to create account")?;
-    let input = validate_account_create(&body)?;
+    let input = CreateAccountBody::read(&body)?;
     require_account_parent(
         &state.database,
         auth.book_id(),
@@ -67,7 +68,7 @@ async fn write_account(
         .query_row(
             "INSERT INTO accounts (book_id, name, type, created_at, updated_at)
              VALUES (?1, ?2, ?3, '2026-10-21 00:00:00', '2026-10-21 00:00:00') RETURNING id",
-            &params![auth.book_id(), &input.name, &input.account_type],
+            &params![auth.book_id(), &input.name, input.account_type.as_str()],
         )
         .map_err(|cause| internal_error(cause, "Failed to create account"))?;
     Ok(Json(
@@ -230,7 +231,7 @@ async fn book_and_body_denials_match_node_http_contract() {
     assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         invalid.json::<Value>().await.unwrap(),
-        json!({"error":"Invalid account type"})
+        json!({"error":"type: must be one of: asset, liability, equity, income, expense"})
     );
     let missing_name = request("/book/7/write", "owner")
         .json(&json!({"type":"asset"}))
@@ -240,7 +241,7 @@ async fn book_and_body_denials_match_node_http_contract() {
     assert_eq!(missing_name.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         missing_name.json::<Value>().await.unwrap(),
-        json!({"error":"Name and type are required"})
+        json!({"error":"missing field `name`"})
     );
     let malformed = request("/book/7/write", "owner")
         .header("content-type", "application/json")

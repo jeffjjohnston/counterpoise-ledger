@@ -6,7 +6,7 @@ import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotoc
 import type {
   OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
-import { resetTestDatabase, setupTestDatabase } from "../helpers/db-utils";
+import { createBook, resetTestDatabase, setupTestDatabase } from "../helpers/db-utils";
 import { count, exec, row } from "../helpers/sql";
 import { sessionHttpClient, startHttpTestServer } from "../helpers/http-parity";
 
@@ -78,11 +78,11 @@ describe("MCP OAuth", () => {
       ...extra,
     }).toString();
 
-  const decide = async (query: string, approve: boolean) => {
+  const decide = async (query: string, approve: boolean, limits: Record<string, unknown> = {}) => {
     const response = await session.request("/api/oauth/consent", {
       method: "POST",
       headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" },
-      body: JSON.stringify({ query, approve }),
+      body: JSON.stringify({ query, approve, ...limits }),
     });
     return { status: response.status, body: (await response.json()) as { redirectTo?: string; error?: string } };
   };
@@ -95,10 +95,10 @@ describe("MCP OAuth", () => {
     });
 
   /** The whole flow for user 1: a client, consent, and the code exchange. */
-  const connect = async () => {
+  const connect = async (limits: Record<string, unknown> = {}) => {
     const clientId = await registeredClient();
     const { verifier, challenge } = pkce();
-    const { body } = await decide(authorizationQuery(clientId, challenge), true);
+    const { body } = await decide(authorizationQuery(clientId, challenge), true, limits);
     const code = new URL(body.redirectTo!).searchParams.get("code")!;
     const response = await token({
       grant_type: "authorization_code",
@@ -244,7 +244,35 @@ describe("MCP OAuth", () => {
         loopbackOnly: false,
         username: "testuser",
         server: baseUrl,
+        books: [{ id: 1, name: "Test Book", role: "owner" }],
       });
+    });
+
+    it("keeps a connection to the books and the read-only choice of the consent", async () => {
+      const llc = (await createBook({ name: "LLC" })).id;
+      const foreign = await decide(authorizationQuery(await registeredClient(), pkce().challenge), true, { bookIds: [999] });
+      expect(foreign).toEqual({ status: 400, body: { error: "bookIds names a book that you are not a member of" } });
+      const { access_token } = await connect({ bookIds: [1], readOnly: true });
+      expect(await row("SELECT book_ids AS bookIds, read_only AS readOnly FROM oauth_grants")).toEqual({ bookIds: "[1]", readOnly: 1 });
+
+      const call = async (name: string, args: Record<string, unknown>) => {
+        const response = await mcp(access_token, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name, arguments: args } });
+        const { result } = (await response.json()) as { result: { content: { text: string }[]; isError?: boolean } };
+        return { isError: result.isError ?? false, text: result.content[0].text };
+      };
+      const books = await call("list_books", {});
+      expect(books.isError).toBe(false);
+      expect((JSON.parse(books.text) as { id: number }[]).map((book) => book.id)).toEqual([1]);
+      expect((await call("list_accounts", { bookId: 1 })).isError).toBe(false);
+      const elsewhere = await call("list_accounts", { bookId: llc });
+      expect(elsewhere.isError).toBe(true);
+      // delete_book names the book when the confirmation is wrong. A book
+      // outside the list is not found before its name is read.
+      const named = await call("delete_book", { bookId: llc, confirmBookName: "wrong" });
+      expect(named).toEqual({ isError: true, text: expect.stringContaining(`Book ${llc} not found`) });
+      expect(named.text).not.toContain("LLC");
+      const write = await call("create_payee", { bookId: 1, name: "Shop" });
+      expect(write).toEqual({ isError: true, text: expect.stringContaining("This key or connection can only read") });
     });
 
     it("never redirects for an unknown client or an unregistered redirect URI", async () => {
@@ -567,7 +595,7 @@ describe("MCP OAuth", () => {
     const client = new Client({ name: "sdk", version: "1" });
     await client.connect(new StreamableHTTPClientTransport(endpoint, { authProvider: provider }));
     const tools = await client.listTools();
-    expect(tools.tools.length).toBe(63);
+    expect(tools.tools.length).toBe(64);
     await client.close();
   });
 });

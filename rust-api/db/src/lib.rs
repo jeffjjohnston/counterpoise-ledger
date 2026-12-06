@@ -7,6 +7,7 @@
 // `#[derive(FromRow)]` names `::ledger_db`, also inside this crate.
 extern crate self as ledger_db;
 
+pub mod audit;
 #[cfg(feature = "native")]
 pub mod backup;
 pub mod clock;
@@ -16,6 +17,8 @@ pub mod dump;
 pub mod engine;
 pub mod env;
 pub mod folds;
+#[cfg(all(test, feature = "native"))]
+mod history_guard_tests;
 pub mod jobs;
 #[cfg(feature = "native")]
 mod limits;

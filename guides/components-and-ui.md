@@ -3,12 +3,34 @@
 One of the guides [CLAUDE.md](../CLAUDE.md) points to. Read that file first;
 it carries the rules that apply everywhere and says when to come here.
 
+## Design tokens and Tailwind
+
+The Tailwind configuration is in `app/globals.css`. There is no
+`tailwind.config.ts`. Each color has a light value in `:root` and a dark value
+in `.dark`, for example `--bg-primary`. The `@theme inline` block gives each
+one a utility name: its `--color-*` variable for `--bg-primary` makes
+`bg-surface`. The block also holds the font family, the soft shadow and the
+13px text size. To add a token, add the variable to `:root` and to `.dark`,
+then add a `--color-*` variable for it to `@theme inline`. Use `inline`: then
+the utility holds `var(--bg-primary)`, and the `.dark` value applies.
+
+`@custom-variant dark (&:is(.dark *))` makes `dark:` follow the `.dark` class
+on `<html>`, not the OS setting. Keep `:is()`: it is the selector that the
+old `darkMode: "class"` made. With `:where()`, a `dark:` class has less
+specificity than a `hover:` or `focus:` class, and loses to it.
+
+Tailwind finds class names in every file of the repository that git does not
+ignore, this guide too. Do not write a theme variable name (two hyphens, then
+the name) or an unused utility name in a guide or a test: Tailwind then adds
+it to the build.
+
 ## UI Component Library
 Located in `/components/ui/`:
 - `Button.tsx`, `Input.tsx`, `Select.tsx`, `Tabs.tsx` - Form controls
-- `Modal.tsx` - Dialog container
+- `Modal.tsx` - Dialog container: `role="dialog"`, `aria-modal`, the title as its label, focus on its first field (or on the dialog with `initialFocus="dialog"`), Tab kept inside, focus back to the opener on close. With `confirmDiscard`, Escape, the backdrop and ✕ ask "Discard changes?" once a field changed, a custom control reported a pick (`useMarkModalTouched()`), or a button in the body was clicked (mark a button that changes nothing `data-modal-neutral`). While any Modal is open, keyboard shortcuts stand down except those with `inModal: true` (`isModalOpen()`)
 - `Card.tsx` - Card layout
-- `Toast.tsx` - Notification toasts
+- `Toast.tsx` - Notification toasts. A failure that the user did not see happen (a row change that reverts, a "load more") gets `toast.error(toMessage(error, "Failed to ..."))`, not only `console.error`; a delete gets `toast.success`. `toast.success(message, { label, onAction })` adds a button and keeps the toast 8 s; a transaction delete uses it for Undo (`useTransactionUndo`, which posts `recreateBody()` of the deleted transaction: a new ID, no Plaid link)
+- `ConfirmProvider.tsx` - `const confirm = useConfirm(); if (!(await confirm({ title, body, confirmLabel }))) return;`. It opens `ConfirmModal` above any open Modal. Do not use `window.confirm`: it ignores the theme and cannot format what it is about to destroy. Outside the provider (a component test that renders bare) it falls back to `window.confirm`, so such a test can stub that; an e2e test clicks the button in the dialog by its title
 - `DateRangeFilter.tsx` - Date range filtering
 - `DateInput.tsx` - Date input field
 - `Skeleton.tsx` - Loading skeleton placeholders
@@ -17,12 +39,13 @@ Located in `/components/ui/`:
 - `AccountAutocomplete.tsx` - Account selection with type-ahead search
 - `PayeeAutocomplete.tsx` - Payee selection with search
 - `SecurityAutocomplete.tsx` - Security selection with search
+- `useCombobox.ts` - The keyboard, focus and ARIA of the three autocompletes: the input is a `combobox` that names the highlighted option with `aria-activedescendant`; the options are `role="option"` with `tabIndex={-1}`, so Tab goes to the next field and a press on an option keeps the focus in the input; the highlighted option scrolls into view; a blur closes the list after 200 ms unless the focus comes back. A test finds an option with `getByRole("option", { name })` and the field with `getByRole("combobox")` or its label (the list is "<label> options"). A new autocomplete uses this hook
 - `CategoryIcon.tsx` - Renders a resolved category icon in a fixed-width box; the only component that knows an icon is an emoji
 
 ## Feature Components
 Organized by domain:
 - `/components/accounts/` - Account management (AccountList, AccountForm, AccountCard, PositionsTable, IconPicker)
-- `/components/transactions/` - Transaction forms and lists (TransactionForm, TransactionList, SplitEditor, InvestmentPositionsSection, NoteIndicator)
+- `/components/transactions/` - Transaction forms and lists (TransactionForm, TransactionList, RegisterRow, RowMenu, SplitEditor, InvestmentPositionsSection, NoteIndicator)
 - `/components/securities/` - Security management (SecurityForm, PriceHistoryEditForm, StockSplitEditForm, UpdatePricesModal, AllocationChart)
 - `/components/reports/` - Financial reports (ReportConfigPanel, ReportTable, ReportChart, RealizedGainsChart)
 - `/components/charts/` - Chart components (see [Charts](#charts))
@@ -38,6 +61,33 @@ Organized by domain:
 - `/components/ReportIssueModal.tsx` - In-app issue reporting (writes to the `issue_reports` table, which is read when triaging reports)
 - `/components/transactions/PlaidBanner.tsx` - Banner shown on transactions linked to a Plaid reconciliation row
 
+## The register keyboard
+
+The register's desktop table is one tab stop: the row that last had the focus,
+else the first. On a row, Up and Down (and Home, End) move between rows, Enter
+opens it (the editor, the recurring rule, or the pending Plaid row), R toggles
+Reconciled, and Shift+F10 or the menu key opens the row menu. The menu takes
+the focus, Up and Down move in it, Escape and Tab close it, and the focus goes
+back to the row. A row ignores a key with Cmd, Ctrl or Alt, and a key that a
+page shortcut took (`defaultPrevented`, such as the R of "g r"). The editor of
+a Simple transaction can change to Journal; no other mode change is allowed in
+an edit, because it could drop splits.
+
+### Register rendering
+
+`TransactionList` draws each row with `RegisterRow` (desktop) or
+`RegisterCard` (phone), in `RegisterRow.tsx`. Both are memoized. The rows
+share one `RegisterRowContext` object, which the list makes with `useMemo`; a
+new context draws every row again. Thus each value in the context, and each
+row prop, must keep its identity while it does not change: a callback goes in
+`useCallback`, and a row gets primitives (its balance, the date of the row
+above it, whether it is the tab stop), not a new object. The row menu
+(`RowMenu.tsx`) keeps its open state and its position itself, and the list
+opens it through a ref. To open or close the menu thus draws no row, and to
+move the focus draws only the two rows whose tab stop changes.
+`tests/components/transactions/RegisterRowRender.test.tsx` counts the row
+renders: a change that makes every row draw again fails it.
+
 ## Pages and routing
 - Every page and component runs in the browser. No page renders on the server. Vite builds the client, and the Rust server serves it as static files (see [architecture.md](architecture.md))
 - Some files still start with `"use client"`. Vite ignores the directive
@@ -46,6 +96,22 @@ Organized by domain:
 - Import `Link` and the router hooks from `/lib/navigation.tsx`, never from `react-router`. ESLint refuses that import outside `client/**` and the two layout routes
 - Use `useBookId()` from `/hooks/useBookId.ts` for current book ID; `useIsMobile()` from `/hooks/useIsMobile.ts` for responsive logic; `useRegisterShortcuts()` from `/hooks/useRegisterShortcuts.ts` for keyboard shortcut registration
 
+
+### State in the URL
+
+A filter or a period that the user sets belongs in the URL, so that a reload,
+Back and a copied link keep it. Read it from `useSearchParams()` with
+`dateParam`, `idParam` or `choiceParam` from `lib/url-state.ts`, and change it
+with `useQueryUpdate()`, which replaces the history entry and keeps the scroll
+position. The register keeps `startDate`, `endDate` and `payeeId` (its account
+links keep them through `AccountList`'s `keepQuery`); the income statement
+keeps `period`, `from` and `to`; realized gains `from`, `to` and `accountId`;
+the report builder its whole config. The register also keeps, per book,
+account and filter set, the rows it loaded and its scroll offset in
+sessionStorage (`registerView:*`, `useTransactionsPageData`): Back, a
+reload or a return to an account loads that many rows (at most 500) and
+scrolls back. A highlight link (`?highlight=`) scrolls to its row instead. A component test of such a page mocks
+the router with `memoryLocation()` from `tests/helpers/navigation.tsx`.
 ## Shared calculations in the browser
 
 Client components import `lib/wasm-client.ts` for accounting, account-tree,
@@ -244,6 +310,26 @@ FAB; the hook is what `TransactionList.tsx` reads to render the card list
 instead of the register table. Change one alone and you get a half-switched
 layout — the sidebar hides while the crushed table stays.
 
+`useIsMobile()` reads the media query in its first render (the client has no
+server render), so a phone never builds the desktop table first.
+
+## Touch Screens
+
+- **Hover is not available.** Tailwind applies `hover:` and `group-hover:` only
+  where the device can hover, so a control that is hidden until hover never
+  shows on a phone or a tablet. Add `[@media(hover:none)]:` classes that show
+  it, as the row actions trigger (⋯) in `TransactionList.tsx` does. A tablet
+  1024px or wider gets the desktop table and still has no hover.
+- **The register filters work on a phone.** The header shows the Filters button
+  (with a count of the active filters, `showChips={false}`), and the chips get
+  a row of their own below it (`TransactionFilterChips`).
+- **Pinch zoom stays on.** The viewport tag has no `maximum-scale`, which on
+  Android stops pinch zoom. The 16px input rule in `app/globals.css` is what
+  stops iOS Safari from zooming on focus.
+- **Money fields keep the text keyboard.** They take arithmetic (`12+3*2`, see
+  `evaluateExpression()`) and a sign, and the iPhone `decimal` keypad has
+  neither. Only price fields have `inputMode="decimal"`.
+
 It is `lg`, not `md`, because the desktop navbar needs ~1019px. At `md` (768px)
 every portrait iPad rendered a navbar it could not fit, which pushed More,
 Search, Report an issue and the user menu off-screen entirely, and scrolled the
@@ -302,12 +388,21 @@ For a new page whose data is one answer (one request, or some requests that
 go on the screen together), use `useBookResource` from
 `hooks/useBookResource.ts`. It gives `{ data, loading, error, reload,
 setData }` and follows each rule below: give it a stable `load` function,
-the `tables`, the two error texts and `paused`. The payee list, the
-securities list and the recurring page use it. A page with more than one
-resource, with "load more", or with a "not found" state uses the two parts
-directly: `useLiveReload(tables, reload, { paused })` from
-`components/BookChangesProvider.tsx`, and `useLatestRequest()` from
-`hooks/useLatestRequest.ts`. The rules:
+the `tables`, the two error texts and `paused`. Without `refreshError`, a
+failed reload is quiet: use that for a part of a page (a chart, the options
+of a form), where a toast for each failure is too much. The dashboard, the
+payee list, the securities list, the recurring page and `NetWorthCard` use
+it, and so do the account lists of the income statement and of the bank
+connections page. A hook call does not show the loading state again for a new
+`load`; to start again from the placeholder (a new range of a chart), give the
+component a new `key`, as `NetWorthCard` does. A resource with "load more", a
+"not found" state, a debounced or user-run query, or a reload that its caller
+must see fail uses the two parts directly: `useLiveReload(tables, reload, {
+paused })` from `components/BookChangesProvider.tsx`, and `useLatestRequest()`
+from `hooks/useLatestRequest.ts`. The detail pages of a payee, a security and
+a recurring rule, the search page, the report builder, the period totals of
+the income statement and the token list of the bank connections page do
+this. The rules:
 
 - `tables` holds the tables that the page's routes read. Read the Rust route
   to find them: for example, a payee count reads `transactions`, and the

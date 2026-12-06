@@ -27,6 +27,7 @@ import { apiGet, apiPost, apiPut, apiDelete, toMessage } from "@/lib/api-client"
 import { useToast } from "@/components/ui/ToastProvider";
 import type { AccountMarketValue } from "@/lib/investments";
 import type { AccountWithBalance } from "@/types";
+import { useConfirm } from "@/components/ui/ConfirmProvider";
 
 // The tables whose rows the page shows: the accounts, their balances (the
 // splits) and the market values of investment accounts.
@@ -84,6 +85,7 @@ export default function AccountsPage() {
   const bookId = useBookId();
   const { canWrite } = useBookRole();
   const toast = useToast();
+  const confirm = useConfirm();
   const [accounts, setAccounts] = useState<AccountWithBalance[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -210,10 +212,10 @@ export default function AccountsPage() {
   };
 
   const handleDelete = async (id: number) => {
-    // confirm() is deliberately unchanged — see the plan's Global Constraints.
-    if (!confirm("Are you sure you want to delete this account?")) return;
+    if (!(await confirm({ title: "Delete account?", body: "The account is deleted.", confirmLabel: "Delete" }))) return;
     try {
       await apiDelete(`/api/b/${bookId}/accounts/${id}`);
+      toast.success("Account deleted");
       void fetchAccounts();
     } catch (e) {
       toast.error(toMessage(e, "Failed to delete account"));

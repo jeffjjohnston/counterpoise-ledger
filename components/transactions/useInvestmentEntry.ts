@@ -7,11 +7,7 @@ import { apiGet } from "@/lib/api-client";
 import { formatPriceMicrosInput, parseStrictCurrency } from "@/lib/wasm-client";
 import { evaluateExpression } from "@/lib/wasm-client";
 import {
-  buildBuySplits,
-  buildCapGainSplits,
-  buildDividendSplits,
   buildReinvestSplits,
-  buildSellSplits,
   getInvestmentGrossAmountCents,
   reinvestPriceMicros,
 } from "@/lib/wasm-client";
@@ -22,6 +18,8 @@ import type {
   TransactionWithSplits,
 } from "@/types";
 import {
+  buildInvestmentEntry,
+  findDividendIncomeAccountId,
   formatMicrosInput,
   type InvestmentFields,
   type InvestmentFormAction,
@@ -111,14 +109,28 @@ export function useInvestmentEntry(args: {
   );
   const [positionsVersion, setPositionsVersion] = useState(0);
   const [investmentAccountId, setInvestmentAccountId] = useState<number | null>(null);
-  const [investmentIncomeAccountId, setInvestmentIncomeAccountId] = useState<number | null>(
+  const [investmentIncomeAccountId, setRawInvestmentIncomeAccountId] = useState<number | null>(
     null
   );
+  // A Dividend or a Dividend Reinvest fills in the dividend income account
+  // until the user picks an income account. A saved account counts as picked.
+  const [incomeAccountPicked, setIncomeAccountPicked] = useState(false);
+  const setInvestmentIncomeAccountId = (id: number | null) => {
+    setIncomeAccountPicked(true);
+    setRawInvestmentIncomeAccountId(id);
+  };
   const [investmentFeeAccountId, setInvestmentFeeAccountId] = useState<number | null>(
     null
   );
   const [selectedSecurityId, setSelectedSecurityId] = useState<number | null>(null);
-  const [investmentAction, setInvestmentAction] = useState<InvestmentAction>("buy");
+  const [investmentAction, setRawInvestmentAction] = useState<InvestmentAction>("buy");
+  const setInvestmentAction = (action: InvestmentAction) => {
+    setRawInvestmentAction(action);
+    if ((action === "dividend" || action === "reinvest") && !incomeAccountPicked) {
+      const dividendAccountId = findDividendIncomeAccountId(accounts);
+      if (dividendAccountId !== null) setRawInvestmentIncomeAccountId(dividendAccountId);
+    }
+  };
   const [investmentShares, setInvestmentShares] = useState("");
   const [investmentPrice, setRawInvestmentPrice] = useState("");
   // Dividend Reinvest fills the price from the dividend, the fee and the
@@ -265,7 +277,7 @@ export function useInvestmentEntry(args: {
       }
 
       if (!investmentIncomeAccountId && incomeAccounts.length > 0) {
-        setInvestmentIncomeAccountId(incomeAccounts[0].id);
+        setRawInvestmentIncomeAccountId(incomeAccounts[0].id);
       }
       if (!investmentFeeAccountId && expenseAccounts.length > 0) {
         setInvestmentFeeAccountId(expenseAccounts[0].id);
@@ -480,16 +492,6 @@ export function useInvestmentEntry(args: {
     splits: SplitInput[];
     investmentSplits: InvestmentSplitInput[];
   } => {
-    const isSplitAction = investmentAction === "split";
-    const sharesMicros = isSplitAction ? 0 : parseMicrosInput(investmentShares);
-    const priceMicros = isSplitAction ? 0 : parseMicrosInput(investmentPrice);
-    const feesCents = isSplitAction ? 0 : parseCentsInput(investmentFee);
-    const grossAmount = getInvestmentGrossAmountCents(sharesMicros, priceMicros);
-    const splitNumeratorInput = investmentSplitNumerator.trim();
-    const splitDenominatorInput = investmentSplitDenominator.trim();
-    const splitNumerator = isSplitAction ? Number(splitNumeratorInput) : undefined;
-    const splitDenominator = isSplitAction ? Number(splitDenominatorInput) : undefined;
-
     if (investmentAction === "reinvest") {
       const built = buildReinvestEntry();
       return {
@@ -501,89 +503,24 @@ export function useInvestmentEntry(args: {
       };
     }
 
-    let finalSplits: SplitInput[];
-    switch (investmentAction) {
-      case "buy":
-        finalSplits = buildBuySplits({
-          securityAccountId: investmentAccountId ?? 0,
-          cashAccountId: investmentCashAccountId!,
-          feeAccountId: feesCents > 0 ? investmentFeeAccountId ?? undefined : undefined,
-          sharesMicros,
-          priceMicros,
-          feesCents,
-        });
-        break;
-      case "sell":
-        finalSplits = buildSellSplits({
-          securityAccountId: investmentAccountId ?? 0,
-          cashAccountId: investmentCashAccountId!,
-          feeAccountId: feesCents > 0 ? investmentFeeAccountId ?? undefined : undefined,
-          sharesMicros,
-          priceMicros,
-          feesCents,
-        });
-        break;
-      case "dividend": {
-        const dividendAmountCents = parseCentsInput(investmentDividendAmount);
-        finalSplits = buildDividendSplits({
-          cashAccountId: investmentCashAccountId!,
-          incomeAccountId: investmentIncomeAccountId ?? 0,
-          amountCents: dividendAmountCents,
-        });
-        break;
-      }
-      case "capGain": {
-        const capGainAmountCents = parseCentsInput(investmentCapGainAmount);
-        finalSplits = buildCapGainSplits({
-          cashAccountId: investmentCashAccountId!,
-          incomeAccountId: investmentIncomeAccountId ?? 0,
-          amountCents: capGainAmountCents,
-        });
-        break;
-      }
-      case "fee": {
-        const feeAmount = feesCents > 0 ? feesCents : grossAmount;
-        finalSplits = [
-          {
-            accountId: investmentFeeAccountId ?? 0,
-            amount: feeAmount,
-          },
-          {
-            accountId: investmentCashAccountId!,
-            amount: -feeAmount,
-          },
-          ];
-        break;
-      }
-      case "split":
-        finalSplits = [
-          {
-            accountId: investmentAccountId ?? 0,
-            amount: 0,
-          },
-          {
-            accountId: investmentCashAccountId!,
-            amount: 0,
-          },
-        ];
-        break;
-      default:
-        finalSplits = [];
-    }
-
-    const investmentSplits: InvestmentSplitInput[] = [
-      {
-        securityId: selectedSecurityId!,
-        action: investmentAction as InvestmentSplitInput["action"],
-        sharesMicros: investmentAction === "dividend" || investmentAction === "capGain" ? 0 : sharesMicros,
-        priceMicros: investmentAction === "dividend" || investmentAction === "capGain" ? 0 : priceMicros,
-        feesCents,
-        splitNumerator,
-        splitDenominator,
-      },
-    ];
-
-    return { splits: finalSplits, investmentSplits };
+    const isSplitAction = investmentAction === "split";
+    const { splits, investmentSplit } = buildInvestmentEntry({
+      action: investmentAction,
+      securityId: selectedSecurityId!,
+      securityAccountId: investmentAccountId ?? 0,
+      cashAccountId: investmentCashAccountId!,
+      incomeAccountId: investmentIncomeAccountId ?? 0,
+      feeAccountId: investmentFeeAccountId,
+      sharesMicros: isSplitAction ? 0 : parseMicrosInput(investmentShares),
+      priceMicros: isSplitAction ? 0 : parseMicrosInput(investmentPrice),
+      feesCents: isSplitAction ? 0 : parseCentsInput(investmentFee),
+      incomeCents: parseCentsInput(
+        investmentAction === "capGain" ? investmentCapGainAmount : investmentDividendAmount
+      ),
+      splitNumerator: Number(investmentSplitNumerator.trim()),
+      splitDenominator: Number(investmentSplitDenominator.trim()),
+    });
+    return { splits, investmentSplits: [investmentSplit] };
   };
 
   const reset = () => {
@@ -602,7 +539,7 @@ export function useInvestmentEntry(args: {
   // transaction keeps the price it was recorded at.
   const restore = (fields: InvestmentFields) => {
     setSelectedSecurityId(fields.securityId);
-    setInvestmentAction(fields.action);
+    setRawInvestmentAction(fields.action);
     setInvestmentShares(fields.shares);
     setRawInvestmentPrice(fields.price);
     setPriceTyped(true);
@@ -612,7 +549,10 @@ export function useInvestmentEntry(args: {
     if (fields.dividendAmount !== undefined) setInvestmentDividendAmount(fields.dividendAmount);
     if (fields.capGainAmount !== undefined) setInvestmentCapGainAmount(fields.capGainAmount);
     if (fields.accountId !== undefined) setInvestmentAccountId(fields.accountId);
-    if (fields.incomeAccountId !== undefined) setInvestmentIncomeAccountId(fields.incomeAccountId);
+    if (fields.incomeAccountId !== undefined) {
+      setRawInvestmentIncomeAccountId(fields.incomeAccountId);
+      setIncomeAccountPicked(true);
+    }
     if (fields.feeAccountId !== undefined) setInvestmentFeeAccountId(fields.feeAccountId);
   };
 

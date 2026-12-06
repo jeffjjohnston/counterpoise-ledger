@@ -41,8 +41,24 @@ pub const FORMAT: i64 = 1;
 const CHUNK_BYTES: usize = 512 * 1024;
 
 /// Tables that a dump leaves out: the runner's own record, which the
-/// loader writes as it migrates, and the record of the sqlx releases.
-const SKIPPED: [&str; 2] = ["schema_migrations", "_sqlx_migrations"];
+/// loader writes as it migrates, and the record of the sqlx releases; and
+/// the short-lived credentials, which a restore must not bring back. A
+/// sign-in session, an OAuth code or token, and a Plaid Link session are
+/// worth nothing in a backup and something to whoever reads one; after a
+/// load, each person signs in again and each MCP client connects again.
+/// The API keys, the OAuth grants and the Plaid tokens (encrypted) stay: the
+/// household's connections need them.
+const SKIPPED: [&str; 7] = [
+    "schema_migrations",
+    "_sqlx_migrations",
+    "sessions",
+    "oauth_codes",
+    "oauth_tokens",
+    "plaid_link_sessions",
+    // The stored answers of POST requests for a day, keyed by a digest of
+    // the credential (rust-api/server/src/idempotency.rs).
+    "idempotency_keys",
+];
 
 const SEQUENCE: &str = "sqlite_sequence";
 
@@ -410,6 +426,11 @@ fn load_rows(
     let dumped: HashMap<&str, &Table<'_>> =
         tables_in.iter().map(|table| (table.name, table)).collect();
     for table in tables_in {
+        // A dump from before the credentials were left out holds their
+        // tables: the load drops them, and keeps the rest of the backup.
+        if SKIPPED.contains(&table.name) {
+            continue;
+        }
         if table.name != SEQUENCE && !names.iter().any(|name| name == table.name) {
             return Err(invalid(format!("this schema has no table {}", table.name)));
         }
@@ -621,6 +642,10 @@ pub fn clear(database: &Database) -> Result<(), Error> {
 
 fn empty(tx: &Transaction<'_>) -> Result<(), Error> {
     tx.exec_batch("PRAGMA defer_foreign_keys = ON")?;
+    // First: the triggers of migration 0022 refuse to delete an account or a
+    // security that has investment splits while its book exists, and the
+    // tables go in name order, so `accounts` comes before them.
+    tx.execute("DELETE FROM investment_splits", &[])?;
     for name in tables(tx)? {
         tx.execute(&format!("DELETE FROM {}", quoted(&name)), &[])?;
     }
@@ -692,6 +717,62 @@ mod tests {
     /// An account can sort before its parent. With one row in each chunk,
     /// the child's insert runs before the parent's, and the load still
     /// succeeds; a row whose parent is missing is still refused.
+    #[test]
+    fn a_dump_with_sessions_from_an_older_build_still_loads() {
+        let file = seeded();
+        file.database()
+            .exec_batch(
+                "INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
+                   VALUES ('h', 1, '2999-01-01 00:00:00', '2025-01-01 00:00:00');",
+            )
+            .unwrap();
+        let mut dumped = dump(file.database()).unwrap();
+        // An older build dumped the sessions table with the rest.
+        dumped["tables"].as_array_mut().unwrap().push(json!({
+            "name": "sessions",
+            "columns": ["id", "token_hash", "user_id", "expires_at", "created_at"],
+            "rows": [[1, "h", 1, "2999-01-01 00:00:00", "2025-01-01 00:00:00"]],
+        }));
+        let (target, path) = empty_file();
+        load(&target, &dumped.to_string()).unwrap();
+        let sessions: i64 = target
+            .query_row("SELECT COUNT(*) FROM sessions", &[])
+            .unwrap();
+        assert_eq!(sessions, 0, "the load drops the old credentials");
+        let users: i64 = target.query_row("SELECT COUNT(*) FROM users", &[]).unwrap();
+        assert!(users > 0);
+        drop(target);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_dump_leaves_out_sessions_and_oauth_tokens() {
+        let file = seeded();
+        file.database()
+            .exec_batch(
+                "INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
+                   VALUES ('h', 1, '2999-01-01 00:00:00', '2025-01-01 00:00:00');",
+            )
+            .unwrap();
+        let dumped = dump(file.database()).unwrap();
+        let names: Vec<&str> = dumped["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|table| table["name"].as_str().unwrap())
+            .collect();
+        for left_out in [
+            "sessions",
+            "oauth_codes",
+            "oauth_tokens",
+            "plaid_link_sessions",
+        ] {
+            assert!(!names.contains(&left_out), "{left_out}");
+        }
+        assert!(names.contains(&"api_keys"));
+        assert!(names.contains(&"users"));
+    }
+
     #[test]
     fn a_child_row_may_come_before_its_parent() {
         let source = seeded();
@@ -1058,6 +1139,47 @@ mod tests {
         for row in staged["rows"].as_array_mut().unwrap() {
             row.as_array_mut().unwrap().pop();
         }
+        // Migration 21 added `issue_reports.origin`, the last column.
+        let reports = first["tables"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|table| table["name"] == "issue_reports")
+            .unwrap();
+        assert_eq!(
+            reports["columns"].as_array_mut().unwrap().pop(),
+            Some(json!("origin"))
+        );
+        for row in reports["rows"].as_array_mut().unwrap() {
+            row.as_array_mut().unwrap().pop();
+        }
+        // Migration 24 added the credential limits, the last columns of
+        // `api_keys` and `oauth_grants`; migration 25 the record kind of
+        // `transaction_changes`.
+        for (name, added) in [
+            ("api_keys", &["expires_at", "read_only", "book_ids"][..]),
+            ("oauth_grants", &["read_only", "book_ids"][..]),
+            // Migration 25 added the record kind of the change log.
+            ("transaction_changes", &["kind"][..]),
+            // Migration 27 added the backfill flag of a Plaid account.
+            ("plaid_accounts", &["backfill_pending"][..]),
+        ] {
+            let table = first["tables"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|table| table["name"] == name)
+                .unwrap();
+            for column in added {
+                assert_eq!(
+                    table["columns"].as_array_mut().unwrap().pop(),
+                    Some(json!(column))
+                );
+                for row in table["rows"].as_array_mut().unwrap() {
+                    row.as_array_mut().unwrap().pop();
+                }
+            }
+        }
         let (target, path) = empty_file();
         load(&target, &first.to_string()).unwrap();
         let attempts: i64 = target
@@ -1075,6 +1197,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(linked_account, 1);
+        let origin: String = target
+            .query_row("SELECT DISTINCT origin FROM issue_reports", &[])
+            .unwrap_or_else(|_| "app".to_owned());
+        assert_eq!(origin, "app");
         let versions: i64 = target
             .query_row("SELECT COUNT(*) FROM schema_migrations", &[])
             .unwrap();

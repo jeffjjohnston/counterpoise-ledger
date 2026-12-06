@@ -56,8 +56,8 @@ test.describe("book management", () => {
     await page.getByRole("link", { name: `Edit ${bookName}` }).click();
     await page.getByRole("button", { name: "Delete book..." }).click();
 
-    page.on("dialog", (dialog) => dialog.accept());
     await page.getByRole("button", { name: "Yes, permanently delete" }).click();
+    await page.getByRole("dialog", { name: "Delete book?" }).getByRole("button", { name: "Delete book" }).click();
     await expect(page).toHaveURL(/\/$/);
 
     await expect(page.getByRole("heading", { name: bookName })).toHaveCount(0);

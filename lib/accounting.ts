@@ -56,6 +56,12 @@ export interface RecurrenceConfig {
   daysOfWeek?: number[];
   weekOfMonth?: string;
   daysOfMonth?: number[];
+  /**
+   * The day of the month of the rule's start date. A monthly rule with no
+   * day list and a yearly rule use it to come back to day 29, 30 or 31 after
+   * a short month.
+   */
+  anchorDay?: number;
 }
 
 export type AccountDepthRow = {

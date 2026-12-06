@@ -139,16 +139,28 @@ impl Tiingo {
         let key = self.key.as_deref().ok_or(NotConfigured)?;
         let authorization = authorization(key);
         let outcomes = run_batch(symbols.len(), concurrency, |index| {
-            // The symbol goes into the URL as JavaScript writes it, with no
-            // encoding. URL parsing then encodes it as `fetch` does.
+            let symbol = &symbols[index];
+            let valid = is_ticker(symbol);
+            // The symbol goes into the URL path with no encoding, so only a
+            // ticker of letters, digits, `.`, `-` and `_` gets that far: a
+            // `/`, `?` or `..` would reach another Tiingo endpoint with the
+            // household's key.
             let url = format!(
                 "{}/tiingo/daily/{}/prices",
                 self.base_url,
-                js_string(&symbols[index])
+                js_string(symbol)
             );
             let client = &self.client;
             let authorization = &authorization;
-            async move { fetch_symbol(client, &url, authorization, &symbols[index]).await }
+            async move {
+                if !valid {
+                    return Err(Failure {
+                        error: INVALID_SYMBOL.to_owned(),
+                        kind: FailureKind::Other,
+                    });
+                }
+                fetch_symbol(client, &url, authorization, symbol).await
+            }
         })
         .await;
         let mut prices = Vec::new();
@@ -171,6 +183,28 @@ impl Tiingo {
         }
         Ok((prices, errors))
     }
+}
+
+/// The most symbols that one request to the Tiingo route or the
+/// fetch_tiingo_prices tool can ask for. Each symbol is a Tiingo request, and
+/// the household's key has an hourly limit.
+pub(crate) const MAX_SYMBOLS: usize = 50;
+
+/// The error of a symbol that is not a ticker. No request is sent for it.
+pub(crate) const INVALID_SYMBOL: &str = "Invalid symbol: a ticker has 1 to 20 letters, digits, '.', '-' or '_'. It was not sent to Tiingo";
+
+/// True for a string of 1 to 20 ASCII letters, digits, `.`, `-` and `_`
+/// that does not start with `.` and has no `..`: a ticker such as `BRK-B`,
+/// `BF.B` or `VFIAX`, and never a path or a query.
+pub(crate) fn is_ticker(symbol: &Value) -> bool {
+    symbol.as_str().is_some_and(|text| {
+        (1..=20).contains(&text.len())
+            && !text.starts_with('.')
+            && !text.contains("..")
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+    })
 }
 
 /// The `Authorization` header that carries the key: `Token <key>`.
@@ -368,6 +402,38 @@ async fn latest_price(response: reqwest::Response, symbol: &Value) -> Result<Lat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_ticker_goes_into_the_url() {
+        for good in [
+            "VTI",
+            "bnd",
+            "BRK-B",
+            "BF.B",
+            "VFIAX",
+            "A_B",
+            "12345678901234567890",
+        ] {
+            assert!(is_ticker(&Value::from(good)), "{good}");
+        }
+        for bad in [
+            "",
+            "../x",
+            "X?y=1",
+            "a/b",
+            "BRK B",
+            ".VTI",
+            "A..B",
+            "ß",
+            "A%2F",
+            "VTI#",
+            "123456789012345678901",
+        ] {
+            assert!(!is_ticker(&Value::from(bad)), "{bad}");
+        }
+        assert!(!is_ticker(&Value::from(5)));
+        assert!(!is_ticker(&Value::Null));
+    }
     use serde_json::json;
     use std::sync::Arc;
 

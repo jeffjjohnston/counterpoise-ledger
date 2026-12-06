@@ -72,6 +72,16 @@ Every browser request to the API goes through this module:
 - `ApiError` - carries the status and the server's `error` message
 - `toMessage(error, fallback)` - the text to show for any thrown value
 
+### `/lib/idempotency-key.ts`
+The `Idempotency-Key` of a create ([api-contract.md](api-contract.md), rule 11):
+- `newIdempotencyKey()` - 32 random hex digits. It uses `getRandomValues`,
+  which works also on a page served over plain HTTP
+- `DraftIdempotencyKey` - the key of one form entry that is not saved yet.
+  `keyFor(body)` gives the same key for the same body, so a save sent again
+  after a lost response makes no second row, and a new key for a changed body,
+  so the server does not refuse it with 422. Call `clear()` when the entry is
+  saved or discarded. The register's create forms use it
+
 ### `/lib/access-session.ts`
 Cloudflare Access in front of a deployment. An expired Access token turns
 each API request into a redirect to the Access login on another origin, so
@@ -258,7 +268,7 @@ Pure domain code. The server links it, and the browser loads it as WASM
 - `lots.rs` - `replay_lots()`, the FIFO replay engine
 - `formatters.rs`, `expression.rs` - formatting, currency parsing, and the
   amount expression parser
-- `notes.rs` - `note_html()`, Markdown note to HTML with pulldown-cmark
+- `notes.rs` - `note_html()`, Markdown note to HTML with pulldown-cmark. It drops raw HTML, and it renders an image as a link to its target, so the note popup never loads a remote image
   (tables, strikethrough, task lists, bare-URL autolinks). It drops raw HTML
   and keeps a link or image only for an `http`, `https` or `mailto` target
 
@@ -348,13 +358,16 @@ Shared server modules:
 - `validation.rs` - the parsers that keep the input rules of the former
   TypeScript routes: `parse_json_body()`, `first_query_values()`,
   `query_date_param()`, `parse_int_prefix()`, `database_integer()`,
-  `js_number_string()`, `js_stringify()`, and the account validators
-- `body.rs` - typed request bodies, for 10 of the 17 bodies of the contract:
-  `typed_body()`, `schema_of()`, and the field types that carry a rule and
-  its schema keyword (`NonBlank`, `NonEmpty`, `IntRange`, `PositiveInt`, `Nullable`,
-  `string_enum!`)
-- `transaction_input.rs`, `recurring_input.rs` - the transaction and
-  recurring-rule input rules, including `expected_updated_at()`
+  `js_number_string()` and `js_stringify()`
+- `body.rs` - typed request bodies, for all 18 bodies of the contract:
+  `typed_body()`, `typed_object()`, `schema_of()`, and the field types that
+  carry a rule and its schema keyword (`NonBlank`, `NonEmpty`, `IntRange`,
+  `PositiveInt`, `SafeInt`, `NonNegativeInt`, `Nullable`, `TextOrNull`,
+  `IsoDate`, `IsoTimestamp`, `MinItems`, `Nested`, `string_enum!`)
+- `transaction_input.rs` - the typed transaction bodies
+  (`CreateTransactionBody`, `UpdateTransactionBody`), the list query and
+  `expected_updated_at()`. `recurring_input.rs` - the recurring-rule input
+  rules
 - `db_scope.rs` - `write_transaction()` and `read_transaction()` run a
   route's closure in a transaction of `state.database` and answer a database
   error with the route's 500. `write_transaction_or()` takes the route's
@@ -480,6 +493,8 @@ One module per route area. `routes/mod.rs` registers each entry of
 | `/scripts/release.sh` | Version bump, release branch, push, and PR creation. Creates no tag |
 | `/scripts/deploy.sh` | Publishes the version tag at one named commit, then builds and restarts. Rebases nothing |
 | `/hooks/useBookId.ts` | Client hook for the current book ID |
+| `/hooks/usePayeeSuggestions.ts` | The payee list of a payee field: `usePayeeSuggestions(bookId, name)` waits 150 ms after the last key, cancels an older search, and gives at most 8 payees. `usePayeeSearch` also gives `answered`, the text that the list answers: a form that takes a payee ID from the list waits for it (`RecurringForm`). Do not write another search effect |
+| `/components/BookAccountsProvider.tsx` | `useBookAccounts()`: one account list per book (inactive ones too, the API's default balances), read again on the `accounts` hint. The book layout provides it; outside it the hook reads the list itself. The payee page, the report builder, realized gains and reconciliation use it. The register reads its own list with the balances as of today; the recurring page and the Plaid tokens page read theirs with the data that they pause during an open form |
 | `/hooks/useSubmitGuard.ts` | Client hook that lets one save run at a time. `run(save)` drops a submit while a save is in flight; `saving` disables the submit button. `TransactionForm`, `RecurringForm`, `AccountForm` and `SecurityForm` use it. Use it in each new form that sends a write |
 | `/hooks/useRegistrationOpen.ts` | Client hook for the registration gate of the login and register pages. `null` until the Rust server answers, `false` when the request fails or does not answer in five seconds |
 | `/tests/helpers/navigation.tsx` | `mockNavigation(overrides)`: a full mock of `@/lib/navigation` for component tests. It supplies each export, so a test gives only the hooks that it cares about |

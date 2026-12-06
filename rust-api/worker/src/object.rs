@@ -650,11 +650,17 @@ fn export_to(env: &Env) {
     };
     hosted::export_with(move |name, text| {
         let bucket = bucket.clone();
+        let content_type = if name.ends_with(".age") {
+            "application/octet-stream"
+        } else {
+            "application/json"
+        };
         wasm_bindgen_futures::future_to_promise(async move {
             bucket
                 .put(name, text)
                 .http_metadata(worker::HttpMetadata {
-                    content_type: Some("application/json".to_owned()),
+                    // An encrypted dump is not JSON.
+                    content_type: Some(content_type.to_owned()),
                     ..Default::default()
                 })
                 .execute()

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import manifest from "@/rust-api/server/mcp-tools.json";
 import routes from "@/rust-api/routes.json";
+import { nonEmpty } from "@/tests/helpers/non-empty";
 
 const ROUTES_DIR = "rust-api/server/src/routes";
 
@@ -79,7 +80,7 @@ describe("Rust book routes declare their access level", () => {
     expect(bookRoutes.filter((key) => !handlers.has(key))).toEqual([]);
   });
 
-  it.each(Object.entries(HELPER_ROUTES))("%s authenticates in %o", (_handler, { file, call }) => {
+  it.each(nonEmpty(Object.entries(HELPER_ROUTES)))("%s authenticates in %o", (_handler, { file, call }) => {
     expect(readFileSync(join(ROUTES_DIR, file), "utf8")).toContain(call);
   });
 

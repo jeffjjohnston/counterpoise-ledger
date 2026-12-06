@@ -20,6 +20,81 @@ interface TransactionFiltersProps {
   onPayeeChange: (payeeId: number | null) => void;
   showUpcoming: boolean;
   onShowUpcomingChange: (next: boolean) => void;
+  /**
+   * False on a phone: the header has room for the button only, and the page
+   * shows the chips in a row of their own (TransactionFilterChips). The
+   * button then counts the active filters.
+   */
+  showChips?: boolean;
+}
+
+type ChipProps = Pick<
+  TransactionFiltersProps,
+  | "onClearDates"
+  | "dateFilterLabel"
+  | "payees"
+  | "selectedPayeeId"
+  | "onPayeeChange"
+  | "showUpcoming"
+  | "onShowUpcomingChange"
+>;
+
+function chip(
+  key: string,
+  label: string,
+  onRemove: () => void,
+  tone: "neutral" | "accent" = "neutral"
+) {
+  return (
+    <span
+      key={key}
+      className={cn(
+        "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium",
+        tone === "accent"
+          ? "bg-future text-fg-accent"
+          : "bg-surface-tertiary text-fg-secondary"
+      )}
+    >
+      <span className="tabular-nums">{label}</span>
+      <button
+        type="button"
+        onClick={onRemove}
+        aria-label={`Clear ${label} filter`}
+        // A 24px hit target around the 14px icon, for a finger.
+        className="-m-1 inline-flex h-6 w-6 items-center justify-center text-fg-tertiary transition-colors hover:text-fg"
+      >
+        <svg
+          className="h-3.5 w-3.5"
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+          strokeWidth={2}
+          aria-hidden="true"
+        >
+          <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+        </svg>
+      </button>
+    </span>
+  );
+}
+
+function activeFilters({ dateFilterLabel, payees, selectedPayeeId, showUpcoming }: ChipProps) {
+  const selectedPayee = payees.find((payee) => payee.id === selectedPayeeId) ?? null;
+  const count = (dateFilterLabel ? 1 : 0) + (selectedPayee ? 1 : 0) + (showUpcoming ? 1 : 0);
+  return { selectedPayee, count };
+}
+
+/** One removable chip per active filter. Nothing when no filter is on. */
+export function TransactionFilterChips(props: ChipProps) {
+  const { dateFilterLabel, onClearDates, onPayeeChange, showUpcoming, onShowUpcomingChange } = props;
+  const { selectedPayee } = activeFilters(props);
+  return (
+    <>
+      {dateFilterLabel && chip("date", dateFilterLabel, onClearDates)}
+      {selectedPayee && chip("payee", selectedPayee.name, () => onPayeeChange(null))}
+      {showUpcoming && chip("recurring", "Recurring", () => onShowUpcomingChange(false), "accent")}
+    </>
+  );
 }
 
 /**
@@ -47,6 +122,7 @@ export function TransactionFilters({
   onPayeeChange,
   showUpcoming,
   onShowUpcomingChange,
+  showChips = true,
 }: TransactionFiltersProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -70,51 +146,29 @@ export function TransactionFilters({
     };
   }, [open]);
 
-  const selectedPayee = payees.find((payee) => payee.id === selectedPayeeId) ?? null;
-  const activeCount =
-    (dateFilterLabel ? 1 : 0) + (selectedPayee ? 1 : 0) + (showUpcoming ? 1 : 0);
-
-  const chip = (
-    key: string,
-    label: string,
-    onRemove: () => void,
-    tone: "neutral" | "accent" = "neutral"
-  ) => (
-    <span
-      key={key}
-      className={cn(
-        "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium",
-        tone === "accent"
-          ? "bg-future text-fg-accent"
-          : "bg-surface-tertiary text-fg-secondary"
-      )}
-    >
-      <span className="tabular-nums">{label}</span>
-      <button
-        type="button"
-        onClick={onRemove}
-        aria-label={`Clear ${label} filter`}
-        className="text-fg-tertiary transition-colors hover:text-fg"
-      >
-        <svg
-          className="h-3.5 w-3.5"
-          fill="none"
-          viewBox="0 0 24 24"
-          stroke="currentColor"
-          strokeWidth={2}
-          aria-hidden="true"
-        >
-          <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-        </svg>
-      </button>
-    </span>
-  );
+  const { count: activeCount } = activeFilters({
+    onClearDates,
+    dateFilterLabel,
+    payees,
+    selectedPayeeId,
+    onPayeeChange,
+    showUpcoming,
+    onShowUpcomingChange,
+  });
 
   return (
     <div ref={rootRef} className="relative flex items-center gap-2">
-      {dateFilterLabel && chip("date", dateFilterLabel, onClearDates)}
-      {selectedPayee && chip("payee", selectedPayee.name, () => onPayeeChange(null))}
-      {showUpcoming && chip("recurring", "Recurring", () => onShowUpcomingChange(false), "accent")}
+      {showChips && (
+        <TransactionFilterChips
+          onClearDates={onClearDates}
+          dateFilterLabel={dateFilterLabel}
+          payees={payees}
+          selectedPayeeId={selectedPayeeId}
+          onPayeeChange={onPayeeChange}
+          showUpcoming={showUpcoming}
+          onShowUpcomingChange={onShowUpcomingChange}
+        />
+      )}
 
       <Button
         type="button"
@@ -136,13 +190,20 @@ export function TransactionFilters({
           <path strokeLinecap="round" strokeLinejoin="round" d="M3 5h18l-7 8v6l-4 2v-8L3 5z" />
         </svg>
         Filters
+        {!showChips && activeCount > 0 && (
+          <span className="tabular-nums" aria-label={`${activeCount} active`}>
+            ({activeCount})
+          </span>
+        )}
       </Button>
 
       {open && (
         <div
           role="dialog"
           aria-label="Transaction filters"
-          className="absolute right-0 top-full z-50 mt-2 w-72 rounded-lg border border-border bg-surface-elevated p-3 shadow-lg"
+          // The button sits at the right edge of the header, so the popover
+          // opens leftward; on a phone it is no wider than the screen.
+          className="absolute right-0 top-full z-50 mt-2 w-72 max-w-[calc(100vw-1.5rem)] rounded-lg border border-border bg-surface-elevated p-3 shadow-lg"
         >
           {/* The two date fields stack rather than sitting in a row. Input wraps
               each field in a w-full div, so in a container this narrow a row

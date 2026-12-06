@@ -1,7 +1,9 @@
 use crate::{
     auth::session_user,
     body::{IntRange, NonBlank, present, typed_body},
-    book_auth::{AccessLevel, authenticate_book_membership, parse_book_id},
+    book_auth::{
+        AccessLevel, authenticate_book_membership, check_credential_limits, parse_book_id,
+    },
     error::{ApiError, ApiResult, error, error_owned, internal_error},
     platform,
     state::AppState,
@@ -94,6 +96,10 @@ const BOOK_COLUMNS: &str = "id, user_id, name, upcoming_days, typesafe_reconcili
 
 pub(crate) async fn list_books(State(state): State<AppState>, headers: HeaderMap) -> ApiResult {
     let user_id = session_user(&state, &headers, "Failed to fetch books").await?;
+    // An API key or an MCP connection that names its books lists only them.
+    let limits = crate::credential_limits::limits_of(&state, &headers)
+        .await
+        .map_err(|cause| internal_error(cause, "Failed to fetch books"))?;
     let sql = format!(
         "SELECT {} , bm.role FROM book_members bm JOIN books b ON b.id = bm.book_id WHERE bm.user_id = ?1 ORDER BY b.id",
         BOOK_COLUMNS
@@ -113,9 +119,29 @@ pub(crate) async fn list_books(State(state): State<AppState>, headers: HeaderMap
         .map_err(|cause| internal_error(cause, "Failed to fetch books"))?;
     Ok(Json(Value::Array(
         rows.into_iter()
+            .filter(|(book, _)| limits.allows_book(book.id))
             .map(|(book, role)| book_json(book, Some(&role)))
             .collect(),
     )))
+}
+
+/// A new book is outside any book list, so a limited API key or MCP
+/// connection may not make one.
+async fn refuse_limited_credential(
+    state: &AppState,
+    headers: &HeaderMap,
+    failure: &'static str,
+) -> Result<(), ApiError> {
+    let limits = crate::credential_limits::limits_of(state, headers)
+        .await
+        .map_err(|cause| internal_error(cause, failure))?;
+    if limits.is_limited() {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "This key or connection cannot make a book",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) async fn create_book(
@@ -124,6 +150,7 @@ pub(crate) async fn create_book(
     body: Bytes,
 ) -> ApiResult {
     let user_id = session_user(&state, &headers, "Failed to create book").await?;
+    refuse_limited_credential(&state, &headers, "Failed to create book").await?;
     let body: CreateBookBody = typed_body(&parse_json_body(&body, "Failed to create book")?)?;
     let name = body.name.into_string();
     let sql = format!(
@@ -151,6 +178,14 @@ pub(crate) async fn update_book(
     let authenticated = authenticate_book_membership(
         &state,
         user_id,
+        book_id,
+        AccessLevel::Owner,
+        "Failed to update book",
+    )
+    .await?;
+    check_credential_limits(
+        &state,
+        &headers,
         book_id,
         AccessLevel::Owner,
         "Failed to update book",
@@ -185,6 +220,14 @@ pub(crate) async fn delete_book(
     let authenticated = authenticate_book_membership(
         &state,
         user_id,
+        book_id,
+        AccessLevel::Owner,
+        "Failed to delete book",
+    )
+    .await?;
+    check_credential_limits(
+        &state,
+        &headers,
         book_id,
         AccessLevel::Owner,
         "Failed to delete book",
@@ -287,6 +330,7 @@ pub(crate) async fn create_demo_book(
     body: Bytes,
 ) -> ApiResult {
     let user_id = session_user(&state, &headers, DEMO_FAILURE).await?;
+    refuse_limited_credential(&state, &headers, DEMO_FAILURE).await?;
     let dataset = demo_dataset(&body)?;
     let database = state.database.clone();
     let seeded = platform::blocking(move || seed_demo_book(&database, user_id, dataset))

@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "@/lib/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { MenuButton } from "@/components/ui/MenuButton";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
@@ -95,12 +95,16 @@ export default function SyncPage() {
     institution: string | null;
   } | null>(null);
 
+  // Loads overlap: the first load, a sync, a reconnect. Only the last one
+  // started sets the rows, so an older answer cannot replace a newer one.
+  const latestRowsRequest = useRef(0);
   const fetchAssignedAccounts = useCallback(async () => {
+    const request = ++latestRowsRequest.current;
     const data = await apiGet<AssignedSyncAccount[]>(
       `/api/b/${bookId}/sync/assigned-accounts`
     );
     const nextRows = Array.isArray(data) ? data : [];
-    setRows(nextRows);
+    if (request === latestRowsRequest.current) setRows(nextRows);
     return nextRows;
   }, [bookId]);
 

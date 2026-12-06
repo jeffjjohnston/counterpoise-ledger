@@ -6,7 +6,7 @@
 //! message the status 502. A body that is not JSON gets a different message
 //! from the Node SyntaxError.
 
-use crate::plaid_token_keys::{Sealed, TokenKeys};
+use crate::plaid_token_keys::{Binding, Sealed, TokenKeys};
 use crate::validation::{from_json_bytes, js_string, js_truthy};
 use reqwest::Client;
 use serde_json::{Value, json};
@@ -131,15 +131,21 @@ impl Plaid {
         self.token_keys.as_deref().map_err(Clone::clone)
     }
 
-    /// Encrypts an access token to store it (`plaid_token_keys.rs`).
-    pub(crate) fn seal_token(&self, token: &str) -> Result<Sealed, String> {
-        self.token_keys()?.seal(token)
+    /// Encrypts an access token to store it in the row of `binding`
+    /// (`plaid_token_keys.rs`).
+    pub(crate) fn seal_token(&self, token: &str, binding: Binding<'_>) -> Result<Sealed, String> {
+        self.token_keys()?.seal(token, binding)
     }
 
     /// The plaintext of a stored access token: the `access_token` and
     /// `access_token_key` columns.
-    pub(crate) fn open_token(&self, text: &str, key_id: Option<&str>) -> Result<String, String> {
-        self.token_keys()?.open(text, key_id)
+    pub(crate) fn open_token(
+        &self,
+        text: &str,
+        key_id: Option<&str>,
+        binding: Binding<'_>,
+    ) -> Result<String, String> {
+        self.token_keys()?.open(text, key_id, binding)
     }
 
     /// `PLAID_API_URL` replaces the origin of the selected environment. The

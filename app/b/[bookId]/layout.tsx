@@ -1,5 +1,6 @@
 import { Outlet } from "react-router";
 import { BookChangesProvider } from "@/components/BookChangesProvider";
+import { BookAccountsProvider } from "@/components/BookAccountsProvider";
 import { BookRoleProvider } from "@/components/BookRoleProvider";
 import { BookNavbar } from "@/components/layout/BookNavbar";
 import { KeyboardShortcutProvider } from "@/components/KeyboardShortcutProvider";
@@ -13,10 +14,12 @@ export default function BookLayout() {
       <WebMcpTools />
       <BookChangesProvider>
         <BookRoleProvider>
-          <BookNavbar />
-          <main>
-            <Outlet />
-          </main>
+          <BookAccountsProvider>
+            <BookNavbar />
+            <main>
+              <Outlet />
+            </main>
+          </BookAccountsProvider>
         </BookRoleProvider>
       </BookChangesProvider>
       <KeyboardShortcutOverlay />

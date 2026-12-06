@@ -3,6 +3,18 @@ members = ["core", "db", "derive", "server", "cli", "worker"]
 default-members = ["server"]
 resolver = "3"
 
+# The lints of every crate (each has `[lints] workspace = true`). Unsafe code
+# needs an `#[allow(unsafe_code)]` at the site, with the reason beside it:
+# `ledger-db` calls the SQLite C API in `limits.rs`, and the Worker's storage
+# shares a single-threaded JavaScript object. `ledger-core` forbids it.
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
 # Less debuginfo makes dev and test builds faster, mostly on Linux, where the
 # linker must process all of it. The workspace crates keep line tables, so a
 # backtrace still shows the file and the line. The dependencies get none. To

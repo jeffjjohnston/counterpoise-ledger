@@ -80,6 +80,8 @@ const notOnWorker = process.env.COUNTERPOISE_HTTP_SERVER === "worker" ? [
   "tests/http/moneydance-import.test.ts",
   "tests/http/rebuild-lots.test.ts",
   "tests/http/seed.test.ts",
+  // It imports its fixture with `ledger-cli` on the native server's file.
+  "tests/http/transaction-editor-saves.test.ts",
 ] : [];
 const domTests = ["tests/**/*.test.tsx", "tests/lib/utils.test.ts"];
 

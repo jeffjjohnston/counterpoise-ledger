@@ -5,7 +5,7 @@ import {
   addBookMember, createAccount, createBook, createPayee, createRecurringRule,
   createTransactionWithSplits, createUser, resetTestDatabase, setupTestDatabase,
 } from "../helpers/db-utils";
-import { sessionHttpClient, startHttpTestServer } from "../helpers/http-parity";
+import { SERVER_TEST_TIMEOUT, sessionHttpClient, startHttpTestServer } from "../helpers/http-parity";
 import { exec, rows, scalar } from "../helpers/sql";
 
 type Client = Awaited<ReturnType<typeof sessionHttpClient>>;
@@ -338,7 +338,7 @@ describe("weekly review routes", () => {
     } finally {
       await second.stop();
     }
-  });
+  }, SERVER_TEST_TIMEOUT);
 
   it("a running row older than 15 minutes does not block, with no restart", async () => {
     await enable(client);

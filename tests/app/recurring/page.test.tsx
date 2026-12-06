@@ -28,6 +28,9 @@ vi.mock("@/components/BookRoleProvider", () => ({
 }));
 
 vi.mock("@/components/ui/Modal", () => ({
+  // The controls call it to report a pick; the mock has no dialog to tell.
+  useMarkModalTouched: () => () => {},
+  isModalOpen: () => false,
   Modal: ({
     isOpen,
     children,

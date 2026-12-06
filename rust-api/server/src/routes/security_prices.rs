@@ -2,19 +2,17 @@
 //! for the navbar pill, the bulk write, and the Tiingo fetch.
 
 use super::{
-    investments::{MAX_SAFE_INTEGER, positions},
+    investments::positions,
     securities::{find_security, page_param, security_path_id},
 };
 use crate::{
+    body::{IsoDate, PositiveInt, Symbols, TextOrNull, typed_body, typed_object},
     book_auth::{AccessLevel, authenticate_book},
     book_scope::{BookAccess, Write},
     error::{ApiError, ApiResult, error, error_owned, internal_error},
     platform,
     state::AppState,
-    validation::{
-        first_query_values, js_number, js_string, parse_int_prefix, parse_json_body,
-        query_date_param, valid_iso_date, zod_type_name,
-    },
+    validation::{first_query_values, parse_int_prefix, parse_json_body, query_date_param},
 };
 use axum::{
     Json,
@@ -26,30 +24,22 @@ use chrono::{Datelike, Weekday};
 use ledger_core::collation::compare_names;
 use ledger_db::sql;
 use ledger_db::store::{self, Sql, params};
+use serde::{Deserialize, Deserializer, de::Error as _};
 use serde_json::{Value, json};
 use std::collections::HashSet;
-
-const PRICE_DATE_REQUIRED: &str = "priceDate is required";
-const INVALID_PRICE_MICROS: &str = "Invalid priceMicros";
+use utoipa::{
+    PartialSchema, ToSchema,
+    openapi::{
+        Ref, RefOr,
+        schema::{ArrayBuilder, Schema},
+    },
+};
 
 fn bad_request(message: &'static str) -> ApiError {
     error(StatusCode::BAD_REQUEST, message)
 }
 
-/// zod `number().int().positive()`: a JSON number that is a safe integer
-/// above zero.
-fn positive_safe_integer(value: &Value) -> Option<i64> {
-    value
-        .as_f64()
-        .filter(|number| number.fract() == 0.0 && *number > 0.0 && *number <= MAX_SAFE_INTEGER)
-        .map(|number| number as i64)
-}
-
-/// zod `iso.date()`.
-fn iso_date(value: &Value) -> Option<&str> {
-    value.as_str().filter(|date| valid_iso_date(date))
-}
-
+/// The values of a price update, as the route writes them.
 #[derive(Debug, PartialEq)]
 struct PriceUpdate {
     price_date: String,
@@ -57,32 +47,7 @@ struct PriceUpdate {
     source: Option<String>,
 }
 
-/// `updateSecurityPriceSchema`. Every failure of the object or of
-/// `priceDate` has the one message. `source` is not checked: the handler
-/// stores `source ?? null`, and the driver writes any other value as
-/// `String(value)`.
-fn validate_price_update(body: &Value) -> Result<PriceUpdate, ApiError> {
-    let object = body
-        .as_object()
-        .ok_or_else(|| bad_request(PRICE_DATE_REQUIRED))?;
-    let price_date = object
-        .get("priceDate")
-        .and_then(iso_date)
-        .ok_or_else(|| bad_request(PRICE_DATE_REQUIRED))?;
-    let price_micros = object
-        .get("priceMicros")
-        .and_then(positive_safe_integer)
-        .ok_or_else(|| bad_request(INVALID_PRICE_MICROS))?;
-    Ok(PriceUpdate {
-        price_date: price_date.to_owned(),
-        price_micros,
-        source: object
-            .get("source")
-            .filter(|source| !source.is_null())
-            .map(js_string),
-    })
-}
-
+/// A valid item of a bulk write.
 #[derive(Debug, PartialEq)]
 struct PriceItem {
     security_id: i64,
@@ -90,15 +55,92 @@ struct PriceItem {
     price_date: String,
 }
 
-/// `priceUpdateItemSchema`. `bulkPricesSchema` drops an item that fails it
-/// and does not report it.
-fn price_item(item: &Value) -> Option<PriceItem> {
-    let object = item.as_object()?;
-    Some(PriceItem {
-        security_id: positive_safe_integer(object.get("securityId")?)?,
-        price_micros: positive_safe_integer(object.get("priceMicros")?)?,
-        price_date: iso_date(object.get("priceDate")?)?.to_owned(),
+/// An item of a bulk write, or the message of why it is dropped.
+fn price_item(item: &Value) -> Result<PriceItem, String> {
+    let item: BulkPriceUpdate = typed_object(item)?;
+    Ok(PriceItem {
+        security_id: item.security_id.get(),
+        price_micros: item.price_micros.get(),
+        price_date: item.price_date.into_string(),
     })
+}
+
+// The body of `PUT /api/b/{bookId}/securities/{id}/prices/{date}`, and
+// `PutSecurityPriceBody` in the API contract: see `crate::body`.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PutSecurityPriceBody {
+    /// The new date of the entry. The path date when the entry stays on its date. A different date moves the entry.
+    price_date: IsoDate,
+    /// Price per share, in micros. Must be positive.
+    #[schema(inline)]
+    price_micros: PositiveInt,
+    /// Where the price came from. Leave it out, or send null, to clear the source.
+    // No `present`: `null` and a field that is not there both clear it.
+    #[serde(default)]
+    #[schema(inline, nullable = false)]
+    source: Option<TextOrNull>,
+}
+
+// An item of `BulkUpdatePricesBody`, and `BulkPriceUpdate` in the API
+// contract. The bulk route drops an item that this struct refuses.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BulkPriceUpdate {
+    /// A security of the book.
+    #[schema(inline)]
+    security_id: PositiveInt,
+    /// Price per share, in micros. Must be positive.
+    #[schema(inline)]
+    price_micros: PositiveInt,
+    /// The date of the price. An entry on this date is replaced.
+    price_date: IsoDate,
+}
+
+/// The items of a bulk write, each still a JSON value: `set_prices` reads
+/// each item, and drops an item that it cannot read. In the schema: an
+/// array of `BulkPriceUpdate`.
+#[derive(Debug)]
+pub(crate) struct PriceUpdates(Vec<Value>);
+
+impl<'de> Deserialize<'de> for PriceUpdates {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Read any value, then apply the rule: see `number` in `crate::body`.
+        match Value::deserialize(deserializer)? {
+            Value::Array(items) => Ok(Self(items)),
+            _ => Err(D::Error::custom("must be an array")),
+        }
+    }
+}
+
+impl PartialSchema for PriceUpdates {
+    fn schema() -> RefOr<Schema> {
+        ArrayBuilder::new()
+            .items(Ref::from_schema_name(BulkPriceUpdate::name()))
+            .into()
+    }
+}
+
+impl ToSchema for PriceUpdates {}
+
+// The body of `POST /api/b/{bookId}/security-prices/bulk`, and
+// `BulkUpdatePricesBody` in the API contract.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BulkUpdatePricesBody {
+    /// Prices to write. The server drops an item that is not valid and does not report it.
+    #[schema(inline)]
+    price_updates: PriceUpdates,
+}
+
+// The body of `POST /api/b/{bookId}/security-prices/tiingo`, and
+// `FetchTiingoPricesBody` in the API contract.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FetchTiingoPricesBody {
+    /// Ticker symbols to look up, at most 50. Each item is a string; another value is refused (HTTP 400). A ticker has 1 to 20 letters, digits, '.', '-' or '_'. Any other string gets an error in errors and is not sent to Tiingo.
+    #[schema(inline)]
+    symbols: Symbols,
 }
 
 pub(crate) async fn price_history(
@@ -185,7 +227,12 @@ pub(crate) async fn update_price(
     // outside the int4 range fails later, at the database.
     let security_id =
         parse_int_prefix(&raw_id).ok_or_else(|| bad_request("Invalid security id"))?;
-    let input = validate_price_update(&parse_json_body(&body, FAILURE)?)?;
+    let input: PutSecurityPriceBody = typed_body(&parse_json_body(&body, FAILURE)?)?;
+    let input = PriceUpdate {
+        price_date: input.price_date.into_string(),
+        price_micros: input.price_micros.get(),
+        source: input.source.and_then(TextOrNull::into_option),
+    };
     let security_id = i32::try_from(security_id)
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, FAILURE))?;
     find_security(&*state.database, book.book_id(), security_id, FAILURE)?;
@@ -359,60 +406,6 @@ pub(crate) async fn prices_due(
     ))
 }
 
-/// `setSecurityPrices` through the bulk route: one transaction for the
-/// batch. An update changes the price and keeps the source. An insert has the
-/// source `manual`.
-/// The first issue of `priceUpdateItemSchema` for one item, with the zod
-/// message. `None` means that the item is valid.
-fn price_item_issue(item: &Value) -> Option<String> {
-    let Some(object) = item.as_object() else {
-        return Some(format!(
-            "Invalid input: expected object, received {}",
-            zod_type_name(item)
-        ));
-    };
-    for key in ["securityId", "priceMicros"] {
-        let issue = match object.get(key) {
-            None => Some("Invalid input: expected number, received undefined".to_owned()),
-            Some(value @ Value::Number(number)) => {
-                let number = js_number(number);
-                if !number.is_finite() {
-                    Some(format!(
-                        "Invalid input: expected number, received {}",
-                        zod_type_name(value)
-                    ))
-                } else if number.fract() != 0.0 {
-                    Some("Invalid input: expected int, received number".to_owned())
-                } else if number > MAX_SAFE_INTEGER {
-                    Some("Too big: expected int to be <=9007199254740991".to_owned())
-                } else if number < -MAX_SAFE_INTEGER {
-                    Some("Too small: expected int to be >=-9007199254740991".to_owned())
-                } else if number <= 0.0 {
-                    Some("Too small: expected number to be >0".to_owned())
-                } else {
-                    None
-                }
-            }
-            Some(value) => Some(format!(
-                "Invalid input: expected number, received {}",
-                zod_type_name(value)
-            )),
-        };
-        if issue.is_some() {
-            return issue;
-        }
-    }
-    match object.get("priceDate") {
-        None => Some("Invalid input: expected string, received undefined".to_owned()),
-        Some(Value::String(date)) if valid_iso_date(date) => None,
-        Some(Value::String(_)) => Some("Invalid ISO date".to_owned()),
-        Some(value) => Some(format!(
-            "Invalid input: expected string, received {}",
-            zod_type_name(value)
-        )),
-    }
-}
-
 /// Why `set_prices` wrote nothing.
 pub(crate) enum SetPricesError {
     /// The message of a `SecurityValidationError`.
@@ -425,15 +418,18 @@ pub(crate) enum SetPricesError {
 
 /// The items that `set_prices` wrote, and the ones it skipped.
 pub(crate) struct SetPrices {
-    /// `{ securityId, priceMicros, priceDate }`, as zod gives a valid item.
+    /// `{ securityId, priceMicros, priceDate }` of each valid item.
     pub(crate) written: Vec<Value>,
-    /// `{ index, reason }`: the item's position and its first zod issue.
+    /// `{ index, reason }`: the item's position, and why `BulkPriceUpdate`
+    /// refused it.
     pub(crate) discarded: Vec<Value>,
 }
 
-/// Upserts the valid items as manual prices in one transaction. It refuses the batch when no
-/// item is valid, or when a security is not in this book. The bulk route
-/// reports only the count; the MCP tool also reports what it skipped.
+/// Upserts the valid items as manual prices in one transaction. An update
+/// changes the price and keeps the source; an insert has the source
+/// `manual`. It refuses the batch when no item is valid, or when a security
+/// is not in this book. The bulk route reports only the count; the MCP tool
+/// also reports what it skipped.
 pub(crate) fn set_prices(
     database: &ledger_db::Database,
     access: &BookAccess<'_, Write>,
@@ -444,8 +440,8 @@ pub(crate) fn set_prices(
     let mut written = Vec::new();
     let mut discarded = Vec::new();
     for (index, item) in items.iter().enumerate() {
-        match (price_item_issue(item), price_item(item)) {
-            (None, Some(update)) => {
+        match price_item(item) {
+            Ok(update) => {
                 written.push(json!({
                     "securityId": update.security_id,
                     "priceMicros": update.price_micros,
@@ -453,8 +449,7 @@ pub(crate) fn set_prices(
                 }));
                 updates.push(update);
             }
-            (Some(reason), _) => discarded.push(json!({ "index": index, "reason": reason })),
-            (None, None) => discarded.push(json!({ "index": index, "reason": "Invalid input" })),
+            Err(reason) => discarded.push(json!({ "index": index, "reason": reason })),
         }
     }
     if updates.is_empty() {
@@ -521,13 +516,8 @@ pub(crate) async fn bulk_prices(
     fn failed(cause: impl std::fmt::Display) -> ApiError {
         internal_error(cause, FAILURE)
     }
-    let body = parse_json_body(&body, FAILURE)?;
-    let items = body
-        .as_object()
-        .and_then(|object| object.get("priceUpdates"))
-        .and_then(Value::as_array)
-        .ok_or_else(|| bad_request("priceUpdates must be an array"))?;
-    let written = set_prices(&state.database, &access, items)
+    let body: BulkUpdatePricesBody = typed_body(&parse_json_body(&body, FAILURE)?)?;
+    let written = set_prices(&state.database, &access, &body.price_updates.0)
         .map_err(|cause| match cause {
             SetPricesError::Invalid(message) => bad_request(message),
             SetPricesError::OutOfRange => error(StatusCode::INTERNAL_SERVER_ERROR, FAILURE),
@@ -545,6 +535,9 @@ pub(crate) async fn bulk_prices(
 /// through the bulk route. No price is written. A symbol that Tiingo does not
 /// know (404) turns off price fetching for the securities of this book with
 /// that symbol, as in the price-sync cron, and `fetchDisabled` lists it.
+/// Each symbol is one Tiingo request against the household's hourly limit.
+pub(crate) const TOO_MANY_SYMBOLS: &str = "symbols must have at most 50 entries";
+
 pub(crate) async fn tiingo_prices(
     State(state): State<AppState>,
     Path(raw_book_id): Path<String>,
@@ -561,16 +554,20 @@ pub(crate) async fn tiingo_prices(
     if !state.tiingo.is_configured() {
         return Err(not_configured(crate::tiingo::NotConfigured));
     }
-    let body = parse_json_body(&body, FAILURE)?;
-    let symbols = body
-        .as_object()
-        .and_then(|object| object.get("symbols"))
-        .and_then(Value::as_array)
-        .filter(|symbols| !symbols.is_empty())
-        .ok_or_else(|| bad_request("symbols must be a non-empty array"))?;
+    let body: FetchTiingoPricesBody = typed_body(&parse_json_body(&body, FAILURE)?)?;
+    // The MCP tool takes symbols of any type, so the fetch reads JSON values.
+    let symbols: Vec<Value> = body
+        .symbols
+        .into_vec()
+        .into_iter()
+        .map(Value::String)
+        .collect();
+    if symbols.len() > crate::tiingo::MAX_SYMBOLS {
+        return Err(bad_request(TOO_MANY_SYMBOLS));
+    }
     let (prices, errors) = state
         .tiingo
-        .fetch_latest_prices(symbols, 8)
+        .fetch_latest_prices(&symbols, 8)
         .await
         .map_err(not_configured)?;
 
@@ -579,7 +576,14 @@ pub(crate) async fn tiingo_prices(
         .filter(|error| error.kind == crate::tiingo::FailureKind::NotFound)
         .filter_map(|error| error.symbol.as_str())
         .collect();
+    let rate_limited = errors
+        .iter()
+        .any(|error| error.kind == crate::tiingo::FailureKind::RateLimited);
     let mut result = json!({ "prices": prices, "errors": errors });
+    // The price editor asks in batches. After a 429 it must send no more.
+    if rate_limited {
+        result["rateLimited"] = json!(true);
+    }
     if not_found.is_empty() {
         return Ok(Json(result));
     }
@@ -626,81 +630,132 @@ pub(crate) async fn tiingo_prices(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{body::to_bytes, response::IntoResponse};
 
-    async fn message(result: Result<impl std::fmt::Debug, ApiError>) -> String {
-        let response = result.unwrap_err().into_response();
-        let body: Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), 1024).await.unwrap()).unwrap();
-        body["error"].as_str().unwrap().to_owned()
-    }
-
-    #[tokio::test]
-    async fn price_update_matches_the_zod_schema() {
-        for (body, expected) in [
-            (json!(null), PRICE_DATE_REQUIRED),
-            (json!([]), PRICE_DATE_REQUIRED),
-            (
-                json!({ "priceDate": "2024-02-30", "priceMicros": 1 }),
-                PRICE_DATE_REQUIRED,
-            ),
-            (json!({ "priceDate": "2024-02-29" }), INVALID_PRICE_MICROS),
-            (
-                json!({ "priceDate": "2024-02-29", "priceMicros": 1.5 }),
-                INVALID_PRICE_MICROS,
-            ),
-            (
-                json!({ "priceDate": "2024-02-29", "priceMicros": 9_007_199_254_740_992_u64 }),
-                INVALID_PRICE_MICROS,
-            ),
-        ] {
-            assert_eq!(
-                message(validate_price_update(&body)).await,
-                expected,
-                "{body}"
-            );
-        }
-        assert_eq!(
-            validate_price_update(
-                &json!({ "priceDate": "2024-02-29", "priceMicros": 2.0, "source": [1, "b"] })
-            )
-            .unwrap(),
-            PriceUpdate {
-                price_date: "2024-02-29".into(),
-                price_micros: 2,
-                source: Some("1,b".into()),
-            }
-        );
-        assert_eq!(
-            validate_price_update(
-                &json!({ "priceDate": "2024-02-29", "priceMicros": 2, "source": null })
-            )
-            .unwrap()
-            .source,
-            None
-        );
+    fn refusal<T: serde::de::DeserializeOwned + std::fmt::Debug>(body: Value) -> String {
+        let error = typed_body::<T>(&body).unwrap_err();
+        assert_eq!(error.status(), StatusCode::BAD_REQUEST, "{body}");
+        error.message().to_owned()
     }
 
     #[test]
-    fn bulk_items_that_fail_the_schema_are_dropped() {
+    fn a_price_update_reads_its_fields() {
+        let read = |body: Value| typed_body::<PutSecurityPriceBody>(&body).unwrap();
+        let update =
+            read(json!({"priceDate": "2024-02-29", "priceMicros": 2.0, "source": "manual"}));
+        assert_eq!(update.price_date.into_string(), "2024-02-29");
+        assert_eq!(update.price_micros.get(), 2);
+        assert_eq!(
+            update.source.and_then(TextOrNull::into_option).as_deref(),
+            Some("manual")
+        );
+        // `null` and a source that is not there both clear the source.
+        for body in [
+            json!({"priceDate": "2024-02-29", "priceMicros": 2, "source": null}),
+            json!({"priceDate": "2024-02-29", "priceMicros": 2}),
+        ] {
+            assert_eq!(read(body).source.and_then(TextOrNull::into_option), None);
+        }
+        for (body, message) in [
+            (json!(null), "The request body must be a JSON object"),
+            (json!({"priceMicros": 1}), "missing field `priceDate`"),
+            (
+                json!({"priceDate": "2024-02-29"}),
+                "missing field `priceMicros`",
+            ),
+            (
+                json!({"priceDate": "2024-02-30", "priceMicros": 1}),
+                "priceDate: must be a date as YYYY-MM-DD",
+            ),
+            (
+                json!({"priceDate": 20_240_229, "priceMicros": 1}),
+                "priceDate: must be a date as YYYY-MM-DD",
+            ),
+            (
+                json!({"priceDate": "2024-02-29", "priceMicros": 1.5}),
+                "priceMicros: must be a positive integer",
+            ),
+            (
+                json!({"priceDate": "2024-02-29", "priceMicros": 1, "source": [1, "b"]}),
+                "source: must be a string or null",
+            ),
+        ] {
+            assert_eq!(refusal::<PutSecurityPriceBody>(body), message);
+        }
+    }
+
+    #[test]
+    fn a_bulk_item_that_fails_is_dropped_with_its_reason() {
         let valid =
             json!({ "securityId": 3, "priceMicros": 1e3, "priceDate": "2025-01-02", "x": 1 });
         assert_eq!(
             price_item(&valid),
-            Some(PriceItem {
+            Ok(PriceItem {
                 security_id: 3,
                 price_micros: 1000,
                 price_date: "2025-01-02".into(),
             })
         );
-        for item in [
-            json!(null),
-            json!([3, 1, "2025-01-02"]),
-            json!({ "securityId": "3", "priceMicros": 1, "priceDate": "2025-01-02" }),
-            json!({ "securityId": 3, "priceMicros": -1, "priceDate": "2025-01-02" }),
-            json!({ "securityId": 3, "priceMicros": 1, "priceDate": "2025-1-02" }),
+        for (item, reason) in [
+            (json!(null), "must be an object"),
+            (json!([3, 1, "2025-01-02"]), "must be an object"),
+            (
+                json!({ "securityId": "3", "priceMicros": 1, "priceDate": "2025-01-02" }),
+                "securityId: must be a positive integer",
+            ),
+            (
+                json!({ "securityId": 3, "priceMicros": -1, "priceDate": "2025-01-02" }),
+                "priceMicros: must be a positive integer",
+            ),
+            (
+                json!({ "securityId": 3, "priceMicros": 1, "priceDate": "2025-1-02" }),
+                "priceDate: must be a date as YYYY-MM-DD",
+            ),
+            (
+                json!({ "securityId": 3, "priceMicros": 1 }),
+                "missing field `priceDate`",
+            ),
         ] {
-            assert_eq!(price_item(&item), None, "{item}");
+            assert_eq!(price_item(&item), Err(reason.to_owned()), "{item}");
+        }
+    }
+
+    #[test]
+    fn a_bulk_body_needs_an_array() {
+        for (body, message) in [
+            (json!({}), "missing field `priceUpdates`"),
+            (
+                json!({"priceUpdates": {}}),
+                "priceUpdates: must be an array",
+            ),
+            (
+                json!({"priceUpdates": null}),
+                "priceUpdates: must be an array",
+            ),
+        ] {
+            assert_eq!(refusal::<BulkUpdatePricesBody>(body), message);
+        }
+        let body: BulkUpdatePricesBody =
+            typed_body(&json!({"priceUpdates": [5, {"securityId": 1}]})).unwrap();
+        assert_eq!(body.price_updates.0.len(), 2);
+    }
+
+    #[test]
+    fn a_tiingo_body_needs_one_string_or_more() {
+        let body: FetchTiingoPricesBody = typed_body(&json!({"symbols": ["VTI", "ß"]})).unwrap();
+        assert_eq!(body.symbols.into_vec(), ["VTI", "ß"]);
+        for (body, message) in [
+            (json!({}), "missing field `symbols`"),
+            (json!({"symbols": []}), "symbols: must have at least 1 item"),
+            (
+                json!({"symbols": "VTI"}),
+                "symbols: invalid type: string \"VTI\", expected a sequence",
+            ),
+            (
+                json!({"symbols": ["VTI", 5]}),
+                "symbols: invalid type: number, expected a string",
+            ),
+        ] {
+            assert_eq!(refusal::<FetchTiingoPricesBody>(body), message);
         }
     }
 }

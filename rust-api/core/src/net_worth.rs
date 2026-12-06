@@ -41,6 +41,9 @@ pub struct NetWorthInput {
     pub fixed_prices: Vec<FixedPrice>,
     /// The accounts whose market value replaces their book balance.
     pub investment_account_ids: Vec<i64>,
+    /// Today, "YYYY-MM-DD", in the app's time zone. A last point on or
+    /// after this date uses the newest price (see `account_values`).
+    pub today: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -168,11 +171,13 @@ impl PriceBook {
 /// that is not an investment account, and the market value of an
 /// investment account.
 ///
-/// At each date except the last, a position uses the newest price on or
-/// before that date. The last date uses the newest recorded price of each
-/// security, also when that price is after the date. Thus the last point
-/// equals the account values of `GET /investments/account-values` for
-/// today. A fixed price wins at each date.
+/// At each date, a position uses the newest price on or before that date.
+/// A last date of today or later is the exception: it uses the newest
+/// recorded price of each security, also when that price is after the date.
+/// Thus the last point of the dashboard equals the account values of
+/// `GET /investments/account-values` for today. A last date in the past
+/// uses the price on that date, so a point has the same value in each range
+/// that contains it. A fixed price wins at each date.
 fn account_values(input: &NetWorthInput) -> Vec<HashMap<i64, i64>> {
     let prices = PriceBook::new(&input.prices, &input.fixed_prices);
     let investment: HashSet<i64> = input.investment_account_ids.iter().copied().collect();
@@ -181,6 +186,10 @@ fn account_values(input: &NetWorthInput) -> Vec<HashMap<i64, i64>> {
     let mut months = input.book_months.iter().peekable();
     let mut balances: HashMap<i64, i64> = HashMap::new();
     let last = input.dates.len().saturating_sub(1);
+    let newest_at_last = input
+        .dates
+        .last()
+        .is_some_and(|date| date.as_str() >= input.today.as_str());
     input
         .dates
         .iter()
@@ -200,7 +209,7 @@ fn account_values(input: &NetWorthInput) -> Vec<HashMap<i64, i64>> {
                 if shares <= 0 || !investment.contains(&account_id) {
                     continue;
                 }
-                let price = if index == last {
+                let price = if index == last && newest_at_last {
                     prices.newest_price(security_id)
                 } else {
                     prices.price_on(security_id, date)
@@ -382,6 +391,8 @@ mod tests {
             prices: Vec::new(),
             fixed_prices: Vec::new(),
             investment_account_ids: vec![1],
+            // Each date of a test is in the past, unless the test sets today.
+            today: "2099-01-01".into(),
         }
     }
 
@@ -448,6 +459,7 @@ mod tests {
     fn the_last_point_uses_the_newest_price_also_when_it_is_after_the_date() {
         // Today is 2026-02-10. A price is recorded for yesterday and for tomorrow.
         let mut input = input(&["2026-01-31", "2026-02-10"]);
+        input.today = "2026-02-10".into();
         input.splits = vec![trade(InvestmentAction::Buy, 1, 7, 10, "2026-01-10")];
         input.prices = vec![
             price(7, "2026-01-20", 90),
@@ -455,11 +467,57 @@ mod tests {
             price(7, "2026-02-11", 120),
         ];
         assert_eq!(values(&input), [90_000, 120_000]);
+        // The same series before today: the last point uses the price on its date.
+        input.today = "2026-02-11".into();
+        assert_eq!(values(&input), [90_000, 100_000]);
+    }
+
+    /// One share, with a January price of 10.00 and a February price of
+    /// 20.00. Today is later than each date.
+    fn one_share(dates: &[&str]) -> NetWorthInput {
+        let mut input = input(dates);
+        input.today = "2026-12-06".into();
+        input.splits = vec![trade(InvestmentAction::Buy, 1, 7, 1, "2024-01-10")];
+        input.prices = vec![price(7, "2024-01-15", 10), price(7, "2024-02-15", 20)];
+        input
+    }
+
+    #[test]
+    fn a_past_last_point_uses_the_price_on_its_date() {
+        assert_eq!(values(&one_share(&["2024-01-31"])), [1_000]);
+        assert_eq!(
+            values(&one_share(&["2024-01-31", "2024-02-29"])),
+            [1_000, 2_000]
+        );
+    }
+
+    #[test]
+    fn a_past_last_point_of_the_groups_uses_the_price_on_its_date() {
+        let accounts = [account(1, None, "Brokerage")];
+        for (dates, expected) in [
+            (&["2024-01-31"][..], &[1_000][..]),
+            (&["2024-01-31", "2024-02-29"][..], &[1_000, 2_000][..]),
+        ] {
+            let result = net_worth_by_group(&one_share(dates), &accounts);
+            let groups: Vec<i64> = result
+                .points
+                .iter()
+                .map(|point| point.groups[0].value_cents)
+                .collect();
+            let totals: Vec<i64> = result
+                .points
+                .iter()
+                .map(|point| point.net_worth_cents)
+                .collect();
+            assert_eq!(groups, expected);
+            assert_eq!(totals, expected);
+        }
     }
 
     #[test]
     fn a_fixed_price_wins_over_a_newer_recorded_price_at_the_last_point() {
         let mut input = input(&["2026-02-10"]);
+        input.today = "2026-02-10".into();
         input.splits = vec![trade(InvestmentAction::Buy, 1, 7, 10, "2026-01-10")];
         input.prices = vec![price(7, "2026-02-11", 120)];
         input.fixed_prices = vec![FixedPrice {
@@ -471,7 +529,6 @@ mod tests {
 
     #[test]
     fn a_date_before_the_first_price_uses_the_earliest_later_price() {
-        // The last point uses the newest price, so an earlier point shows the rule.
         let mut input = input(&["2026-01-31", "2026-03-31"]);
         input.splits = vec![trade(InvestmentAction::Buy, 1, 7, 10, "2026-01-10")];
         input.prices = vec![price(7, "2026-02-15", 110), price(7, "2026-03-15", 120)];

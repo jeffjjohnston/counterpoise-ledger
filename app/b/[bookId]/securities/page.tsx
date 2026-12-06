@@ -17,6 +17,7 @@ import { useBookResource } from "@/hooks/useBookResource";
 import { apiGet, apiPost, apiPut, apiDelete, toMessage } from "@/lib/api-client";
 import { useToast } from "@/components/ui/ToastProvider";
 import type { Security } from "@/types/db";
+import { useConfirm } from "@/components/ui/ConfirmProvider";
 
 const securityTypeLabels: Record<Security["securityType"], string> = {
   stock: "Stock",
@@ -47,6 +48,7 @@ export default function SecuritiesPage() {
   const bookId = useBookId();
   const { canWrite } = useBookRole();
   const toast = useToast();
+  const confirm = useConfirm();
   const [showModal, setShowModal] = useState(false);
   const [editingSecurity, setEditingSecurity] = useState<SecurityWithPosition | null>(null);
   const [showUpdatePricesModal, setShowUpdatePricesModal] = useState(false);
@@ -167,10 +169,11 @@ export default function SecuritiesPage() {
   };
 
   const handleDelete = async (id: number) => {
-    if (!confirm("Are you sure you want to delete this security?")) return;
+    if (!(await confirm({ title: "Delete security?", body: "The security and its price history are deleted.", confirmLabel: "Delete" }))) return;
 
     try {
       await apiDelete(`/api/b/${bookId}/securities/${id}`);
+      toast.success("Security deleted");
       void fetchSecurities();
     } catch (e) {
       toast.error(toMessage(e, "Failed to delete security"));

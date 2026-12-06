@@ -18,8 +18,11 @@ The source is `rust-api/server/src/openapi/`:
   `null` for a nullable field, and a required nullable field where the
   contract has one. The utoipa derive macros write other shapes, and a
   client's generated types follow the shape.
-  Ten request bodies have another source (books, securities, payee create,
-  book members, login, API key create, Plaid link session): `schema_of`
+  The 18 request bodies, and the item schema `BulkPriceUpdate`, have
+  another source (books, securities, accounts, security prices,
+  transactions, payee create and rename, book members, login, API key create, Plaid
+  link session):
+  `schema_of`
   derives them from the structs that validate the bodies, with field types
   that keep the shape. See Typed bodies in
   [guides/api-route-patterns.md](api-route-patterns.md).
@@ -62,6 +65,15 @@ returns `commit`, because commits between releases share a version.
    `API_CONTRACT`. The enums in the contract today are `AccountType`,
    `AccountSubtype`, `SecurityRow.securityType`, and
    `InvestmentSplitRow.action`.
+   **Clients decode an unknown value to a fallback.** A client must not fail a
+   whole response on one enum value it does not know: it decodes the value
+   to an `unknown` case (Swift: a `RawRepresentable` enum with an
+   `.unknown(String)` case, or a `String` field that the client maps), shows
+   the row with a neutral label, and leaves any action that depends on the
+   value off. Once every installed client does so, raise
+   `MIN_CLIENT_CONTRACT` (rule 9) to the contract that brought the fallback,
+   and an enum addition becomes additive for the clients that the server
+   still serves.
 4. Removing or renaming a field, changing a type, or removing a route is a
    breaking change. Increase `API_CONTRACT` and add a line to its history
    comment.
@@ -76,6 +88,47 @@ returns `commit`, because commits between releases share a version.
    version. See guides/release-and-deploy.md.
 8. When practical, keep the previous fields for one minor release after a
    breaking change, so an installed client has a window to update.
+9. **A client names its contract, and the server can refuse an old one.**
+   A native client sends `X-Counterpoise-Contract: <the API_CONTRACT it was
+   built for>` on every request. When that number is below
+   `MIN_CLIENT_CONTRACT` (`rust-api/server/src/routes/system.rs`), the server
+   answers `426` with `code: "client_too_old"`, and the app tells the person
+   to update. `GET /api/version` is never refused and returns
+   `minClientContract`, so a client can check before it does anything else.
+   A request with no header (the web client, a script, an older app) or a
+   header that is not a whole number passes. Raise the minimum only after the
+   app that knows the new contract has shipped.
+10. **An error has a stable `code` where a client must tell it apart.** The
+    error body is `{ "error": "<message>" }`, and `code` is added for the
+    errors a client handles in its own way (`codes` in
+    `rust-api/server/src/error.rs`): `stale_write` (409, the row changed
+    after you loaded it), `resync_required` (410, download all transactions
+    again), `client_too_old` (426), and the two codes of rule 11. A client
+    matches on `code`, never on
+    the message text, and treats a code it does not know as no code. Adding a
+    code is additive.
+11. **A create can be sent again safely.** A `POST` to a book route
+    (`/api/b/{bookId}/...`) with an `Idempotency-Key` header (1 to 255 visible ASCII characters, such as a
+    UUID the client makes for each create) runs once per key and credential.
+    Send it again with the same key and the same body after a timeout or a
+    dropped network: the server answers with the first answer and the
+    header `Idempotent-Replayed: true`, and makes no second row. The same key
+    with another body gets `422` (`code: idempotency_key_reused`). While the
+    first request runs, a second gets `409` (`code: idempotency_in_progress`):
+    wait and send it again. A request that did not end with 2xx keeps no
+    answer, so the client can correct it and send it with the same key. The
+    server keeps a key for a day, and frees a claim that has had no answer
+    for 15 minutes (its request ended without storing one). Before it
+    claims a key or answers from
+    one, the server authenticates the request as the route does (write
+    access to the book), so a session that ended, a revoked key or a lost
+    membership gets the route's error, not a stored answer. An answer of an
+    owner-only route (a Plaid Hosted Link session) is stored with that
+    level, and a replay asks for the owner again: an owner who became an
+    editor gets the route's 403, not the stored answer. A key belongs
+    to the user. A request without the header, and any other route, is not
+    changed. The middleware is `rust-api/server/src/idempotency.rs`, on both
+    targets.
 
 ## Investment routes
 
@@ -111,8 +164,10 @@ Each path is under `/api/b/{bookId}`. Rules to know:
 - `fetchTiingoPrices` writes no price. A price in the result is in decimal
   dollars, not micros. After a Tiingo rate limit (429), the server sends no
   more requests. It lists each remaining symbol in `errors` with the message
-  "Not fetched: the Tiingo request limit was reached". There is no
-  `rateLimited` field. It answers 500 when the server has no Tiingo key.
+  "Not fetched: the Tiingo request limit was reached", and the result has
+  `rateLimited: true`; a client that asks in batches sends no more. It
+  answers 500 when the server has no Tiingo key, and 400 for more than 50
+  symbols. A symbol that is not a ticker gets an error and no request.
 - `updateSecurity` answers 409 when another security of the book has the
   symbol.
 - `createTransaction` and `updateTransaction` document the 400 messages of
@@ -139,8 +194,18 @@ the cookie only, through `cookie_session()` in
 `rust-api/server/src/routes/auth.rs`. A device that holds one key must not be
 able to mint another.
 
+A key can carry limits (`CreateApiKeyBody`): `bookIds` (the books it may
+reach), `readOnly`, and `expiresInDays`. Give a native app a key with the
+books it needs and an expiry. Outside its books a key gets 404 `Book not
+found`, as for a book the user is not a member of, and `GET /api/books` lists
+only its books. A write with a read-only key gets 403 `This key or connection
+can only read`. A key with a book list or read-only cannot make a book (403).
+After `expiresAt` the key gets 401 as a revoked key does. The server checks
+the limits in `authenticate_book` and the MCP book gate, from
+`rust-api/server/src/credential_limits.rs`.
+
 A failed bearer attempt counts in the `ApiKey` rate-limit scope against the
-pair of client IP and key prefix, not the IP alone. A device that keeps
+pair of client IP and the key's first 6 characters (`cpk_` or `cpo_` and two hex digits; any other value shares one bucket, so at most 513 buckets per address), not the IP alone. A device that keeps
 sending a revoked key therefore locks only that key's bucket, and a
 replacement key on the same address works at once. A valid key clears its own
 bucket. The lock is answered as 401, not 429: the key check in `principal()`
@@ -185,6 +250,29 @@ Worker request that has no token, and `400` to a bad `state`. It is not in
 `routes.json` or the OpenAPI document: it is a browser redirect, not a JSON
 route. Its HTTP tests run on both servers.
 
+#### The https callback (universal link)
+
+Another app on the device can register the `counterpoise://` scheme. A client
+that sends `callback=https` gets `303` to
+`/api/auth/access-handoff/done#token=...&state=...` on the same host instead.
+It opens the sheet with `ASWebAuthenticationSession.Callback.https(host:path:)`
+(iOS 17.4, macOS 14.4) for that host and path, so the sheet ends at that URL
+for this app only. The token and the state are in the fragment, so they are in
+no request line and no log. A browser that loads the page all the same gets
+"Return to the Counterpoise app". Any other `callback` value keeps the scheme,
+so the current apps work as before.
+
+The https callback needs, outside the code:
+
+- `APPLE_APP_IDS` on the Worker: a comma list of `TEAMID.bundle.id` (for
+  example `ABCDE12345.com.example.ios,ABCDE12345.com.example.mac`).
+  `GET /.well-known/apple-app-site-association` lists them under
+  `webcredentials`, which the https callback requires. Without the variable it
+  answers `404`.
+- A Cloudflare Access bypass for `/.well-known/apple-app-site-association`:
+  Apple's CDN reads it with no Access session.
+- The `webcredentials:<host>` Associated Domain in each app.
+
 The Access token is not a Counterpoise credential. The client still needs
 its API key, and the API gate still checks it.
 
@@ -224,7 +312,22 @@ that embed it. This is deliberate: one account rename would log every
 transaction of that account. Thus a client that syncs with this route must
 not show the embedded `payee`, `account` and `security` objects. It must look
 up each one by `payeeId`, `accountId` or `securityId` in its own copy of
-those tables, which it reads again on the live-update hint for the table.
+those tables, which it keeps with `listRecordChanges` below.
+
+### Accounts, payees and securities
+
+`GET /api/b/{bookId}/records/changes` (`listRecordChanges`,
+`routes/record_changes.rs`) keeps that copy. Without `since` it gives every
+account, payee and security of the book (the lists are small, so there are no
+pages). With `since` it gives the changed records that exist and, under
+`deleted`, the IDs of the changed ones that do not. An account comes without
+a balance: the client computes balances from its transactions.
+
+The route reads the same log as `listTransactionChanges` (migration 0025 adds
+its `kind` column), so the two share one cursor, one set of floor markers and
+the same 410 rules. A client can request both with the one cursor that it
+keeps. An UPDATE logs a record only when a column that a client shows
+changes, not a fold. A security price is not in this feed.
 
 ## Live updates
 

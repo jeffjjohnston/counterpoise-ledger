@@ -8,6 +8,9 @@ import { insert } from "./sql";
 import { LEDGER_OBJECT_FILE, workerDatabasePath, workerPersistDirectory } from "./test-database";
 import { assertResponseContract, inContract } from "./contract";
 import { rustBinary } from "./rust-binaries";
+import { SERVER_START_TIMEOUT } from "./server-timeouts";
+
+export { SERVER_START_TIMEOUT, SERVER_TEST_TIMEOUT } from "./server-timeouts";
 
 async function freePort(): Promise<number> {
   const socket = createServer();
@@ -65,35 +68,50 @@ function followOutput(
 
 async function waitUntilReady(
   child: ChildProcess,
+  name: string,
   baseUrl: string,
   output: () => string,
-  listens: () => boolean
+  listens: () => boolean,
+  deadline: number
 ): Promise<void> {
-  const deadline = Date.now() + 90_000;
+  const started = Date.now();
+  const seconds = (at: number) => `${((at - started) / 1000).toFixed(1)} s`;
   // The Worker answers even when its object cannot start: it says why.
   let refusal = "";
+  let reported: number | undefined;
+  let requests = 0;
+  let lastError = "";
   while (Date.now() < deadline) {
     if (child.exitCode !== null || child.signalCode !== null) {
-      throw new Error(`HTTP server exited (${child.exitCode ?? child.signalCode}):\n${output()}`);
+      throw new Error(`The ${name} on ${baseUrl} exited (${child.exitCode ?? child.signalCode}) during its start:\n${output()}`);
     }
     // An answer before the report can come from another server on the port.
     if (!listens()) {
       await delay(50);
       continue;
     }
+    reported ??= Date.now();
     try {
+      requests += 1;
       const response = await fetch(`${baseUrl}/api/version`, { signal: AbortSignal.timeout(1000) });
       if (response.ok) return;
       refusal = `${response.status} ${await response.text()}\n`;
       // The object's start failed on a setting: a retry fails the same way.
       if (refusal.includes("The server could not start")) break;
-    } catch {
+    } catch (cause) {
       // The listener is not ready yet.
+      lastError = String(cause);
     }
     await delay(200);
   }
-  const report = listens() ? "" : "The server did not report that it listens on its port.\n";
-  throw new Error(`HTTP server did not become ready:\n${report}${refusal}${output()}`);
+  const report = reported === undefined
+    ? "It did not report that it listens on its port.\n"
+    : `It reported that it listens after ${seconds(reported)}. ` +
+      `${requests} requests to /api/version got no answer of 200` +
+      `${lastError ? ` (the last error: ${lastError})` : ""}.\n`;
+  throw new Error(
+    `The ${name} on ${baseUrl} did not start in ${seconds(Date.now())}:\n${report}${refusal}${output()}`
+  );
 }
 
 type Overrides = Record<string, string> | ((baseUrl: string) => Record<string, string>);
@@ -122,10 +140,11 @@ export async function startHttpTestServer(
 ): Promise<HttpTestServer> {
   // A port from `freePort` can be taken before the server binds it (see
   // `followOutput`). The server then exits on "Address already in use". Such
-  // a start runs again on a new port.
+  // a start runs again on a new port. All the attempts share one deadline.
+  const deadline = Date.now() + SERVER_START_TIMEOUT;
   for (let attempt = 1; ; attempt++) {
     try {
-      return await startHttpTestServerOn(await freePort(), overrides, options);
+      return await startHttpTestServerOn(await freePort(), overrides, options, deadline);
     } catch (cause) {
       if (attempt === 3 || !String(cause).includes("Address already in use")) throw cause;
     }
@@ -135,14 +154,15 @@ export async function startHttpTestServer(
 /**
  * One start of the server on `port`, with no second attempt. For
  * `startHttpTestServer`, and for the test of a port that is taken
- * (`tests/http/test-server-port.test.ts`).
+ * (`tests/http/test-server-port.test.ts`). The start fails at `deadline`.
  */
 export async function startHttpTestServerOn(
   port: number,
   overrides: Overrides = {},
-  options: WorkerOptions = {}
+  options: WorkerOptions = {},
+  deadline = Date.now() + SERVER_START_TIMEOUT
 ): Promise<HttpTestServer> {
-  if (onWorker) return startWorkerOnce(port, overrides, options);
+  if (onWorker) return startWorkerOnce(port, overrides, options, deadline);
   const baseUrl = `http://127.0.0.1:${port}`;
   const settings = typeof overrides === "function" ? overrides(baseUrl) : overrides;
   const child = spawn(rustBinary("counterpoise-rust-api"), [], {
@@ -182,7 +202,7 @@ export async function startHttpTestServerOn(
     }
   };
   try {
-    await Promise.race([waitUntilReady(child, baseUrl, output, listens), error]);
+    await Promise.race([waitUntilReady(child, "native test server", baseUrl, output, listens, deadline), error]);
   } catch (cause) {
     await stop();
     throw cause;
@@ -252,6 +272,27 @@ const WORKER_ROOT = resolve("rust-api/worker");
 const TEST_EXPORTS_BUCKET = "counterpoise-test-exports";
 
 /**
+ * The environment of each wrangler command of the tests.
+ *
+ * `npm_config_prefer_offline`: `scripts/wrangler.sh` runs wrangler from npx.
+ * By default npx asks the npm registry for the wrangler package document at
+ * each run, also when its cache has the pinned version. A start of the test
+ * Worker then waits for the network. With a registry that did not answer,
+ * npx waited more than 150 s before it started wrangler (measured on
+ * 2026-12-06), which is longer than `SERVER_START_TIMEOUT`. With this
+ * setting, and the same registry, npx started wrangler in 1.3 s: it uses its
+ * cache, and asks the registry only when the cache does not have the
+ * package. `npm run worker:build` runs the same npx command first, so the
+ * cache has it.
+ */
+const wranglerEnv = () => ({
+  ...process.env,
+  CI: "1",
+  WRANGLER_SEND_METRICS: "false",
+  npm_config_prefer_offline: "true",
+});
+
+/**
  * Runs `wrangler r2 object` on the local bucket in this Vitest worker's
  * persist directory. `--local` keeps the command off Cloudflare.
  */
@@ -267,7 +308,7 @@ function exportsObject(action: "put" | "get", key: string, file: string) {
       "--persist-to", persist,
     ],
     // The persist directory has no wrangler config, so the command reads none.
-    { cwd: persist, env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" }, encoding: "utf8" }
+    { cwd: persist, env: wranglerEnv(), encoding: "utf8" }
   );
 }
 
@@ -310,7 +351,12 @@ const WORKER_SETTINGS = /^(APP_TZ|TZ|ENABLE_HSTS|REGISTRATION_ENABLED|CRON_SECRE
  * leased file. Its config is written for each start, with the settings as
  * its variables and no build step.
  */
-async function startWorkerOnce(port: number, overrides: Overrides, options: WorkerOptions): Promise<HttpTestServer> {
+async function startWorkerOnce(
+  port: number,
+  overrides: Overrides,
+  options: WorkerOptions,
+  deadline: number
+): Promise<HttpTestServer> {
   const script = join(WORKER_ROOT, "build", "index.js");
   if (!existsSync(script)) {
     throw new Error(`No Worker build at ${script}: run \`npm run worker:build\``);
@@ -367,7 +413,7 @@ async function startWorkerOnce(port: number, overrides: Overrides, options: Work
     ],
     {
       cwd: WORKER_ROOT,
-      env: { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false" },
+      env: wranglerEnv(),
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,
     }
@@ -401,7 +447,7 @@ async function startWorkerOnce(port: number, overrides: Overrides, options: Work
     }
   };
   try {
-    await Promise.race([waitUntilReady(child, baseUrl, output, listens), error]);
+    await Promise.race([waitUntilReady(child, "test Worker (wrangler dev)", baseUrl, output, listens, deadline), error]);
     // The readiness request reached the object. It opened the leased file
     // only if it made no other one.
     const objects = dirname(join(persist, LEDGER_OBJECT_FILE));

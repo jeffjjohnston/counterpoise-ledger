@@ -77,6 +77,30 @@ pub(crate) async fn run_scrypt(
     })?
 }
 
+/// The characters of a bearer value that name its rate-limit bucket, with
+/// the client's address. A revoked key thus locks its own bucket, and a new
+/// key on the same address rarely shares it. Six characters (`cpk_` or
+/// `cpo_` and two hex digits) bound the buckets that failed attempts from
+/// one address can write: each failure writes a row to the one database.
+const KEY_BUCKET_CHARS: usize = 6;
+
+/// The rate-limit bucket of a bearer value: its first [`KEY_BUCKET_CHARS`]
+/// characters when they have the shape of a key or an access token, else
+/// one bucket for all other values. One address thus writes to at most 513
+/// buckets (2 × 256 + 1), whatever values it sends.
+fn key_bucket(key: &str) -> &str {
+    let shaped = key.len() >= KEY_BUCKET_CHARS
+        && (key.starts_with("cpk_") || key.starts_with(crate::oauth::ACCESS_TOKEN_PREFIX))
+        && key.as_bytes()[4..KEY_BUCKET_CHARS]
+            .iter()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
+    if shaped {
+        &key[..KEY_BUCKET_CHARS]
+    } else {
+        "other"
+    }
+}
+
 pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     let authorization = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     let mut words = authorization.split_whitespace();
@@ -123,7 +147,7 @@ async fn stamp_if_due(state: &AppState, digest: KeyDigest, key_id: i32) {
     }
 }
 
-async fn resolve_api_key(
+pub(crate) async fn resolve_api_key(
     state: &AppState,
     key: &str,
     digest: KeyDigest,
@@ -133,8 +157,9 @@ async fn resolve_api_key(
         return Ok(Some(principal));
     }
     let candidates: Vec<(i32, i32, String)> = state.database.query(
-        "SELECT id, user_id, key_hash FROM api_keys WHERE key_prefix = ?1",
-        &params![&key[..8]],
+        "SELECT id, user_id, key_hash FROM api_keys
+         WHERE key_prefix = ?1 AND (expires_at IS NULL OR expires_at > ?2)",
+        &params![&key[..8], platform::timestamp()],
     )?;
     for (key_id, user_id, hash) in candidates {
         // Node's scrypt is asynchronous. Keep its Rust equivalent off Tokio's
@@ -193,7 +218,7 @@ pub(crate) async fn principal_with(
         format!(
             "{}|{}",
             ip.chars().take(64).collect::<String>(),
-            key.chars().take(8).collect::<String>()
+            key_bucket(key)
         )
     });
     let keys = Keys {
@@ -263,6 +288,16 @@ pub(crate) async fn session_user(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_bearer_value_gets_one_of_a_bounded_set_of_buckets() {
+        assert_eq!(key_bucket(&format!("cpk_{}", "a1".repeat(24))), "cpk_a1");
+        assert_eq!(key_bucket(&format!("cpo_{}", "0f".repeat(32))), "cpo_0f");
+        for other in ["000000", "000001", "cpk_ZZ", "cpk_", "", "cpx_00", "cpk_é0"] {
+            assert_eq!(key_bucket(other), "other", "{other}");
+        }
+    }
+
     use super::*;
 
     /// Stored password and API key hashes must still verify after a change

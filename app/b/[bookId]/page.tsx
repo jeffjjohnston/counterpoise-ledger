@@ -1,11 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback } from "react";
 import { Link } from "@/lib/navigation";
 import { useBookId } from "@/hooks/useBookId";
-import { useLatestRequest } from "@/hooks/useLatestRequest";
-import { useLiveReload } from "@/components/BookChangesProvider";
-import { useToast } from "@/components/ui/ToastProvider";
+import { useBookResource } from "@/hooks/useBookResource";
 import { AccountCard } from "@/components/accounts/AccountCard";
 import { NetWorthCard } from "@/components/dashboard/NetWorthCard";
 import { WeeklyReviewCard } from "@/components/dashboard/WeeklyReviewCard";
@@ -25,6 +23,15 @@ const DASHBOARD_TABLES = new Set([
   "accounts", "transactions", "transaction_splits", "payees",
   "investment_splits", "investment_lots", "securities", "security_prices",
 ]);
+
+// The three lists go on the screen together, so they are one resource.
+interface DashboardData {
+  accounts: AccountWithBalance[];
+  transactions: TransactionWithSplits[];
+  marketValues: AccountMarketValue[];
+}
+
+const EMPTY_DASHBOARD: DashboardData = { accounts: [], transactions: [], marketValues: [] };
 
 interface AccountSummary {
   type: string;
@@ -46,75 +53,38 @@ function registerHref(bookId: string, transaction: TransactionWithSplits): strin
 
 export default function HomePage() {
   const bookId = useBookId();
-  const [accounts, setAccounts] = useState<AccountWithBalance[]>([]);
-  const [transactions, setTransactions] = useState<TransactionWithSplits[]>([]);
-  const [marketValues, setMarketValues] = useState<AccountMarketValue[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const toast = useToast();
-  // A live update can start a reload while another is in flight. Only the
-  // latest request may publish its answer.
-  const nextRequest = useLatestRequest();
-  // Whether this book's dashboard has rendered. A live reload can overtake
-  // the first load, so the first answer, not the first request, decides
-  // between the full-page error and a toast.
-  const shown = useRef(false);
-
-  const fetchDashboardData = useCallback(async () => {
-    const isLatest = nextRequest();
-    try {
-      const today = toDateString(new Date());
-      // apiGet throws on a non-2xx response instead of resolving it, so a
-      // failure on any of these three rejects the whole Promise.all and
-      // lands in the catch below — a non-2xx JSON error body (e.g.
-      // {error: "..."}) can no longer parse successfully and leave
-      // transactionsData as an object, which would otherwise make
-      // transactions.slice/.length below throw outside this try/catch, at
-      // render time.
-      const [accountsData, transactionsData, marketValuesData] = await Promise.all([
-        apiGet<AccountWithBalance[]>(
-          `/api/b/${bookId}/accounts?includeInactive=true&asOfDate=${today}`
-        ),
-        apiGet<TransactionWithSplits[]>(
-          `/api/b/${bookId}/transactions?limit=10&endDate=${today}`
-        ),
-        apiGet<AccountMarketValue[]>(
-          `/api/b/${bookId}/investments/account-values?asOfDate=${today}`
-        ),
-      ]);
-
-      if (!isLatest()) return;
-      // Flatten nested accounts
-      const flatAccounts = flattenAccounts(accountsData);
-      setAccounts(flatAccounts);
-      setTransactions(Array.isArray(transactionsData) ? transactionsData : []);
-      setMarketValues(Array.isArray(marketValuesData) ? marketValuesData : []);
-      setError(null);
-      shown.current = true;
-      setLoading(false);
-    } catch {
-      if (!isLatest()) return;
-      if (!shown.current) {
-        // Nothing has rendered yet, so the full-page error is correct.
-        setError("Could not load dashboard data.");
-        setLoading(false);
-      } else {
-        // A background reload failed. The data on the screen is still
-        // correct, so keep it and tell the user.
-        toast.error("Could not refresh the dashboard.");
-      }
-    }
-  }, [bookId, nextRequest, toast]);
-
-  useEffect(() => {
-    shown.current = false;
-    void fetchDashboardData();
-  }, [fetchDashboardData]);
-
-  // Another client (an MCP tool, another tab, a scheduled job) changed the
-  // book. The reload keeps the page on the screen: it does not show the
+  const loadDashboard = useCallback(async (): Promise<DashboardData> => {
+    const today = toDateString(new Date());
+    // apiGet throws on a non-2xx response, so a failure of one of the three
+    // requests makes the load fail. A JSON error body thus cannot go on the
+    // screen as a list.
+    const [accountsData, transactionsData, marketValuesData] = await Promise.all([
+      apiGet<AccountWithBalance[]>(
+        `/api/b/${bookId}/accounts?includeInactive=true&asOfDate=${today}`
+      ),
+      apiGet<TransactionWithSplits[]>(
+        `/api/b/${bookId}/transactions?limit=10&endDate=${today}`
+      ),
+      apiGet<AccountMarketValue[]>(
+        `/api/b/${bookId}/investments/account-values?asOfDate=${today}`
+      ),
+    ]);
+    return {
+      accounts: flattenAccounts(accountsData),
+      transactions: Array.isArray(transactionsData) ? transactionsData : [],
+      marketValues: Array.isArray(marketValuesData) ? marketValuesData : [],
+    };
+  }, [bookId]);
+  // A reload after a change by another client (an MCP tool, another tab, a
+  // scheduled job) keeps the page on the screen: it does not show the
   // loading skeleton.
-  useLiveReload(DASHBOARD_TABLES, () => void fetchDashboardData());
+  const { data: { accounts, transactions, marketValues }, loading, error } = useBookResource({
+    initial: EMPTY_DASHBOARD,
+    load: loadDashboard,
+    tables: DASHBOARD_TABLES,
+    loadError: "Could not load dashboard data.",
+    refreshError: "Could not refresh the dashboard.",
+  });
 
   const activeAccounts = accounts.filter((a) => a.isActive);
 

@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams, useRouter } from "@/lib/navigation";
 import { PayeeSpendingChart } from "@/components/payees/PayeeSpendingChart";
+import { RenamePayeeDialog } from "@/components/payees/RenamePayeeDialog";
 import { TransactionList } from "@/components/transactions/TransactionList";
 import { TransactionForm } from "@/components/transactions/TransactionForm";
 import { Modal } from "@/components/ui/Modal";
@@ -14,18 +15,14 @@ import { useLiveReload } from "@/components/BookChangesProvider";
 import { useBookRole } from "@/components/BookRoleProvider";
 import { ApiError, apiGet, apiDelete, toMessage } from "@/lib/api-client";
 import {
-  putTransaction,
-  deleteTransactionRequest,
-  isTransactionConflict,
 } from "@/lib/transaction-requests";
-import { useEditConflict } from "@/hooks/useEditConflict";
 import { useToast } from "@/components/ui/ToastProvider";
 import type {
-  AccountWithBalance,
-  InvestmentSplitInput,
-  SplitInput,
   TransactionWithSplits,
 } from "@/types";
+import { useConfirm } from "@/components/ui/ConfirmProvider";
+import { useBookAccounts } from "@/components/BookAccountsProvider";
+import { useTransactionEditor } from "@/hooks/useTransactionEditor";
 
 type PayeeDetail = {
   id: number;
@@ -44,19 +41,25 @@ const PAYEE_TABLES = new Set([
 
 export default function PayeeDetailPage() {
   const bookId = useBookId();
+  const { id } = useParams<{ id: string }>();
+  return <PayeeDetailView key={`${bookId}/${id}`} bookId={bookId} payeeId={Number(id)} />;
+}
+
+function PayeeDetailView({ bookId, payeeId }: { bookId: string; payeeId: number }) {
   const { canWrite } = useBookRole();
   const toast = useToast();
+  const confirm = useConfirm();
   const router = useRouter();
-  const params = useParams<{ id: string }>();
-  const payeeId = Number(params.id);
+  const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [payee, setPayee] = useState<PayeeDetail | null>(null);
   const [transactions, setTransactions] = useState<TransactionWithSplits[]>([]);
-  const [accounts, setAccounts] = useState<AccountWithBalance[]>([]);
+  // The book's shared list, which reloads itself on a change of the accounts.
+  const { accounts: bookAccounts } = useBookAccounts();
+  const accounts = useMemo(() => flattenAccounts(bookAccounts), [bookAccounts]);
   const [totalCount, setTotalCount] = useState(0);
   const [editingTransaction, setEditingTransaction] =
     useState<TransactionWithSplits | null>(null);
-  const editConflict = useEditConflict(bookId, editingTransaction, setEditingTransaction);
   const [loading, setLoading] = useState(true);
   const [chartVersion, setChartVersion] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -131,18 +134,15 @@ export default function PayeeDetailPage() {
       // just leaves the split editor without options — neither should turn
       // into the full-page error state fetchTransactionsPage below is
       // allowed to trigger.
-      const [payeeData, accountsData] = await Promise.all([
-        apiGet<PayeeDetail>(`/api/b/${bookId}/payees/${payeeId}`).catch((e: unknown) => {
+      const payeeData = await apiGet<PayeeDetail>(`/api/b/${bookId}/payees/${payeeId}`).catch(
+        (e: unknown) => {
           // After the first answer, only a 404 means "not found" (for
           // example, another client deleted the payee). A failure of another
           // kind then keeps the payee on the screen.
           if (!shown.current || (e instanceof ApiError && e.status === 404)) return null;
           throw e;
-        }),
-        apiGet<AccountWithBalance[]>(`/api/b/${bookId}/accounts?includeInactive=true`).catch(
-          () => null
-        ),
-      ]);
+        }
+      );
 
       // The transaction list refuses the id of a payee that does not exist,
       // so do not ask for it. The page then shows its not-found state.
@@ -151,8 +151,6 @@ export default function PayeeDetailPage() {
         : { transactions: [], totalCount: 0 };
       if (!isLatest()) return;
       setPayee(payeeData);
-      // A failed account read keeps the accounts that are on the screen.
-      if (accountsData) setAccounts(flattenAccounts(accountsData));
       setTransactions(page.transactions);
       setTotalCount(page.totalCount);
       setLoadMoreFailed(false);
@@ -274,7 +272,7 @@ export default function PayeeDetailPage() {
       setChartVersion((version) => version + 1);
       void refreshData(false, Math.max(PAGE_SIZE, transactions.length));
     },
-    { paused: editingTransaction !== null },
+    { paused: editingTransaction !== null || (canWrite && renaming) },
   );
 
   // A save or a delete changes the monthly totals, so the chart fetches them
@@ -285,67 +283,25 @@ export default function PayeeDetailPage() {
     await refreshData(false, Math.max(PAGE_SIZE, transactions.length));
   };
 
-  const handleUpdateTransaction = async (data: {
-    date: string;
-    description: string;
-    notes?: string;
-    checkNumber?: string;
-    payeeName?: string;
-    splits: SplitInput[];
-    investmentSplits?: InvestmentSplitInput[];
-  }) => {
-    if (!editingTransaction) return false;
+  const {
+    editConflict,
+    handleUpdate: handleUpdateTransaction,
+    handleDelete: handleDeleteTransaction,
+  } = useTransactionEditor({
+    bookId,
+    editing: editingTransaction,
+    setEditing: setEditingTransaction,
+    refresh: () => refreshAfterChange(),
+  });
 
-    // Caught here (rather than left to TransactionForm): its onSubmit prop is
-    // called synchronously with no await and no catch of its own, so an
-    // uncaught rejection here would be an unhandled promise rejection.
-    try {
-      await putTransaction(bookId, editingTransaction, data);
-      setEditingTransaction(null);
-      await refreshAfterChange();
-      return true;
-    } catch (e) {
-      if (isTransactionConflict(e)) {
-        // Keep the editor open with the user's edits. The list shows the
-        // latest rows.
-        editConflict.flagConflict();
-        await refreshAfterChange();
-        return false;
-      }
-      toast.error(toMessage(e, "Failed to update transaction"));
-      return false;
-    }
-  };
-
-  const handleDeleteTransaction = async () => {
-    if (!editingTransaction) return;
-
-    if (!confirm("Are you sure you want to delete this transaction?")) return;
-
-    // Caught here — see handleUpdateTransaction above: TransactionForm calls
-    // onDelete directly from a button's onClick with no await and no catch.
-    try {
-      await deleteTransactionRequest(bookId, editingTransaction);
-      setEditingTransaction(null);
-      await refreshAfterChange();
-    } catch (e) {
-      if (isTransactionConflict(e)) {
-        // Keep the editor open with the user's edits. The list shows the
-        // latest rows.
-        editConflict.flagConflict();
-        await refreshAfterChange();
-        return;
-      }
-      toast.error(toMessage(e, "Failed to delete transaction"));
-    }
-  };
 
   const handleDeletePayee = async () => {
-    if (!confirm("Are you sure you want to delete this payee?")) return;
+    if (!(await confirm({ title: "Delete payee?", body: "The payee is deleted.", confirmLabel: "Delete" }))) return;
 
     setDeleting(true);
     try {
       await apiDelete(`/api/b/${bookId}/payees/${payeeId}`);
+      toast.success("Payee deleted");
       router.push(`/b/${bookId}/payees`);
     } catch (e) {
       toast.error(toMessage(e, "Failed to delete payee"));
@@ -389,7 +345,7 @@ export default function PayeeDetailPage() {
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
         <div>
           <p className="text-sm text-fg-tertiary">Payee</p>
           <h1 className="text-2xl font-bold text-fg">{payee.name}</h1>
@@ -399,11 +355,16 @@ export default function PayeeDetailPage() {
             </Link>
           </div>
         </div>
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-3">
           <div className="text-sm text-fg-tertiary">
             {payee.transactionCount} transaction
             {payee.transactionCount === 1 ? "" : "s"}
           </div>
+          {canWrite && (
+            <Button variant="secondary" size="sm" onClick={() => setRenaming(true)} disabled={deleting}>
+              Rename
+            </Button>
+          )}
           {canWrite && payee.transactionCount === 0 && (
             <Button
               variant="danger"
@@ -416,6 +377,19 @@ export default function PayeeDetailPage() {
           )}
         </div>
       </div>
+
+      {canWrite && renaming && (
+        <RenamePayeeDialog
+          bookId={bookId}
+          payee={payee}
+          onClose={() => setRenaming(false)}
+          onSaved={(saved) => {
+            setPayee((current) => current && { ...current, name: saved.name });
+            setRenaming(false);
+            void refreshData(false, Math.max(PAGE_SIZE, transactions.length));
+          }}
+        />
+      )}
 
       <div className="mb-6">
         <PayeeSpendingChart bookId={bookId} payeeId={payeeId} refreshKey={chartVersion} />

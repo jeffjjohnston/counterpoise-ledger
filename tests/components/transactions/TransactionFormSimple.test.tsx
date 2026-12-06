@@ -149,13 +149,13 @@ describe("TransactionForm simple mode", () => {
     fireEvent.focus(fromAccountInput);
 
     await waitFor(() => {
-      const buttons = screen.queryAllByRole("button");
+      const buttons = screen.queryAllByRole("option");
       const hasBrokerageCash = buttons.some(btn => btn.textContent?.includes("Brokerage Cash"));
       expect(hasBrokerageCash).toBe(true);
     });
 
     // Check that "Brokerage" (investment account) is not in the dropdown
-    const buttons = screen.getAllByRole("button");
+    const buttons = screen.getAllByRole("option");
     const brokerageButton = buttons.find(btn =>
       btn.textContent === "Brokerage" && !btn.textContent.includes("Cash")
     );
@@ -250,14 +250,14 @@ describe("TransactionForm simple mode", () => {
     fireEvent.focus(toAccountInput);
 
     await waitFor(() => {
-      const buttons = screen.queryAllByRole("button");
+      const buttons = screen.queryAllByRole("option");
       const groceriesButton = buttons.find((btn) =>
         btn.textContent?.includes("Groceries")
       );
       expect(groceriesButton).toBeInTheDocument();
     });
 
-    const buttons = screen.getAllByRole("button");
+    const buttons = screen.getAllByRole("option");
     const groceriesButton = buttons.find((btn) =>
       btn.textContent?.includes("Groceries")
     );
@@ -294,14 +294,14 @@ describe("TransactionForm simple mode", () => {
     fireEvent.focus(toAccountInput);
 
     await waitFor(() => {
-      const buttons = screen.queryAllByRole("button");
+      const buttons = screen.queryAllByRole("option");
       const groceriesButton = buttons.find((btn) =>
         btn.textContent?.includes("Groceries")
       );
       expect(groceriesButton).toBeInTheDocument();
     });
 
-    const buttons = screen.getAllByRole("button");
+    const buttons = screen.getAllByRole("option");
     const groceriesButton = buttons.find((btn) =>
       btn.textContent?.includes("Groceries")
     );
@@ -333,12 +333,13 @@ describe("TransactionForm simple mode", () => {
     });
   });
 
-  it("locks transaction type when editing an existing transaction", async () => {
+  it("lets an edit change Simple to Journal, and not back", async () => {
+    const onSubmit = vi.fn().mockResolvedValue(true);
     renderWithToast(
       <TransactionForm
         accounts={mockAccounts}
         selectedAccountId={null}
-        onSubmit={vi.fn()}
+        onSubmit={onSubmit}
         editingTransaction={{
           id: 99,
           bookId: 1,
@@ -383,15 +384,94 @@ describe("TransactionForm simple mode", () => {
     const simpleButton = screen.getByRole("button", { name: "Simple" });
     const journalButton = screen.getByRole("button", { name: "Journal" });
 
-    expect(simpleButton).toBeDisabled();
-    expect(journalButton).toBeDisabled();
+    // Simple is the current mode; Journal holds any Simple entry.
+    expect(simpleButton).toHaveAttribute("aria-pressed", "true");
+    expect(journalButton).toBeEnabled();
 
     fireEvent.click(journalButton);
 
-    expect(screen.getByLabelText("From Account")).toBeInTheDocument();
-    expect(screen.getByLabelText("To Account")).toBeInTheDocument();
-    expect(screen.getByLabelText("Amount")).toBeInTheDocument();
-    expect(screen.queryByLabelText("Security")).not.toBeInTheDocument();
+    expect(journalButton).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByLabelText("From Account")).not.toBeInTheDocument();
+    // Journal could hold more lines than Simple can show.
+    expect(simpleButton).toBeDisabled();
+
+    // The lines are the two splits on file.
+    fireEvent.submit(screen.getByRole("button", { name: "Save Changes" }).closest("form")!);
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][0].splits).toEqual([
+      { accountId: 4, amount: 1250 },
+      { accountId: 3, amount: -1250 },
+    ]);
+  });
+
+  it("sends notes: null when an edit clears the notes, so the update clears them", async () => {
+    const onSubmit = vi.fn().mockResolvedValue(true);
+    renderWithToast(
+      <TransactionForm
+        accounts={mockAccounts}
+        selectedAccountId={null}
+        onSubmit={onSubmit}
+        editingTransaction={{
+          id: 99,
+          bookId: 1,
+          date: "2024-06-10",
+          description: "Lunch",
+          checkNumber: null,
+          notes: "Paid for two",
+          payeeId: null,
+          isReconciled: false,
+          isFloating: false,
+          recurringRuleId: null,
+          createdBy: null,
+          updatedBy: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          payee: null,
+          splits: [
+            { id: 1, bookId: 1, transactionId: 99, accountId: 4, amount: 1250, account: mockAccounts[3] },
+            { id: 2, bookId: 1, transactionId: 99, accountId: 3, amount: -1250, account: mockAccounts[2] },
+          ],
+          investmentSplits: [],
+        }}
+      />
+    );
+
+    const notes = await screen.findByLabelText("Notes (optional)");
+    expect(notes).toHaveValue("Paid for two");
+    fireEvent.change(notes, { target: { value: "" } });
+    fireEvent.submit(screen.getByRole("button", { name: "Save Changes" }).closest("form")!);
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    // The update keeps the stored notes when the field is absent; null clears them.
+    expect(onSubmit.mock.calls[0][0]).toHaveProperty("notes", null);
+  });
+
+  it("sends no notes for a new entry with blank notes", async () => {
+    const onSubmit = vi.fn().mockResolvedValue(true);
+    renderWithToast(
+      <TransactionForm accounts={mockAccounts} selectedAccountId={3} onSubmit={onSubmit} />
+    );
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+
+    fireEvent.focus(screen.getByLabelText("To Account"));
+    const groceries = await waitFor(() => {
+      const option = screen.queryAllByRole("option").find((btn) => btn.textContent?.includes("Groceries"));
+      expect(option).toBeInTheDocument();
+      return option!;
+    });
+    fireEvent.click(groceries);
+    fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "12.50" } });
+    fireEvent.click(screen.getByLabelText("Show details"));
+    fireEvent.change(screen.getByLabelText("Notes"), { target: { value: "   " } });
+    fireEvent.submit(screen.getByRole("button", { name: "Add Transaction" }).closest("form")!);
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][0].splits).toEqual([
+      { accountId: 4, amount: 1250 },
+      { accountId: 3, amount: -1250 },
+    ]);
+    // The create route refuses notes: null.
+    expect(onSubmit.mock.calls[0][0]).not.toHaveProperty("notes");
   });
 
   it("expands secondary row when expand button is clicked", async () => {
@@ -427,11 +507,11 @@ describe("TransactionForm simple mode", () => {
     fireEvent.focus(screen.getByLabelText("From Account"));
     await waitFor(() => {
       expect(
-        screen.getAllByRole("button").find((b) => b.textContent?.includes("Groceries"))
+        screen.getAllByRole("option").find((b) => b.textContent?.includes("Groceries"))
       ).toBeInTheDocument();
     });
     fireEvent.click(
-      screen.getAllByRole("button").find((b) => b.textContent?.includes("Groceries"))!
+      screen.getAllByRole("option").find((b) => b.textContent?.includes("Groceries"))!
     );
 
     // To auto-updates to the selected account so it stays involved
@@ -450,11 +530,11 @@ describe("TransactionForm simple mode", () => {
     fireEvent.focus(screen.getByLabelText("From Account"));
     await waitFor(() => {
       expect(
-        screen.getAllByRole("button").find((b) => b.textContent?.includes("Groceries"))
+        screen.getAllByRole("option").find((b) => b.textContent?.includes("Groceries"))
       ).toBeInTheDocument();
     });
     fireEvent.click(
-      screen.getAllByRole("button").find((b) => b.textContent?.includes("Groceries"))!
+      screen.getAllByRole("option").find((b) => b.textContent?.includes("Groceries"))!
     );
     expect(screen.getByLabelText("To Account")).toHaveValue("Checking");
 
@@ -462,11 +542,11 @@ describe("TransactionForm simple mode", () => {
     fireEvent.focus(screen.getByLabelText("To Account"));
     await waitFor(() => {
       expect(
-        screen.getAllByRole("button").find((b) => b.textContent?.includes("Brokerage Cash"))
+        screen.getAllByRole("option").find((b) => b.textContent?.includes("Brokerage Cash"))
       ).toBeInTheDocument();
     });
     fireEvent.click(
-      screen.getAllByRole("button").find((b) => b.textContent?.includes("Brokerage Cash"))!
+      screen.getAllByRole("option").find((b) => b.textContent?.includes("Brokerage Cash"))!
     );
 
     expect(screen.getByLabelText("From Account")).toHaveValue("Checking");
@@ -486,11 +566,11 @@ describe("TransactionForm simple mode", () => {
     fireEvent.focus(screen.getByLabelText("To Account"));
     await waitFor(() => {
       expect(
-        screen.getAllByRole("button").find((b) => b.textContent?.includes("Groceries"))
+        screen.getAllByRole("option").find((b) => b.textContent?.includes("Groceries"))
       ).toBeInTheDocument();
     });
     fireEvent.click(
-      screen.getAllByRole("button").find((b) => b.textContent?.includes("Groceries"))!
+      screen.getAllByRole("option").find((b) => b.textContent?.includes("Groceries"))!
     );
 
     expect(screen.getByLabelText("From Account")).toHaveValue("Checking");
@@ -528,11 +608,11 @@ describe("TransactionForm simple mode", () => {
     fireEvent.focus(screen.getByLabelText("From Account"));
     await waitFor(() => {
       expect(
-        screen.getAllByRole("button").find((b) => b.textContent?.includes("Savings"))
+        screen.getAllByRole("option").find((b) => b.textContent?.includes("Savings"))
       ).toBeInTheDocument();
     });
     fireEvent.click(
-      screen.getAllByRole("button").find((b) => b.textContent?.includes("Savings"))!
+      screen.getAllByRole("option").find((b) => b.textContent?.includes("Savings"))!
     );
     expect(screen.getByLabelText("To Account")).toHaveValue("Checking");
 
@@ -555,11 +635,11 @@ describe("TransactionForm simple mode", () => {
     fireEvent.focus(screen.getByLabelText("To Account"));
     await waitFor(() => {
       expect(
-        screen.getAllByRole("button").find((b) => b.textContent?.includes("Groceries"))
+        screen.getAllByRole("option").find((b) => b.textContent?.includes("Groceries"))
       ).toBeInTheDocument();
     });
     fireEvent.click(
-      screen.getAllByRole("button").find((b) => b.textContent?.includes("Groceries"))!
+      screen.getAllByRole("option").find((b) => b.textContent?.includes("Groceries"))!
     );
 
     expect(screen.getByLabelText("From Account")).toHaveValue("Checking");
@@ -575,20 +655,20 @@ describe("TransactionForm simple mode", () => {
     fireEvent.focus(screen.getByLabelText("From Account"));
     await waitFor(() => {
       expect(
-        screen.getAllByRole("button").find((b) => b.textContent?.includes("Savings"))
+        screen.getAllByRole("option").find((b) => b.textContent?.includes("Savings"))
       ).toBeInTheDocument();
     });
     fireEvent.click(
-      screen.getAllByRole("button").find((b) => b.textContent?.includes("Savings"))!
+      screen.getAllByRole("option").find((b) => b.textContent?.includes("Savings"))!
     );
     fireEvent.focus(screen.getByLabelText("To Account"));
     await waitFor(() => {
       expect(
-        screen.getAllByRole("button").find((b) => b.textContent?.includes("Groceries"))
+        screen.getAllByRole("option").find((b) => b.textContent?.includes("Groceries"))
       ).toBeInTheDocument();
     });
     fireEvent.click(
-      screen.getAllByRole("button").find((b) => b.textContent?.includes("Groceries"))!
+      screen.getAllByRole("option").find((b) => b.textContent?.includes("Groceries"))!
     );
 
     expect(screen.queryByText(/won't appear in/i)).toBeNull();
@@ -622,11 +702,11 @@ describe("TransactionForm simple mode", () => {
     fireEvent.focus(screen.getByLabelText("From Account"));
     await waitFor(() => {
       expect(
-        screen.getAllByRole("button").find((b) => b.textContent?.includes("Savings"))
+        screen.getAllByRole("option").find((b) => b.textContent?.includes("Savings"))
       ).toBeInTheDocument();
     });
     fireEvent.click(
-      screen.getAllByRole("button").find((b) => b.textContent?.includes("Savings"))!
+      screen.getAllByRole("option").find((b) => b.textContent?.includes("Savings"))!
     );
     fireEvent.change(screen.getByLabelText("Payee"), { target: { value: "Blue Bottle" } });
     await waitFor(() => {
@@ -637,11 +717,11 @@ describe("TransactionForm simple mode", () => {
     fireEvent.focus(screen.getByLabelText("To Account"));
     await waitFor(() => {
       expect(
-        screen.getAllByRole("button").find((b) => b.textContent?.includes("Checking"))
+        screen.getAllByRole("option").find((b) => b.textContent?.includes("Checking"))
       ).toBeInTheDocument();
     });
     fireEvent.click(
-      screen.getAllByRole("button").find((b) => b.textContent?.includes("Checking"))!
+      screen.getAllByRole("option").find((b) => b.textContent?.includes("Checking"))!
     );
 
     await waitFor(() => {

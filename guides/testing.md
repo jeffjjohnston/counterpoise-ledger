@@ -67,6 +67,16 @@ does not establish a save. Avoid assertions on incidental Tailwind classes,
 padding, SVG paths, or DOM nesting. Keep explicit class-override contracts.
 Check important layout regressions in a browser at relevant viewport widths.
 
+Give a table to `it.each`, `test.each` or `describe.each` through `nonEmpty()`
+from `tests/helpers/non-empty.ts`, unless the rows are an array literal at the
+call. An empty table registers no case, Vitest shows no warning, and the file
+stays green. So a guard that reads its rows from the tree (a directory, a
+manifest, a filter of either) stops checking with no signal when the list
+becomes empty. `nonEmpty()` throws while the file collects its tests, so the
+file fails and the message names the table. A repository test refuses a
+`.each` site that does not use it. `nonEmpty()` does not catch a table whose
+rows each check nothing; an assertion in the case must catch that.
+
 For configuration, use maintained parsers rather than implementing partial
 YAML, Actions-expression, or shell parsers inside tests.
 Move executable procedures into scripts and test their effects. Keep historical
@@ -210,8 +220,7 @@ measurements in one place rather than testing repeated prose for agreement.
   `Dockerfile`) and passes the optimized bindings to the `client` stage,
   which runs the Vite build with `CORE_WASM_PREBUILT=1`. The CI jobs that
   import the browser adapter build it from the Rust source first, with
-  `npm run core:wasm:build`, including unit, e2e, type checking, and the
-  vacuity pass.
+  `npm run core:wasm:build`, including unit, e2e and type checking.
 - `rust-api/core/fixtures/core.json` is the corpus that the Rust core test
   checks. The TypeScript helpers generated it until the TypeScript server was
   retired; it is now test data. Add an edge case to it by hand alongside a
@@ -294,7 +303,15 @@ listening" line, wrangler's "Ready on" line), and then answered
 server binds it, another Vitest worker can bind it first, and that worker's
 server then answers on it. Such a start once sent a file's requests to
 another worker's database, and each valid key got 401
-(`tests/http/test-server-port.test.ts`). The HTTP suite
+(`tests/http/test-server-port.test.ts`). A start that is not ready in
+`SERVER_START_TIMEOUT` (`tests/helpers/server-timeouts.ts`) fails with a
+message that names the server and shows its output. A test or hook that
+starts a server gives `SERVER_TEST_TIMEOUT` (or more) as its timeout, because
+the default `testTimeout` of 30 s is shorter than the start limit;
+`tests/helpers/server-timeouts.test.ts` checks it. The test Worker runs
+wrangler with `npm_config_prefer_offline`, so that npx does not ask the npm
+registry at each start: a registry that did not answer held a start for more
+than 150 s. The HTTP suite
 covers account reads and writes, payee writes, the transaction register and
 transaction CRUD, investments and securities, security prices and the Tiingo
 fetch, recurring rules and their processing, Plaid connections, account
@@ -368,6 +385,18 @@ diagnostics recorded under the previous options. Changing `target` does not
 reliably invalidate them. Delete `tsconfig.tsbuildinfo` and re-run; the
 regenerated cache is correct from then on. This is local only: the file is
 gitignored, so CI never sees it.
+
+## Everything CI runs, here
+
+`npm test` leaves out the Rust workspace, the HTTP and MCP suites and the
+static checks, so a change can pass it and fail CI. `npm run ci:local`
+(`scripts/ci-local.sh`) runs the commands of the CI jobs in their order
+and stops at the first failure: the static checks, cargo-deny, `cargo fmt`,
+clippy, `cargo test`, the WASM checks, the contract check, Vitest, and the HTTP
+and MCP suites against the Rust server, then Playwright. `--worker` adds the
+Worker job, `--no-e2e` leaves out Playwright, and `--no-deny` leaves out
+cargo-deny. It does not run the secret scan. Use it before you say that a
+change that touches more than one layer is done.
 
 ## Reading an exit code through a pipe
 

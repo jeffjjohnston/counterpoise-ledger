@@ -44,6 +44,7 @@ export const resetTestDatabase = async () => {
     DELETE FROM job_leases;
     DELETE FROM job_runs;
     DELETE FROM rate_limits;
+    DELETE FROM idempotency_keys;
     DELETE FROM sqlite_sequence;
     ${BASELINE}
   `);

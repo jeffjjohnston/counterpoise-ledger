@@ -1,6 +1,8 @@
 "use client";
 
-import { useState, useRef, useEffect, useId } from "react";
+import { useMarkModalTouched } from "@/components/ui/Modal";
+import { useCombobox } from "@/components/ui/useCombobox";
+import { useState, useId } from "react";
 import { cn } from "@/lib/utils";
 
 interface Security {
@@ -37,7 +39,7 @@ const securityTypeLabels: Record<string, string> = {
 export function SecurityAutocomplete({
   securities,
   value,
-  onChange,
+  onChange: onChangeProp,
   label,
   placeholder = "Search by name or symbol...",
   className,
@@ -46,13 +48,16 @@ export function SecurityAutocomplete({
   size = "default",
   held,
 }: SecurityAutocompleteProps) {
+  // A pick from the list or the calendar fires no DOM input event, so it
+  // tells an open Modal that a field changed (`confirmDiscard`).
+  const markTouched = useMarkModalTouched();
+  const onChange = ((...args: Parameters<typeof onChangeProp>) => {
+    markTouched();
+    return onChangeProp(...args);
+  }) as typeof onChangeProp;
   const isCompact = size === "compact";
   const [searchTerm, setSearchTerm] = useState("");
-  const [isOpen, setIsOpen] = useState(false);
-  const [highlightedIndex, setHighlightedIndex] = useState(0);
   const [isEditing, setIsEditing] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const dropdownRef = useRef<HTMLDivElement>(null);
   const reactId = useId();
   const inputId = `security-autocomplete-${reactId}`;
 
@@ -116,62 +121,18 @@ export function SecurityAutocomplete({
     flatSecurities.push(...group.securities);
   });
 
-  useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (
-        dropdownRef.current &&
-        !dropdownRef.current.contains(event.target as Node) &&
-        inputRef.current &&
-        !inputRef.current.contains(event.target as Node)
-      ) {
-        setIsOpen(false);
-      }
-    };
-
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (!isOpen && e.key !== "Escape") {
-      setIsOpen(true);
-      return;
-    }
-
-    switch (e.key) {
-      case "ArrowDown":
-        e.preventDefault();
-        setHighlightedIndex((prev) =>
-          prev < flatSecurities.length - 1 ? prev + 1 : prev
-        );
-        break;
-      case "ArrowUp":
-        e.preventDefault();
-        setHighlightedIndex((prev) => (prev > 0 ? prev - 1 : 0));
-        break;
-      case "Enter":
-        if (e.metaKey || e.ctrlKey) {
-          setIsOpen(false);
-          setIsEditing(false);
-          setSearchTerm("");
-          return; // Let event propagate to form handler
-        }
-        e.preventDefault();
-        if (flatSecurities[highlightedIndex]) {
-          onChange(flatSecurities[highlightedIndex].id);
-          setIsOpen(false);
-          setIsEditing(false);
-          setSearchTerm("");
-        }
-        break;
-      case "Escape":
-        e.preventDefault();
-        setIsOpen(false);
-        setIsEditing(false);
-        setSearchTerm("");
-        break;
-    }
-  };
+  // The ref callback apart: a value given to `ref` counts as a ref, and
+  // the rest of the result is read while the component renders.
+  const { setInputElement, ...combobox } = useCombobox({
+    items: flatSecurities,
+    onSelect: (security) => onChange(security.id),
+    // The search ends with the list; the field shows the security again.
+    onClose: () => {
+      setIsEditing(false);
+      setSearchTerm("");
+    },
+  });
+  const { isOpen, highlightedIndex } = combobox;
 
   return (
     <div className={cn("relative", className)}>
@@ -187,7 +148,7 @@ export function SecurityAutocomplete({
       )}
       <div className="relative">
         <input
-          ref={inputRef}
+          ref={setInputElement}
           id={inputId}
           type="text"
           className={cn(
@@ -200,31 +161,32 @@ export function SecurityAutocomplete({
           autoComplete="off"
           spellCheck={false}
           value={isEditing ? searchTerm : (selectedSecurity ? buildSecurityDisplay(selectedSecurity) : "")}
+          {...combobox.inputProps}
           onChange={(e) => {
             setSearchTerm(e.target.value);
             setIsEditing(true);
-            setIsOpen(true);
-            setHighlightedIndex(0);
+            combobox.open();
+            combobox.setHighlightedIndex(0);
           }}
           onFocus={() => {
+            combobox.inputProps.onFocus();
             setIsEditing(true);
             setSearchTerm("");
-            setIsOpen(true);
           }}
-          onBlur={() => {
-            // Delay closing to allow click events on dropdown items to fire
-            setTimeout(() => {
-              setIsOpen(false);
-              setIsEditing(false);
+          onClick={() => {
+            combobox.inputProps.onClick();
+            // As on focus: a search starts from the whole list.
+            if (!isEditing) {
+              setIsEditing(true);
               setSearchTerm("");
-            }, 200);
+            }
           }}
-          onKeyDown={handleKeyDown}
           style={{ paddingRight: selectedSecurity && allowClear && !isEditing ? "2rem" : undefined }}
         />
         {selectedSecurity && allowClear && !isEditing && (
           <button
             type="button"
+            aria-label={label ? `Clear ${label}` : "Clear security"}
             className="absolute inset-y-0 right-0 flex items-center pr-2 text-fg-tertiary hover:text-fg-secondary"
             onClick={(e) => {
               e.stopPropagation();
@@ -232,7 +194,7 @@ export function SecurityAutocomplete({
               setSearchTerm("");
             }}
           >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
             </svg>
           </button>
@@ -241,7 +203,8 @@ export function SecurityAutocomplete({
 
       {isOpen && (
         <div
-          ref={dropdownRef}
+          {...combobox.listboxProps}
+          aria-label={`${label ?? "Security"} options`}
           className={cn(
             "absolute z-50 w-full bg-surface-elevated rounded-lg border border-border shadow-lg max-h-80 overflow-y-auto",
             dropUp ? "bottom-full mb-1" : "mt-1"
@@ -253,8 +216,11 @@ export function SecurityAutocomplete({
             </div>
           ) : (
             groupedSecurities.map((group) => (
-              <div key={group.type}>
-                <div className="px-3 py-1.5 text-xs font-semibold text-fg-secondary uppercase bg-surface-secondary sticky top-0">
+              <div key={group.type} role="group" aria-label={group.label}>
+                <div
+                  aria-hidden="true"
+                  className="px-3 py-1.5 text-xs font-semibold text-fg-secondary uppercase bg-surface-secondary sticky top-0"
+                >
                   {group.label}
                 </div>
                 {group.securities.map((security) => {
@@ -265,20 +231,13 @@ export function SecurityAutocomplete({
                   return (
                     <button
                       key={security.id}
-                      type="button"
+                      {...combobox.optionProps(globalIdx)}
                       className={cn(
                         "w-full text-left px-3 py-2 text-sm transition-colors",
                         isHighlighted && "bg-accent-subtle",
                         isSelected && "bg-accent-subtle font-medium",
                         !isHighlighted && !isSelected && "hover:bg-surface-tertiary"
                       )}
-                      onClick={() => {
-                        onChange(security.id);
-                        setIsOpen(false);
-                        setIsEditing(false);
-                        setSearchTerm("");
-                      }}
-                      onMouseEnter={() => setHighlightedIndex(globalIdx)}
                     >
                       <div className="flex items-center justify-between">
                         <div className="flex-1">

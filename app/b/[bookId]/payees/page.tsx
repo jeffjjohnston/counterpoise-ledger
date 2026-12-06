@@ -27,6 +27,10 @@ const compareNames = (a: string, b: string) =>
 
 export default function PayeesPage() {
   const bookId = useBookId();
+  return <PayeesList key={bookId} bookId={bookId} />;
+}
+
+function PayeesList({ bookId }: { bookId: string }) {
   const [searchTerm, setSearchTerm] = useState("");
   const [sortColumn, setSortColumn] = useState<SortColumn>("name");
   const [sortDirection, setSortDirection] = useState<SortDirection>("asc");

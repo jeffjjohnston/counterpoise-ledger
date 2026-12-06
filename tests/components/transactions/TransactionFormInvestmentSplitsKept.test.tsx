@@ -45,7 +45,8 @@ const brokerageCash = account(2, "Brokerage Cash", {
   isInvestmentCash: true,
 });
 const dividends = account(3, "Dividends", { type: "income" });
-const accounts = [brokerage, brokerageCash, dividends];
+const checking = account(4, "Checking", { subtype: "bank" });
+const accounts = [brokerage, brokerageCash, dividends, checking];
 
 const investmentSplit = (
   id: number,
@@ -177,6 +178,41 @@ describe("TransactionForm with more than one investment split", () => {
     expect(screen.getByRole("button", { name: /Make recurring/ })).toBeInTheDocument();
   });
 
+  // The imported "Buy CCC from Checking" of tests/fixtures/moneydance-edge-cases.json:
+  // 2 shares at $500.00, paid from Checking. Investment mode would write the
+  // cash leg to Brokerage Cash, so the form opens it in journal mode.
+  const boughtFromChecking: TransactionWithSplits = {
+    ...reinvested,
+    description: "Buy CCC from Checking",
+    splits: [
+      { id: 1, bookId: 1, transactionId: 9, accountId: 1, amount: 100000, account: brokerage },
+      { id: 2, bookId: 1, transactionId: 9, accountId: 4, amount: -100000, account: checking },
+    ],
+    investmentSplits: [investmentSplit(1, "buy", 2_000_000, 500_000_000)],
+  };
+
+  it("keeps the funding account of a buy paid from a bank account when only the description changes", async () => {
+    const { onSubmit, save } = await editAndSave(boughtFromChecking);
+
+    expect(screen.getByText("Journal Entry")).toBeInTheDocument();
+    expect(screen.getByText(/also has 1 investment split\b/)).toBeInTheDocument();
+    fireEvent.change(screen.getByDisplayValue("Buy CCC from Checking"), {
+      target: { value: "Buy CCC" },
+    });
+    save();
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    const payload = onSubmit.mock.calls[0][0];
+    expect(payload.description).toBe("Buy CCC");
+    // The credit stays on Checking; nothing moves to Brokerage Cash.
+    expect(payload.splits).toEqual([
+      { accountId: 1, amount: 100000 },
+      { accountId: 4, amount: -100000 },
+    ]);
+    // Without the key, the server keeps the investment split as it is.
+    expect(JSON.parse(JSON.stringify(payload))).not.toHaveProperty("investmentSplits");
+  });
+
   it("still opens a transaction with one investment split in investment mode", async () => {
     const buy: TransactionWithSplits = {
       ...reinvested,
@@ -195,5 +231,10 @@ describe("TransactionForm with more than one investment split", () => {
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
     // The form loaded this one split, so it may replace it.
     expect(onSubmit.mock.calls[0][0].investmentSplits).toHaveLength(1);
+    // It writes the same ledger splits again.
+    expect(onSubmit.mock.calls[0][0].splits).toEqual([
+      { accountId: 1, amount: 10000 },
+      { accountId: 2, amount: -10000 },
+    ]);
   });
 });

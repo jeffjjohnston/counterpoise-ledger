@@ -178,6 +178,15 @@ impl Caller {
         }
     }
 
+    /// The limits of the key or connection of this call
+    /// (credential_limits.rs). A tool that checks a book without
+    /// [`Caller::book`] applies them itself.
+    pub(crate) async fn limits(&self) -> ToolResult<crate::credential_limits::Limits> {
+        crate::credential_limits::limits_of(&self.state, &self.headers)
+            .await
+            .map_err(|cause| thrown(&cause.to_string()).into())
+    }
+
     pub(crate) fn state(&self) -> &AppState {
         &self.state
     }
@@ -211,6 +220,15 @@ impl Caller {
         if !book.role().satisfies(level.access_level()) {
             return Err(compact_error(access_denied(level)).into());
         }
+        // The limits of the key or the connection (credential_limits.rs).
+        let limits = self.limits().await?;
+        if !limits.allows_book(book.book_id()) {
+            return Err(compact_error(BOOK_ACCESS_ERROR).into());
+        }
+        if limits.read_only() && level.access_level() != crate::book_auth::AccessLevel::Read {
+            return Err(compact_error(crate::book_auth::READ_ONLY_CREDENTIAL).into());
+        }
+        crate::book_auth::note_accepted(level.access_level());
         Ok(book)
     }
 

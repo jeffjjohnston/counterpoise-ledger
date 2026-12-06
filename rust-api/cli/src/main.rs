@@ -446,7 +446,7 @@ fn import(args: import_moneydance::ImportArgs) -> CliResult<Result<(), String>> 
     println!("  Book ID: {}", args.book_id);
     println!(
         "  Dry Run: {}",
-        if options.dry_run {
+        if args.dry_run {
             "Yes (no data will be written)"
         } else {
             "No"
@@ -456,7 +456,7 @@ fn import(args: import_moneydance::ImportArgs) -> CliResult<Result<(), String>> 
     println!("  Import Inactive: {}", options.import_inactive);
     println!("  Import Hidden: {}", options.import_hidden);
     println!("  Verbose: {}", options.verbose);
-    if options.dry_run {
+    if args.dry_run {
         println!("\n⚠️  DRY RUN MODE - No data will be written to database");
     }
 
@@ -480,6 +480,10 @@ fn import(args: import_moneydance::ImportArgs) -> CliResult<Result<(), String>> 
         NoBook,
         /// A dry run writes nothing, and the rollback makes sure of it.
         DryRun(import_moneydance::ImportSummary),
+        /// An overwrite with a row that failed. The rollback keeps the rows
+        /// that the book had, so a bad row cannot replace a complete book
+        /// with an incomplete one.
+        Incomplete(import_moneydance::ImportSummary),
     }
     impl From<ledger_db::store::Error> for Unwritten {
         fn from(cause: ledger_db::store::Error) -> Self {
@@ -494,23 +498,25 @@ fn import(args: import_moneydance::ImportArgs) -> CliResult<Result<(), String>> 
         if book.is_none() {
             return Err(Unwritten::NoBook);
         }
-        if args.overwrite && options.dry_run {
-            println!("⚠️  --overwrite ignored in dry-run mode");
-        } else if args.overwrite {
+        // A dry run clears the book too, so that it runs the same checks as
+        // the import. Its rollback puts the rows back.
+        if args.overwrite {
             println!("\n🧹 --overwrite enabled: clearing existing book data...");
             import_moneydance::overwrite_book(tx, args.book_id)?;
             println!("✓ Cleared existing book data");
         }
         let today = ledger_db::clock::today();
         let summary = import_moneydance::run_import(tx, &export, args.book_id, options, today)?;
-        if options.dry_run {
+        if args.dry_run {
             Err(Unwritten::DryRun(summary))
+        } else if args.overwrite && summary.errors > 0 {
+            Err(Unwritten::Incomplete(summary))
         } else {
             Ok(summary)
         }
     });
     let summary = match outcome {
-        Ok(summary) | Err(Unwritten::DryRun(summary)) => summary,
+        Ok(summary) | Err(Unwritten::DryRun(summary) | Unwritten::Incomplete(summary)) => summary,
         Err(Unwritten::NoBook) => {
             return Ok(Err(format!(
                 "Error: book {} not found. Use 'ledger-cli list-books' to see available books.",
@@ -519,9 +525,16 @@ fn import(args: import_moneydance::ImportArgs) -> CliResult<Result<(), String>> 
         }
         Err(Unwritten::Failed(cause)) => return Err(cause.into()),
     };
+    // An overwrite with a failed row writes nothing. A dry run of it says so
+    // with the same exit status.
+    let refused = args.overwrite && summary.errors > 0;
 
     println!("\n╔═══════════════════════════════════════════════════════════╗");
-    println!("║                    Import Complete!                       ║");
+    if refused {
+        println!("║                    Import Failed!                         ║");
+    } else {
+        println!("║                    Import Complete!                       ║");
+    }
     println!("╚═══════════════════════════════════════════════════════════╝");
     println!("\n📈 Final Statistics:");
     for line in &summary.lines {
@@ -532,7 +545,19 @@ fn import(args: import_moneydance::ImportArgs) -> CliResult<Result<(), String>> 
         println!("\n⚠️  {} errors occurred during import", summary.errors);
         println!("See details above for specific error messages");
     }
-    if options.dry_run {
+    if refused {
+        let outcome = if args.dry_run {
+            "An import with --overwrite would roll back"
+        } else {
+            "The import rolled back"
+        };
+        return Ok(Err(format!(
+            "\n✗ {} row(s) failed. {outcome}, and book {} keeps all of its data.\n  \
+             With --overwrite, every row must import. Correct the rows above, or import without --overwrite.",
+            summary.errors, args.book_id
+        )));
+    }
+    if args.dry_run {
         println!("\n✓ Dry run completed successfully");
         println!("  Run without --dry-run to perform actual import");
     } else {
@@ -644,6 +669,25 @@ fn main() -> ExitCode {
             },
             None => {
                 eprintln!("Usage: ledger-cli load <file>");
+                ExitCode::FAILURE
+            }
+        },
+        // The daily ledger audit of the server (`ledger_db::audit`), on the
+        // file of DATABASE_PATH: for a restore drill, or by hand. It
+        // changes nothing and exits 1 when it finds a problem.
+        Some("audit") => match connect()
+            .and_then(|database| ledger_db::audit::audit_ledger(&database).map_err(Into::into))
+        {
+            Ok(audit) => {
+                println!("{}", audit.summary());
+                if audit.is_clean() {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                }
+            }
+            Err(error) => {
+                eprintln!("Audit FAILED: {error}");
                 ExitCode::FAILURE
             }
         },
@@ -762,6 +806,7 @@ fn main() -> ExitCode {
             eprintln!("       ledger-cli backup [--dir D]");
             eprintln!("       ledger-cli dump <file>");
             eprintln!("       ledger-cli load <file>");
+            eprintln!("       ledger-cli audit");
             eprintln!("       ledger-cli merge-payee-case --book-id N [--keep NAME]... [--apply]");
             eprintln!("       ledger-cli import-moneydance <path-to-json> --book-id N [options]");
             ExitCode::from(2)

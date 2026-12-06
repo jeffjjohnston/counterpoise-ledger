@@ -7,6 +7,7 @@ import { JobStatusTable } from "@/components/system/JobStatusTable";
 import { apiGet, apiPost, apiPut, apiDelete, toMessage } from "@/lib/api-client";
 import type { BookRole } from "@/lib/book-roles";
 import { useToast } from "@/components/ui/ToastProvider";
+import { useConfirm } from "@/components/ui/ConfirmProvider";
 
 interface Book {
   id: number;
@@ -36,6 +37,7 @@ const BOOK_COLORS = ["#3b82f6", "#8b5cf6", "#10b981", "#f59e0b", "#ef4444"];
 export default function BookSelectorPage() {
   const router = useRouter();
   const toast = useToast();
+  const confirm = useConfirm();
   const [books, setBooks] = useState<Book[]>([]);
   const [loading, setLoading] = useState(true);
   const [newBookName, setNewBookName] = useState("");
@@ -204,7 +206,11 @@ export default function BookSelectorPage() {
   const handleDeleteIssue = async () => {
     if (!editingIssue) return;
 
-    const confirmed = window.confirm("Delete this issue report? This cannot be undone.");
+    const confirmed = await confirm({
+      title: "Delete issue report?",
+      body: "The report is deleted. This cannot be undone.",
+      confirmLabel: "Delete",
+    });
     if (!confirmed) return;
 
     setDeletingIssue(true);
@@ -212,6 +218,7 @@ export default function BookSelectorPage() {
 
     try {
       await apiDelete(`/api/issue-reports/${editingIssue.id}`);
+      toast.success("Issue report deleted");
       setIssues((prev) => prev.filter((issue) => issue.id !== editingIssue.id));
       closeEditIssueModal(true);
     } catch (err) {

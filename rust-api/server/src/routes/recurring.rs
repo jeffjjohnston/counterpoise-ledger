@@ -36,8 +36,8 @@ use chrono::NaiveDateTime;
 use ledger_core::{
     accounting::{is_valid_date_string, validate_splits},
     recurring::{
-        RecurrenceConfig, add_days_to_date_string, advance_next_date_to_future, initial_next_date,
-        next_date, occurrence_date, schedule_key,
+        RecurrenceConfig, add_days_to_date_string, advance_next_date_to_future, anchor_day_of,
+        initial_next_date, next_date, occurrence_date, schedule_key,
     },
 };
 use ledger_db::folds::{fold, fold_option};
@@ -55,6 +55,7 @@ const FOREIGN_ACCOUNT: &str = "One or more template split accounts do not belong
 const NULL_NEXT_DATE: &str = "nextDate cannot be null";
 const FEWER_THAN_TWO: &str = "fewer than 2 template splits";
 const DOES_NOT_ADVANCE: &str = "schedule does not advance";
+const PROCESS_FAILED: &str = "the rule could not be processed: see the server log";
 /// `createdAt` and `updatedAt` of a projected transaction: `new Date(0)`.
 const EPOCH: &str = "1970-01-01T00:00:00.000Z";
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
@@ -311,6 +312,7 @@ fn stored_config(rule: &RuleRow) -> Result<RecurrenceConfig, String> {
         days_of_week: stored_days(rule.days_of_week.as_deref())?,
         week_of_month: rule.week_of_month.clone().filter(|value| !value.is_empty()),
         days_of_month: stored_days(rule.days_of_month.as_deref())?,
+        anchor_day: anchor_day_of(&rule.start_date),
     })
 }
 
@@ -502,6 +504,7 @@ fn create(
         days_of_week: loose.days_of_week.as_ref().and_then(loose_days),
         week_of_month: loose.week_of_month.as_ref().and_then(loose_week_of_month),
         days_of_month: loose.days_of_month.as_ref().and_then(loose_days),
+        anchor_day: anchor_day_of(&input.start_date),
     };
     let business_days_only = input.business_days_only.unwrap_or(false);
     // Compare the date each occurrence is observed on: a business-day rule's
@@ -598,6 +601,7 @@ fn updated_config(
             Some(value) => loose_days(value),
             None => stored.days_of_month.clone(),
         },
+        anchor_day: anchor_day_of(input.start_date.as_ref().unwrap_or(&existing.start_date)),
     }
 }
 
@@ -885,7 +889,7 @@ pub(crate) async fn delete_rule(
 #[derive(Default)]
 pub(crate) struct Processed {
     pub(crate) transaction_ids: Vec<i32>,
-    skipped: Vec<(i32, &'static str)>,
+    pub(crate) skipped: Vec<(i32, &'static str)>,
 }
 
 /// `createTransactionFromRule`: one transaction from the template, dated
@@ -968,9 +972,9 @@ fn create_transaction_from_rule(
     Ok(Some(transaction_id))
 }
 
-/// Advances `next_date` only if it still holds `due`, as the first statement
-/// of the transaction. A concurrent processor blocks on the row, then
-/// matches no row once this one commits, so a due date never makes two
+/// Advances `next_date` only if it still holds `due`. The write transaction
+/// holds the write lock from its start, so a concurrent processor waits, then
+/// matches no row once this one commits: a due date never makes two
 /// transactions.
 fn claim(
     sql: &impl Sql,
@@ -1039,31 +1043,88 @@ fn process_rule(
 /// within its lead window creates every occurrence due up to that horizon.
 /// A rule whose schedule passes its end date is deactivated. The end date
 /// bounds the scheduled date, not the observed one.
+///
+/// A rule that fails is reported in `skipped` and the rules after it still
+/// run: one bad rule must not stop the other rules of the book.
 pub(crate) fn process_all(
     database: &Database,
     access: &BookAccess<'_, Write>,
     failure: &'static str,
 ) -> Result<Processed, ApiError> {
-    let schedule = schedule_error(failure);
     let today = local_today();
     let rules = load_active_rules(database, access.book_id()).map_err(database_error(failure))?;
     let mut processed = Processed::default();
     for rule in &rules {
+        match process_due_rule(database, access, rule, &today, failure) {
+            Ok(DueRule::NotDue) => {}
+            Ok(DueRule::Skipped(reason)) => processed.skipped.push((rule.rule.id, reason)),
+            Ok(DueRule::Created(ids)) => processed.transaction_ids.extend(ids),
+            // The cause is in the log.
+            Err(_) => {
+                tracing::error!(rule_id = rule.rule.id, "Recurring rule failed");
+                processed.skipped.push((rule.rule.id, PROCESS_FAILED));
+            }
+        }
+    }
+    Ok(processed)
+}
+
+/// What [`process_due_rule`] did with one rule.
+enum DueRule {
+    NotDue,
+    Skipped(&'static str),
+    /// The IDs of the transactions that it created, after the commit.
+    Created(Vec<i32>),
+}
+
+/// Whether the observed next date of `row` is within its lead window.
+fn is_due(row: &RuleRow, today: &str, failure: &'static str) -> Result<bool, ApiError> {
+    let schedule = schedule_error(failure);
+    let horizon =
+        add_days_to_date_string(today, row.auto_create_days_before.into()).map_err(&schedule)?;
+    Ok(occurrence_date(&row.next_date, row.business_days_only).map_err(&schedule)? <= horizon)
+}
+
+/// One rule of [`process_all`]: each occurrence due up to the lead window of
+/// the rule, in one transaction.
+///
+/// `loaded` is the row that the run read before its first rule. It only
+/// selects the rules to look at: a rule that it shows as not due waits for
+/// the next run. The transaction reads the rule again before the claim, and
+/// uses only that row. A pause or a template edit that committed after the
+/// run read its rules (for example while it posted an earlier rule) is then
+/// seen: a paused rule posts nothing and keeps its due date, and an edited
+/// template posts as it is now.
+fn process_due_rule(
+    database: &Database,
+    access: &BookAccess<'_, Write>,
+    loaded: &LoadedRule,
+    today: &str,
+    failure: &'static str,
+) -> Result<DueRule, ApiError> {
+    if !is_due(&loaded.rule, today, failure)? {
+        return Ok(DueRule::NotDue);
+    }
+    write_transaction(database, failure, |tx| {
+        let Some(rule) =
+            load_rule(tx, access.book_id(), loaded.rule.id).map_err(database_error(failure))?
+        else {
+            return Ok(DueRule::NotDue);
+        };
         let row = &rule.rule;
-        let horizon = add_days_to_date_string(&today, row.auto_create_days_before.into())
-            .map_err(&schedule)?;
-        let observe = |date: &str| occurrence_date(date, row.business_days_only).map_err(&schedule);
-        if observe(&row.next_date)? > horizon {
-            continue;
+        if !row.is_active || !is_due(row, today, failure)? {
+            return Ok(DueRule::NotDue);
         }
         if rule.splits.len() < 2 {
-            processed.skipped.push((row.id, FEWER_THAN_TWO));
-            continue;
+            return Ok(DueRule::Skipped(FEWER_THAN_TWO));
         }
+        let schedule = schedule_error(failure);
+        let horizon = add_days_to_date_string(today, row.auto_create_days_before.into())
+            .map_err(&schedule)?;
+        let observe = |date: &str| occurrence_date(date, row.business_days_only).map_err(&schedule);
         let mut occurrences = Vec::new();
         let mut current = row.next_date.clone();
         let mut deactivate = false;
-        let mut advances = true;
         while observe(&current)? <= horizon {
             if row.end_date.as_ref().is_some_and(|end| current > *end) {
                 deactivate = true;
@@ -1079,37 +1140,28 @@ pub(crate) fn process_all(
             // date, so each run would create the same occurrence again: Rust
             // leaves the rule unchanged and reports it.
             if next <= current {
-                advances = false;
-                break;
+                return Ok(DueRule::Skipped(DOES_NOT_ADVANCE));
             }
             current = next;
         }
-        if !advances {
-            processed.skipped.push((row.id, DOES_NOT_ADVANCE));
-            continue;
-        }
-        write_transaction(database, failure, |tx| {
-            if claim(
-                tx,
-                access,
-                row.id,
-                &row.next_date,
-                &current,
-                deactivate,
-                failure,
-            )? {
-                for occurrence in &occurrences {
-                    processed
-                        .transaction_ids
-                        .extend(create_transaction_from_rule(
-                            tx, access, rule, occurrence, failure,
-                        )?);
-                }
+        let mut created = Vec::new();
+        if claim(
+            tx,
+            access,
+            row.id,
+            &row.next_date,
+            &current,
+            deactivate,
+            failure,
+        )? {
+            for occurrence in &occurrences {
+                created.extend(create_transaction_from_rule(
+                    tx, access, &rule, occurrence, failure,
+                )?);
             }
-            Ok(())
-        })?;
-    }
-    Ok(processed)
+        }
+        Ok(DueRule::Created(created))
+    })
 }
 
 pub(crate) async fn process_rules(

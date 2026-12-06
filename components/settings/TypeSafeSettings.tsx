@@ -97,9 +97,10 @@ export function TypeSafeSettings({
         Suggest Plaid transaction matches
       </label>
       <p className="text-xs text-fg-secondary">
-        Sends merchant descriptions, amounts, dates, and candidate payee names
-        to Cloudflare Workers AI (the Clef model) to suggest an existing
-        transaction. You confirm every match.
+        Sends merchant descriptions, amounts, dates, candidate payee names and
+        income and expense account names to Cloudflare Workers AI (the Clef
+        model) to suggest an existing transaction or a new one. You confirm
+        every change.
         Turn this off to stop new requests and hide suggestions.
       </p>
       <label className="flex items-start gap-2 text-sm text-fg">

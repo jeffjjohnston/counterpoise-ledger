@@ -3,7 +3,16 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import { Select } from "@/components/ui/Select";
 import { apiGet, apiPost, apiDelete, toMessage } from "@/lib/api-client";
+import {
+  CredentialLimitsFields,
+  NO_LIMITS,
+  describeLimits,
+  limitsError,
+  type CredentialLimits,
+  type LimitBook,
+} from "@/components/account/CredentialLimitsFields";
 
 type ApiKey = {
   id: number;
@@ -11,7 +20,18 @@ type ApiKey = {
   keyPrefix: string;
   lastUsedAt: string | null;
   createdAt: string;
+  bookIds: number[] | null;
+  readOnly: boolean;
+  expiresAt: string | null;
 };
+
+/** The expiry choices of a new key, in days; "" for a key that does not expire. */
+const EXPIRY_OPTIONS = [
+  { value: "", label: "Never" },
+  { value: "30", label: "In 30 days" },
+  { value: "90", label: "In 90 days" },
+  { value: "365", label: "In 1 year" },
+];
 
 export function ApiKeyManager() {
   const [keys, setKeys] = useState<ApiKey[]>([]);
@@ -21,6 +41,9 @@ export function ApiKeyManager() {
   const [isCreating, setIsCreating] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
+  const [books, setBooks] = useState<LimitBook[]>([]);
+  const [limits, setLimits] = useState<CredentialLimits>(NO_LIMITS);
+  const [expiresInDays, setExpiresInDays] = useState("");
 
   const fetchKeys = async () => {
     try {
@@ -37,6 +60,10 @@ export function ApiKeyManager() {
     // fetchKeys already catches its own errors into `error` in a
     // try/finally; it cannot reject.
     void fetchKeys();
+    // The books to limit a key to. Without them the form offers all books.
+    apiGet<LimitBook[]>("/api/books")
+      .then((data) => setBooks(data.map(({ id, name }) => ({ id, name }))))
+      .catch(() => setBooks([]));
   }, []);
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -47,14 +74,24 @@ export function ApiKeyManager() {
       setError("Key name is required");
       return;
     }
+    const invalid = limitsError(limits);
+    if (invalid) {
+      setError(invalid);
+      return;
+    }
 
     setIsCreating(true);
     try {
       const data = await apiPost<{ key: string }>("/api/auth/api-keys", {
         name: newKeyName.trim(),
+        bookIds: limits.bookIds,
+        readOnly: limits.readOnly,
+        expiresInDays: expiresInDays ? Number(expiresInDays) : null,
       });
       setNewKeyValue(data.key);
       setNewKeyName("");
+      setLimits(NO_LIMITS);
+      setExpiresInDays("");
       // fetchKeys already catches its own errors into `error` in a
       // try/finally; it cannot reject.
       void fetchKeys();
@@ -113,16 +150,22 @@ export function ApiKeyManager() {
         </div>
       )}
 
-      <form onSubmit={handleCreate} className="flex items-end gap-2">
-        <div className="flex-1">
-          <Input
-            id="api-key-name"
-            label="New API key"
-            placeholder="e.g., Claude Desktop"
-            value={newKeyName}
-            onChange={(e) => setNewKeyName(e.target.value)}
-          />
-        </div>
+      <form onSubmit={handleCreate} className="space-y-3">
+        <Input
+          id="api-key-name"
+          label="New API key"
+          placeholder="e.g., Claude Desktop"
+          value={newKeyName}
+          onChange={(e) => setNewKeyName(e.target.value)}
+        />
+        <CredentialLimitsFields books={books} value={limits} onChange={setLimits} idPrefix="api-key" />
+        <Select
+          id="api-key-expiry"
+          label="Expires"
+          options={EXPIRY_OPTIONS}
+          value={expiresInDays}
+          onChange={(e) => setExpiresInDays(e.target.value)}
+        />
         <Button type="submit" disabled={isCreating} size="sm">
           {isCreating ? "Creating..." : "Create key"}
         </Button>
@@ -145,6 +188,16 @@ export function ApiKeyManager() {
                       {new Date(key.lastUsedAt).toLocaleDateString()}
                     </>
                   )}
+                  {key.expiresAt && (
+                    <>
+                      {" \u00B7 "}
+                      {new Date(key.expiresAt) <= new Date() ? "Expired" : "Expires"}{" "}
+                      {new Date(key.expiresAt).toLocaleDateString()}
+                    </>
+                  )}
+                </p>
+                <p className="text-xs text-fg-tertiary">
+                  {describeLimits(key.bookIds, key.readOnly, books)}
                 </p>
               </div>
               <Button

@@ -9,6 +9,7 @@ import {
   buildSimpleEntry,
   buildSubmitPayload,
   editFieldsFromTransaction,
+  findDividendIncomeAccountId,
   reconciledEditChanges,
   reconciledEditPrompt,
   type SubmitFields,
@@ -131,33 +132,88 @@ describe("editFieldsFromTransaction", () => {
     });
   });
 
-  it("restores a split ratio and takes the account from the cash parent", () => {
+  it("restores a split ratio", () => {
     const fields = editFieldsFromTransaction(
       transaction(
-        [[brokerageCash, 0], [checking, 0]],
+        [[brokerage, 0], [brokerageCash, 0]],
         [{ action: "split", splitNumerator: 3, splitDenominator: 2 }]
       )
     );
 
+    expect(fields.mode).toBe("investment");
     expect(fields.investment).toMatchObject({
       action: "split",
       splitNumerator: "3",
       splitDenominator: "2",
+      accountId: 1,
+    });
+  });
+
+  it("restores a capital gain amount from the cash split and takes the account from the cash parent", () => {
+    const fields = editFieldsFromTransaction(
+      transaction([[brokerageCash, 4321], [gains, -4321]], [{ action: "capGain" }])
+    );
+
+    expect(fields.mode).toBe("investment");
+    expect(fields.investment).toMatchObject({
+      capGainAmount: "43.21",
+      dividendAmount: undefined,
+      incomeAccountId: 6,
       // The parent of Brokerage Cash.
       accountId: 1,
     });
   });
 
-  it("restores a capital gain amount from the cash split", () => {
-    const fields = editFieldsFromTransaction(
-      transaction([[brokerageCash, 4321], [gains, -4321]], [{ action: "capGain" }])
+  it("restores a cash dividend and a sell with a fee in investment mode", () => {
+    // A sell of 2 shares at $50.00 with a $1.00 fee: $99.00 into cash.
+    const sell = editFieldsFromTransaction(
+      transaction(
+        [[brokerageCash, 9900], [fees, 100], [brokerage, -10000]],
+        [{ action: "sell", sharesMicros: 2_000_000, priceMicros: 50_000_000, feesCents: 100 }]
+      )
+    );
+    const dividend = editFieldsFromTransaction(
+      transaction([[brokerageCash, 1500], [gains, -1500]], [{ action: "dividend" }])
     );
 
-    expect(fields.investment).toMatchObject({
-      capGainAmount: "43.21",
-      dividendAmount: undefined,
-      incomeAccountId: 6,
-    });
+    expect(sell.mode).toBe("investment");
+    expect(dividend.mode).toBe("investment");
+    expect(dividend.investment).toMatchObject({ dividendAmount: "15.00", accountId: 1 });
+  });
+
+  // Investment mode writes the cash leg of a trade to the cash account of the
+  // investment account. A trade that the form cannot write again with the
+  // same ledger splits and the same investment split opens in journal mode,
+  // which keeps both.
+  it("restores in journal mode a trade that investment mode would save with other splits", () => {
+    const otherCash = account(7, { subtype: "cash", parentId: 99, isInvestmentCash: true });
+    const cases: Array<[string, Array<[Account, number]>, Partial<InvestmentSplit>]> = [
+      // The imported "Buy CCC from Checking": 2 shares at $500.00 paid from Checking.
+      ["a buy funded from a bank account", [[brokerage, 100000], [checking, -100000]],
+        { action: "buy", sharesMicros: 2_000_000, priceMicros: 500_000_000 }],
+      ["a sell paid into a bank account", [[checking, 60000], [brokerage, -60000]],
+        { action: "sell", sharesMicros: 1_000_000, priceMicros: 600_000_000 }],
+      ["a buy paid from the cash account of another brokerage", [[brokerage, 10000], [otherCash, -10000]],
+        { action: "buy", sharesMicros: 2_000_000, priceMicros: 50_000_000 }],
+      ["a buy whose fee is in the cost and has no fee split", [[brokerage, 10100], [brokerageCash, -10100]],
+        { action: "buy", sharesMicros: 2_000_000, priceMicros: 50_000_000, feesCents: 100 }],
+      ["a dividend paid into a bank account", [[checking, 4500], [gains, -4500]],
+        { action: "dividend" }],
+      ["a dividend that records shares", [[brokerageCash, 4500], [gains, -4500]],
+        { action: "dividend", sharesMicros: 1_000_000, priceMicros: 45_000_000 }],
+      ["a split ratio with a zero split on a bank account", [[brokerageCash, 0], [checking, 0]],
+        { action: "split", splitNumerator: 3, splitDenominator: 2 }],
+    ];
+    for (const [name, splits, investmentSplit] of cases) {
+      const fields = editFieldsFromTransaction(transaction(splits, [investmentSplit]));
+      expect({ name, mode: fields.mode, investment: fields.investment }).toEqual({
+        name,
+        mode: "journal",
+        investment: null,
+      });
+      // The journal lines are the stored splits.
+      expect(fields.splits).toEqual(splits.map(([acct, amount]) => ({ accountId: acct.id, amount })));
+    }
   });
 
   it("restores more than one investment split as journal mode with no investment fields", () => {
@@ -320,6 +376,7 @@ describe("buildSubmitPayload", () => {
     isReconciled: false,
     isFloating: true,
     hasBankAccountInvolved: false,
+    isEdit: false,
   };
   const splits = [
     { accountId: 4, amount: 1250 },
@@ -338,6 +395,18 @@ describe("buildSubmitPayload", () => {
     });
   });
 
+  it("sends blank notes of an edit as null, so the update clears them", () => {
+    // The update keeps the stored notes when the field is absent.
+    expect(buildSubmitPayload({ ...fields, isEdit: true }, { splits })).toHaveProperty("notes", null);
+    expect(buildSubmitPayload({ ...fields, isEdit: true, notes: "" }, { splits })).toHaveProperty(
+      "notes",
+      null
+    );
+    expect(
+      buildSubmitPayload({ ...fields, isEdit: true, notes: " kept " }, { splits }).notes
+    ).toBe("kept");
+  });
+
   it("sends trimmed notes and a trimmed check number when a bank account is in the entry", () => {
     const payload = buildSubmitPayload(
       { ...fields, notes: " paid in cash ", hasBankAccountInvolved: true },
@@ -346,5 +415,42 @@ describe("buildSubmitPayload", () => {
 
     expect(payload.notes).toBe("paid in cash");
     expect(payload.checkNumber).toBe("1234");
+  });
+});
+
+describe("findDividendIncomeAccountId", () => {
+  const income = (id: number, name: string, isActive = true) => ({
+    id,
+    name,
+    type: "income",
+    isActive,
+  });
+
+  it("finds an income account named for dividends, in any letter case", () => {
+    expect(findDividendIncomeAccountId([income(1, "Salary"), income(2, "Qualified DIVIDENDS")])).toBe(2);
+  });
+
+  it("prefers an account named just Dividend or Dividends", () => {
+    expect(
+      findDividendIncomeAccountId([
+        income(1, "Qualified Dividends"),
+        income(2, "Investment Income:Dividends"),
+        income(3, "dividend"),
+      ])
+    ).toBe(2);
+  });
+
+  it("skips inactive and non-income accounts", () => {
+    expect(
+      findDividendIncomeAccountId([
+        income(1, "Dividend", false),
+        { id: 2, name: "Dividend", type: "asset", isActive: true },
+        income(3, "Dividend Income"),
+      ])
+    ).toBe(3);
+  });
+
+  it("returns null when the book has no dividend account", () => {
+    expect(findDividendIncomeAccountId([income(1, "Salary")])).toBeNull();
   });
 });

@@ -41,6 +41,21 @@ async function count(table: string, bookId: number) {
   return countWhere(table, "book_id = $1", [bookId]);
 }
 
+/** Writes `document` as JSON to a new temporary file. */
+async function exportFile(document: unknown) {
+  const file = path.join(await mkdtemp(path.join(os.tmpdir(), "md-export-")), "export.json");
+  await writeFile(file, JSON.stringify(document));
+  return file;
+}
+
+/** The counts that the import prints at its end, without the time it took. */
+function finalStatistics(stdout: string) {
+  const start = stdout.indexOf("Final Statistics:");
+  const end = stdout.indexOf("Total Time:");
+  expect(start).toBeGreaterThan(-1);
+  return stdout.slice(start, end);
+}
+
 /** The row count of each table. */
 async function counts() {
   return Object.fromEntries(
@@ -239,17 +254,109 @@ describe("Moneydance import with the Rust CLI", () => {
     expect(await count("accounts", other.id)).toBe(2);
   }, TIMEOUT);
 
-  it("writes nothing on a dry run", async () => {
+  it("writes nothing on a dry run, and finds the errors that the import finds", async () => {
+    await rustImport(fixturePath("moneydance-sample.json"), "--book-id", "1");
     const before = await dumpTables();
     const { stdout, stderr } = await rustImport(
-      fixturePath("moneydance-edge-cases.json"), "--book-id", "1", "--dry-run", "--overwrite"
+      fixturePath("moneydance-edge-cases.json"), "--book-id", "1", "--dry-run"
     );
-    expect(stdout).toContain("--overwrite ignored in dry-run mode");
     expect(stdout).toContain("Dry run completed successfully");
     expect(await dumpTables()).toEqual(before);
     // The fixture's malformed split ratio is an error, not an imported split.
-    expect(stdout).toMatch(/Stock Splits:\n    Imported: 4\n    Skipped: 0\n    Errors: 1/);
-    expect(stderr).toContain("Invalid split for sec-ccc on 20241001: Invalid split ratio: x:2");
+    expect(stdout).toMatch(/Stock Splits:\n    Imported: 3\n    Skipped: 1\n    Errors: 1/);
+    expect(stderr).toContain("Error importing split for sec-ccc on 20241001: Invalid split ratio: x:2");
+    // The preview and the import use the same checks, so they count the same.
+    const applied = await rustImport(fixturePath("moneydance-edge-cases.json"), "--book-id", "1");
+    expect(finalStatistics(stdout)).toEqual(finalStatistics(applied.stdout));
+    expect(stderr).toEqual(applied.stderr);
+  }, TIMEOUT);
+
+  it("refuses a malformed export and keeps the whole book with --overwrite", async () => {
+    await rustImport(fixturePath("moneydance-sample.json"), "--book-id", "1");
+    const before = await dumpTables();
+    expect(before.accounts.length).toBeGreaterThan(0);
+    expect(before.transactions.length).toBeGreaterThan(0);
+    const malformed: [unknown, string][] = [
+      // A malformed export of this shape once cleared a populated book.
+      [{ metadata: true, all_items: [null] }, "Invalid export: metadata is not an object"],
+      [{ metadata: {}, all_items: [null] }, "Invalid export: item 0 of all_items is not an object"],
+      [{ metadata: {}, all_items: [] }, "Invalid export: no account records in all_items"],
+      [
+        { metadata: {}, all_items: [{ obj_type: "txn", id: "t1", dt: "20240101", acctid: "a1" }] },
+        "Invalid export: no account records in all_items",
+      ],
+    ];
+    for (const [document, message] of malformed) {
+      const file = await exportFile(document);
+      for (const flags of [["--overwrite"], ["--overwrite", "--dry-run"]]) {
+        await expect(rustImport(file, "--book-id", "1", ...flags)).rejects.toMatchObject({
+          code: 1,
+          stderr: expect.stringContaining(message),
+          stdout: expect.not.stringContaining("Cleared existing book data"),
+        });
+      }
+    }
+    expect(await dumpTables()).toEqual(before);
+  }, TIMEOUT);
+
+  it("replaces a book with an export that has accounts and no transactions", async () => {
+    await rustImport(fixturePath("moneydance-sample.json"), "--book-id", "1");
+    expect(await count("transactions", 1)).toBeGreaterThan(0);
+    const file = await exportFile({
+      metadata: { exporter: "test" },
+      all_items: [
+        { obj_type: "acct", id: "root", type: "r", name: "Root" },
+        { obj_type: "acct", id: "a1", type: "b", name: "Only Bank", parentid: "root" },
+        { obj_type: "acct", id: "a2", type: "e", name: "Only Expense", parentid: "root" },
+      ],
+    });
+    const { stdout } = await rustImport(file, "--book-id", "1", "--overwrite");
+    expect(stdout).toContain("Import completed successfully");
+    const names = (await rows<{ name: string }>("SELECT name FROM accounts WHERE book_id = 1 ORDER BY id"))
+      .map((row) => row.name);
+    expect(names).toEqual(["Only Bank", "Only Expense"]);
+    expect(await count("transactions", 1)).toBe(0);
+  }, TIMEOUT);
+
+  it("previews and refuses an overwrite that has a rejected row, and keeps the book", async () => {
+    await rustImport(fixturePath("moneydance-sample.json"), "--book-id", "1");
+    const before = await dumpTables();
+    const fixture = JSON.parse(await readFile(fixturePath("moneydance-sample.json"), "utf8"));
+    const payroll = fixture.all_items.find((item: { desc?: string }) => item.desc === "Employer Payroll");
+    delete payroll.id;
+    const file = await exportFile(fixture);
+    const rejected = expect.stringMatching(/Employer Payroll on 20240105: Missing transaction ID/);
+
+    // The dry run runs the same checks as the import, so it finds the row.
+    const preview = await rustImport(file, "--book-id", "1", "--overwrite", "--dry-run").catch((error) => error);
+    expect(preview).toMatchObject({ code: 1, stderr: rejected });
+    expect(preview.stdout).toMatch(/  Transactions:\n    Imported: 5\n    Splits: 10\n    Skipped: 1\n    Errors: 1/);
+    expect(preview.stdout).not.toContain("Dry run completed successfully");
+    expect(await dumpTables()).toEqual(before);
+
+    // The import finds the same row and rolls back the whole replacement.
+    const applied = await rustImport(file, "--book-id", "1", "--overwrite").catch((error) => error);
+    expect(applied).toMatchObject({ code: 1, stderr: rejected });
+    expect(applied.stderr).toContain("rolled back");
+    expect(applied.stdout).not.toContain("Import completed successfully");
+    expect(finalStatistics(applied.stdout)).toEqual(finalStatistics(preview.stdout));
+    expect(await dumpTables()).toEqual(before);
+  }, TIMEOUT);
+
+  it("previews and imports a valid export with --overwrite", async () => {
+    await rustImport(fixturePath("moneydance-sample.json"), "--book-id", "1");
+    const once = await counts();
+    await rustImport(fixturePath("moneydance-sample.json"), "--book-id", "1");
+    const twice = await dumpTables();
+
+    const preview = await rustImport(fixturePath("moneydance-sample.json"), "--book-id", "1", "--overwrite", "--dry-run");
+    expect(preview.stdout).toContain("Dry run completed successfully");
+    expect(await dumpTables()).toEqual(twice);
+
+    const applied = await rustImport(fixturePath("moneydance-sample.json"), "--book-id", "1", "--overwrite");
+    expect(applied.stdout).toContain("Import completed successfully");
+    expect(finalStatistics(applied.stdout)).toEqual(finalStatistics(preview.stdout));
+    expect(await counts()).toEqual(once);
   }, TIMEOUT);
 
   it("refuses bad arguments, a missing book and a bad file without writing", async () => {

@@ -192,6 +192,17 @@ impl App {
 fn after_restore(database: &Database) -> Result<(), String> {
     ledger_db::sync_floor::insert(database)
         .map_err(|cause| format!("the floor marker was not added: {cause}"))?;
+    // A point-in-time restore brings back each sign-in and OAuth token that
+    // existed then, also one that was revoked later. They all end: each
+    // person signs in again, and each MCP client connects again. (An API
+    // key revoked after the restore point comes back too: review the keys
+    // on the Account page after a restore.)
+    ledger_db::Sql::exec_batch(
+        database,
+        "DELETE FROM sessions; DELETE FROM oauth_codes; DELETE FROM oauth_tokens;
+         DELETE FROM plaid_link_sessions;",
+    )
+    .map_err(|cause| format!("the restored credentials were not ended: {cause}"))?;
     super::prepare(database).map_err(|cause| format!("the rows were not prepared: {cause}"))
 }
 
@@ -321,5 +332,24 @@ mod tests {
             .unwrap();
         assert_eq!(book, ledger_db::sync_floor::SYNC_FLOOR_BOOK_ID);
         assert!(floor > 7 + (1 << 31), "{floor}");
+    }
+
+    #[test]
+    fn the_start_after_a_restore_ends_every_restored_sign_in() {
+        let state = AppState::in_memory();
+        let database = &state.database;
+        database
+            .exec_batch(
+                "INSERT INTO users (id, username, password_hash, created_at)
+                   VALUES (1, 'u', 'h', '2025-01-01 00:00:00');
+                 INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
+                   VALUES ('revoked-later', 1, '2999-01-01 00:00:00', '2025-01-01 00:00:00');",
+            )
+            .unwrap();
+        after_restore(database).unwrap();
+        let sessions: i64 = database
+            .query_row("SELECT COUNT(*) FROM sessions", &[])
+            .unwrap();
+        assert_eq!(sessions, 0);
     }
 }

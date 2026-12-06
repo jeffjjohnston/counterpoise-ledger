@@ -34,10 +34,11 @@ describe("JOB_SCHEDULES", () => {
     }
   });
 
-  it("covers exactly the eight scheduled jobs", () => {
+  it("covers exactly the nine scheduled jobs", () => {
     expect(Object.keys(JOB_SCHEDULES).sort()).toEqual([
       "backup",
       "issue-sync",
+      "ledger-audit",
       "plaid-sync",
       "price-sync",
       "prune",

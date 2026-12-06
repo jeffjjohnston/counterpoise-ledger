@@ -83,11 +83,16 @@ tower = { version = "0.5", features = ["util"] }
 # Serves the client build (static_pages.rs) and compresses responses
 # (compression.rs) with gzip or br. Each browser sends gzip, and br on HTTPS.
 tower-http = { version = "0.7", features = ["compression-gzip", "compression-br"] }
-jsonschema = { version = "0.61.1", default-features = false }
+jsonschema = { version = "0.63.1", default-features = false }
 # The OpenAPI document model. The two features keep the component and path
 # order that the source gives, so the committed file does not reorder.
 utoipa = { version = "6.0.0", features = ["preserve_order", "preserve_path_order"] }
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+# The age encryption of the exported dump (age.rs): the X25519 key exchange
+# of the recipient stanza, and the bech32 text of an `age1...` public key.
+# The `age` crate itself brings about 150 crates (i18n among them).
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize"] }
+bech32 = { version = "0.12", default-features = false, features = ["alloc"] }
 
 # The random source of wasm32 is `crypto.getRandomValues`: getrandom 0.4
 # (platform.rs), getrandom 0.3 (ahash, under jsonschema) and uuid (under
@@ -118,3 +123,6 @@ flate2 = "1"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+
+[lints]
+workspace = true

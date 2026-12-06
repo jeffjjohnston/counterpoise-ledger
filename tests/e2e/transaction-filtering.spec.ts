@@ -69,6 +69,15 @@ test.describe("transaction filtering", () => {
       year: "numeric",
     });
     await expect(page.getByRole("table", { name: "Transactions" }).locator("tbody").getByText(currentMonthFormatted)).not.toBeVisible();
+
+    // The range is in the URL, so a reload keeps it.
+    await expect(page).toHaveURL(new RegExp(`startDate=${seed.dates.lastYearStart}.*endDate=${seed.dates.lastYearEnd}`));
+    await page.reload();
+    await expect(page.getByRole("button", { name: /^Clear .+ filter$/ }).first()).toBeVisible();
+    await expect(async () => {
+      const count = await page.getByRole("table", { name: "Transactions" }).locator("tbody tr").count();
+      expect(count).toBeLessThan(10);
+    }).toPass({ timeout: 10000 });
   });
 
   test("filters transactions by payee", async ({ page }) => {
@@ -83,7 +92,7 @@ test.describe("transaction filtering", () => {
     await payeeFilter.fill("Whole Foods");
 
     // Select from dropdown
-    await filters.getByRole("button", { name: "Whole Foods", exact: true }).click();
+    await filters.getByRole("option", { name: "Whole Foods", exact: true }).click();
     await closeFilters(page);
 
     // Wait for filtered results — only Whole Foods transactions visible

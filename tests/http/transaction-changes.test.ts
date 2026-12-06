@@ -10,7 +10,7 @@ import { contract } from "../helpers/contract";
 type TransactionBody = { id: number; description: string | null; [field: string]: unknown };
 type ChangesBody = { cursor: number; transactions: TransactionBody[]; deletedIds: number[]; hasMore: boolean };
 const changesSchema = contract<ChangesBody>("TransactionChanges");
-const errorSchema = contract<{ error: string }>("ApiError");
+const errorSchema = contract<{ error: string; code?: string }>("ApiError");
 
 function json(method: string, body: unknown): RequestInit {
   return { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
@@ -71,6 +71,8 @@ describe("transaction changes HTTP contract", () => {
     const body = errorSchema.parse(await response.json());
     expect(response.status, JSON.stringify(body)).toBe(status);
     if (message !== undefined) expect(body.error).toBe(message);
+    // A 410 tells the client to download in full again, by a stable code.
+    if (status === 410) expect(body.code).toBe("resync_required");
   }
 
   /** The log's newest sequence number, as the server must report it. */
@@ -232,10 +234,11 @@ describe("transaction changes HTTP contract", () => {
   });
 
   it("writes no log row for a write that rolls back", async () => {
-    const before = await maxSeq();
     const brokerageCash = await createAccount({
       name: "Brokerage Cash", type: "asset", subtype: "cash", parentId: a.brokerage, isInvestmentCash: true,
     });
+    // After the account, which logs its own row (migration 0025).
+    const before = await maxSeq();
     // Valid until the investment split insert, which the database refuses.
     const response = await client.request("/api/b/1/transactions", json("POST", {
       date: "2025-01-01",

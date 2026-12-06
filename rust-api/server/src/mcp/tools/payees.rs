@@ -48,6 +48,20 @@ pub(super) async fn get(
     Ok(ok(&payee))
 }
 
+/// The manifest checks the string length. Check for whitespace-only names
+/// here so both tools report an input error before checking book access.
+fn required_name(tool: &str, arguments: &Map<String, Value>) -> ToolResult<String> {
+    let raw = arguments
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let name = normalize_name(raw);
+    if name.is_empty() {
+        return Err(invalid_arguments(tool, &["name: Name is required".to_owned()]).into());
+    }
+    Ok(name)
+}
+
 /// Unlike `POST /payees`, the tool does not return a payee that already
 /// exists: it fails and names it. A name matches without letter case, so
 /// "Ikea" after "IKEA" fails as an exact repeat does.
@@ -56,20 +70,7 @@ pub(super) async fn create(
     arguments: &Map<String, Value>,
 ) -> ToolResult<CallToolResult> {
     let book_id = integer(arguments, "bookId");
-    let raw = arguments
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let name = normalize_name(raw);
-    // The zod schema trims the name before `min(1)`, so a name of only
-    // whitespace is an input error. The JSON Schema has no trim, so the check
-    // is here, before the book gate: an input error comes before an access
-    // error.
-    if name.is_empty() {
-        return Err(
-            invalid_arguments("create_payee", &["name: Name is required".to_owned()]).into(),
-        );
-    }
+    let name = required_name("create_payee", arguments)?;
     let book = caller.book(book_id, Level::Write).await?;
     let access = write_access(&book)?;
     match create_exact(&caller.state().database, &access, &name) {
@@ -81,6 +82,24 @@ pub(super) async fn create(
         .into()),
         Err(cause) => Err(thrown(&cause.to_string()).into()),
     }
+}
+
+pub(super) async fn update(
+    caller: &Caller,
+    arguments: &Map<String, Value>,
+) -> ToolResult<CallToolResult> {
+    let book_id = integer(arguments, "bookId");
+    let payee_id = integer(arguments, "payeeId");
+    let name = required_name("update_payee", arguments)?;
+    caller.book(book_id, Level::Write).await?;
+    let payee = caller
+        .request(
+            Method::PATCH,
+            &format!("{}/{payee_id}", payees_path(book_id)),
+            Some(&json!({ "name": name })),
+        )
+        .await?;
+    Ok(ok(&payee))
 }
 
 pub(super) async fn delete(

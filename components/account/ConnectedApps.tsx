@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { apiDelete, apiGet, toMessage } from "@/lib/api-client";
+import { describeLimits, type LimitBook } from "@/components/account/CredentialLimitsFields";
 
 /** One row of `GET /api/oauth/grants`. */
 type ConnectedApp = {
@@ -13,6 +14,9 @@ type ConnectedApp = {
   redirectHost: string | null;
   createdAt: string;
   lastUsedAt: string | null;
+  /** The books the connection may reach; null for every book. */
+  bookIds: number[] | null;
+  readOnly: boolean;
 };
 
 /**
@@ -23,6 +27,7 @@ export function ConnectedApps() {
   const [apps, setApps] = useState<ConnectedApp[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState("");
+  const [books, setBooks] = useState<LimitBook[]>([]);
 
   useEffect(() => {
     const load = async () => {
@@ -36,6 +41,10 @@ export function ConnectedApps() {
     };
     // load catches its own errors into `error`; it cannot reject.
     void load();
+    // The book names of the limits. Without them a row names the book IDs.
+    apiGet<LimitBook[]>("/api/books")
+      .then((data) => setBooks(data.map(({ id, name }) => ({ id, name }))))
+      .catch(() => setBooks([]));
   }, []);
 
   const handleRevoke = async (id: number) => {
@@ -74,6 +83,9 @@ export function ConnectedApps() {
                       Last used {new Date(app.lastUsedAt).toLocaleDateString()}
                     </>
                   )}
+                </p>
+                <p className="text-xs text-fg-tertiary">
+                  {describeLimits(app.bookIds, app.readOnly, books)}
                 </p>
               </div>
               <Button type="button" variant="danger" size="sm" onClick={() => void handleRevoke(app.id)}>

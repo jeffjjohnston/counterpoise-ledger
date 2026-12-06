@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::accounting::{InvestmentAction, gross_amount_cents, round_js};
+use crate::accounting::{InvestmentAction, gross_amount_cents, mul_div_round, round_js};
 use crate::collation::compare_names;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -124,8 +124,7 @@ pub fn aggregate_positions(input: &PositionInput) -> Vec<PositionSummary> {
                 let reduction = if current.0 <= 0 || current.1 <= 0 {
                     0
                 } else {
-                    round_js(current.1 as f64 * split.shares_micros as f64 / current.0 as f64)
-                        .min(current.1)
+                    mul_div_round(current.1, split.shares_micros, current.0).min(current.1)
                 };
                 positions.insert(
                     split.security_id,

@@ -34,7 +34,7 @@ COPY --from=wasm-builder /wasm-pkg/ledger_core.js /wasm-pkg/ledger_core.d.ts \
 RUN CORE_WASM_PREBUILT=1 npm run build
 
 # --- Build the server and ledger-cli ---
-FROM rust:1.100-alpine@sha256:de1e0058543a81ed7b046629167db587c67a94bdf37cce14eb27f0ec83baaffb AS builder
+FROM rust:1.100-alpine@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 AS builder
 RUN apk add --no-cache musl-dev
 WORKDIR /app
 COPY package.json ./package.json

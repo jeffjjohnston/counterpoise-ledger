@@ -3,7 +3,7 @@
   "info": {
     "title": "Counterpoise API",
     "description": "The routes a native client uses. Money is integer cents. Shares and prices are integer micros, except that fetchTiingoPrices returns prices as decimal dollars. Dates are YYYY-MM-DD strings.",
-    "version": "1.68.2",
+    "version": "1.70.3",
     "x-api-contract": 1
   },
   "servers": [
@@ -1226,7 +1226,7 @@
             }
           },
           "400": {
-            "description": "The request is not valid. The message names the problem: a missing or invalid date, splits that do not sum to zero, an account that is not in this book, a check number on a transaction with no bank account, or \"Investment transactions require investmentSplits\" (a split on an investment account and no investmentSplits). A malformed investment split item first fails with the message of its field, for example \"Invalid input: expected number, received undefined\" or \"Too small: expected number to be >=0\". An unknown action fails with an \"Invalid option\" message, and an investmentSplits value that is not an array fails with \"investmentSplits must be an array when provided\". An item that passes then fails with one of these messages: \"Invalid investment split values\" (a stock split lacks a splitNumerator or splitDenominator above 0); \"Invalid investment actions\" (a buy or sell with no gross amount, a fee with no amount, a gross amount that is too large, or a stock split with no ratio); \"One or more investment split securities do not belong to this book\"; \"Investment splits require a transaction split on an investment account\" (a buy or sell without a split on an investment account).",
+            "description": "The request is not valid. The message names the problem: a missing or invalid date, splits that do not sum to zero, an account that is not in this book, a check number on a transaction with no bank account, or \"Investment transactions require investmentSplits\" (a split on an investment account and no investmentSplits). A malformed investment split item first fails with a message that names its field, for example \"investmentSplits: missing field `priceMicros`\" or \"investmentSplits: sharesMicros: must be an integer of 0 or more\". An unknown action fails with \"investmentSplits: action: must be one of: buy, sell, dividend, capGain, fee, split\", and an investmentSplits value that is not an array fails with an \"investmentSplits: invalid type\" message. An item that passes then fails with one of these messages: \"Invalid investment split values\" (a stock split lacks a splitNumerator or splitDenominator above 0); \"Invalid investment actions\" (a buy or sell with no gross amount, a fee with no amount, a gross amount that is too large, or a stock split with no ratio); \"One or more investment split securities do not belong to this book\"; \"Investment splits require a transaction split on an investment account\" (a buy or sell without a split on an investment account).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1313,6 +1313,74 @@
           },
           "410": {
             "description": "The cursor is not usable: it is newer than the change log, the database was restored from a snapshot after the cursor was given, or more than 5000 transactions changed after it. Download all transactions again in full mode.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. The body carries a message.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/api/b/{bookId}/records/changes": {
+      "get": {
+        "tags": [
+          "transactions"
+        ],
+        "summary": "Delta sync of the accounts, payees and securities. Without since, gives all of them. With since, gives those that changed after that cursor, and the IDs of the deleted ones.",
+        "operationId": "listRecordChanges",
+        "parameters": [
+          {
+            "name": "bookId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "The cursor of an earlier response of this route or of listTransactionChanges: the two share one change log. Selects delta mode.",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordChanges"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The cursor is not usable: it is newer than the change log, the database was restored from a snapshot after the cursor was given, or more than 5000 records changed after it. Download all records again without since.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1496,7 +1564,7 @@
             }
           },
           "400": {
-            "description": "The request is not valid. The message names the problem. It can be any message of createTransaction. Also: \"At least 2 splits are required, even for stock splits\" (you send investmentSplits for a transaction with fewer than two splits and send no splits, or `splits` has fewer than 2 items); \"The splits must keep each investment account of the investment splits; send investmentSplits to change it\" (you send splits and no investmentSplits, and the splits leave out the account of a stored investment split). A malformed investment split item first fails with the message of its field, for example \"Invalid input: expected number, received undefined\" or \"Too small: expected number to be >=0\". An unknown action fails with an \"Invalid option\" message, and an investmentSplits value that is not an array fails with \"investmentSplits must be an array when provided\". An item that passes then fails with one of these messages: \"Invalid investment split values\" (a stock split lacks a splitNumerator or splitDenominator above 0); \"Invalid investment actions\" (a buy or sell with no gross amount, a fee with no amount, a gross amount that is too large, or a stock split with no ratio); \"One or more investment split securities do not belong to this book\"; \"Investment splits require a transaction split on an investment account\" (a buy or sell without a split on an investment account).",
+            "description": "The request is not valid. The message names the problem. It can be any message of createTransaction. Also: \"At least 2 splits are required, even for stock splits\" (you send investmentSplits for a transaction with fewer than two splits and send no splits); \"splits: must have at least 2 items\" (`splits` has fewer than 2 items); \"The splits must keep each investment account of the investment splits; send investmentSplits to change it\" (you send splits and no investmentSplits, and the splits leave out the account of a stored investment split). A malformed investment split item first fails with a message that names its field, for example \"investmentSplits: missing field `priceMicros`\" or \"investmentSplits: sharesMicros: must be an integer of 0 or more\". An unknown action fails with \"investmentSplits: action: must be one of: buy, sell, dividend, capGain, fee, split\", and an investmentSplits value that is not an array fails with an \"investmentSplits: invalid type\" message. An item that passes then fails with one of these messages: \"Invalid investment split values\" (a stock split lacks a splitNumerator or splitDenominator above 0); \"Invalid investment actions\" (a buy or sell with no gross amount, a fee with no amount, a gross amount that is too large, or a stock split with no ratio); \"One or more investment split securities do not belong to this book\"; \"Investment splits require a transaction split on an investment account\" (a buy or sell without a split on an investment account).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1720,6 +1788,113 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PayeeRow"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. The body carries a message.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/api/b/{bookId}/payees/{id}": {
+      "patch": {
+        "tags": [
+          "payees"
+        ],
+        "summary": "Rename a payee, keeping its transaction history and recurring rules.",
+        "operationId": "updatePayee",
+        "parameters": [
+          {
+            "name": "bookId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePayeeBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PayeeRow"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The payee ID or name is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Write access to the book is required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The payee was not found in this book.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another payee in this book already has this name, ignoring case.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -3765,6 +3940,10 @@
           "error": {
             "type": "string",
             "description": "A message safe to show to the user."
+          },
+          "code": {
+            "type": "string",
+            "description": "A stable name for an error that a client must tell apart from others of the same status. Present only on such errors: stale_write (409, the row changed after you loaded it), resync_required (410, download all transactions again), client_too_old (426, the app needs an update), idempotency_in_progress (409, a request with this Idempotency-Key still runs), idempotency_key_reused (422, the Idempotency-Key was used for another request). Treat a value you do not know as no code."
           }
         }
       },
@@ -3775,7 +3954,10 @@
           "name",
           "key",
           "keyPrefix",
-          "createdAt"
+          "createdAt",
+          "bookIds",
+          "readOnly",
+          "expiresAt"
         ],
         "properties": {
           "id": {
@@ -3793,6 +3975,35 @@
           },
           "createdAt": {
             "$ref": "#/components/schemas/Timestamp"
+          },
+          "bookIds": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The books the key may reach; null for every book of the user."
+          },
+          "readOnly": {
+            "type": "boolean",
+            "description": "True when the key may only read."
+          },
+          "expiresAt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the key stops signing in; null for never."
           }
         }
       },
@@ -3809,7 +4020,10 @@
           "name",
           "keyPrefix",
           "lastUsedAt",
-          "createdAt"
+          "createdAt",
+          "bookIds",
+          "readOnly",
+          "expiresAt"
         ],
         "properties": {
           "id": {
@@ -3833,6 +4047,35 @@
           },
           "createdAt": {
             "$ref": "#/components/schemas/Timestamp"
+          },
+          "bookIds": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The books the key may reach; null for every book of the user."
+          },
+          "readOnly": {
+            "type": "boolean",
+            "description": "True when the key may only read."
+          },
+          "expiresAt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the key stops signing in; null for never."
           }
         }
       },
@@ -4056,6 +4299,37 @@
           "name": {
             "type": "string",
             "minLength": 1
+          },
+          "bookIds": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "description": "The IDs of the books that the key may reach. Each must be a book of the user. Omit, or send null, for every book of the user. A key with a list cannot make a book."
+          },
+          "readOnly": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True when the key may only read: a change gets 403. Omit for false."
+          },
+          "expiresInDays": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "maximum": 3650,
+                "minimum": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The days until the key expires (integer, 1-3650). After that it no longer signs in. Omit, or send null, for a key that does not expire."
           }
         }
       },
@@ -4080,7 +4354,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "The payee's name. Normalized on save: whitespace runs collapse to one space and curly quotes straighten to '. Case is NOT changed — \"IKEA\" and \"Ikea\" stay two different payees.",
+            "description": "The display name keeps its case. Whitespace runs collapse to one space and curly quotes straighten to '. Names match without letter case within a book.",
             "minLength": 1
           }
         }
@@ -4182,6 +4456,11 @@
             "type": "boolean",
             "description": "If true, the transaction's effective date auto-advances to today until reconciled. Useful for checks or expected deposits where the clearing date is unknown."
           },
+          "recurringRuleId": {
+            "type": "integer",
+            "description": "The recurring rule that the transaction belongs to, which must be a rule of this book. The app sends it to restore a deleted transaction of a rule.",
+            "exclusiveMinimum": 0
+          },
           "isReconciled": {
             "type": "boolean",
             "description": "If true, the transaction is recorded as already reconciled. If the transaction is floating (isFloating is true), also set isFloating to false and give the cleared date in the same call. If you set only isReconciled, the transaction stays floating, and its effective date keeps moving to today even though it is marked reconciled."
@@ -4279,7 +4558,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Ticker symbols to look up. Each item is a ticker string.",
+            "description": "Ticker symbols to look up, at most 50. Each item is a string; another value is refused (HTTP 400). A ticker has 1 to 20 letters, digits, '.', '-' or '_'. Any other string gets an error in errors and is not sent to Tiingo.",
             "minItems": 1
           }
         }
@@ -4311,6 +4590,10 @@
               "type": "string"
             },
             "description": "Present only when Tiingo does not know a symbol (404) of a security with price fetching on. The server turned fetching off for the securities of this book with that symbol."
+          },
+          "rateLimited": {
+            "type": "boolean",
+            "description": "Present, and true, only when Tiingo answered 429: its request limit is used up, and the symbols after it were not sent. A client that asks in batches sends no more."
           }
         }
       },
@@ -4876,6 +5159,204 @@
           "unknownBasisRows": {
             "type": "integer",
             "description": "How many rows have an unknown basis. These rows are not in the other totals."
+          }
+        }
+      },
+      "RecordAccount": {
+        "type": "object",
+        "description": "An account as a record, without a balance: a client computes balances from the transactions.",
+        "required": [
+          "id",
+          "name",
+          "type",
+          "subtype",
+          "parentId",
+          "isActive",
+          "isFavorite",
+          "isInvestmentCash",
+          "icon",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "subtype": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parentId": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "isActive": {
+            "type": "boolean"
+          },
+          "isFavorite": {
+            "type": "boolean"
+          },
+          "isInvestmentCash": {
+            "type": "boolean"
+          },
+          "icon": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        }
+      },
+      "RecordChanges": {
+        "type": "object",
+        "required": [
+          "cursor",
+          "accounts",
+          "payees",
+          "securities",
+          "deleted"
+        ],
+        "properties": {
+          "cursor": {
+            "type": "integer",
+            "description": "The newest sequence number of the change log that listTransactionChanges also reads. Store it as a 64-bit integer, and send it as since in the next delta request."
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecordAccount"
+            },
+            "description": "Without since: every account of the book. With since: the changed accounts that still exist."
+          },
+          "payees": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecordPayee"
+            }
+          },
+          "securities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecordSecurity"
+            }
+          },
+          "deleted": {
+            "type": "object",
+            "description": "With since: the IDs of the records that changed and no longer exist. Empty without since.",
+            "required": [
+              "accounts",
+              "payees",
+              "securities"
+            ],
+            "properties": {
+              "accounts": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "payees": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "securities": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      },
+      "RecordPayee": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        }
+      },
+      "RecordSecurity": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "symbol",
+          "securityType",
+          "fetchPrices",
+          "fixedPriceMicros",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "symbol": {
+            "type": "string"
+          },
+          "securityType": {
+            "type": "string"
+          },
+          "fetchPrices": {
+            "type": "boolean"
+          },
+          "fixedPriceMicros": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
           }
         }
       },
@@ -6002,6 +6483,19 @@
           }
         }
       },
+      "UpdatePayeeBody": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The display name keeps its case. Whitespace runs collapse to one space and curly quotes straighten to '. Names match without letter case within a book.",
+            "minLength": 1
+          }
+        }
+      },
       "UpdateSecurityBody": {
         "type": "object",
         "properties": {
@@ -6195,6 +6689,10 @@
           "apiContract": {
             "type": "integer",
             "description": "Increases on a breaking change to this contract."
+          },
+          "minClientContract": {
+            "type": "integer",
+            "description": "The lowest apiContract that a client may be built for. A client below it gets 426 with code client_too_old on each request that sends X-Counterpoise-Contract; it shows that the app needs an update."
           },
           "commit": {
             "type": "string",

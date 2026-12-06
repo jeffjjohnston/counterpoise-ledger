@@ -50,7 +50,7 @@ async function typeEntry() {
   fireEvent.change(screen.getByLabelText("Payee"), { target: { value: "Corner Shop" } });
   fireEvent.focus(screen.getByLabelText("To Account"));
   const groceries = await waitFor(() => {
-    const button = screen.queryAllByRole("button").find((btn) => btn.textContent?.includes("Groceries"));
+    const button = screen.queryAllByRole("option").find((btn) => btn.textContent?.includes("Groceries"));
     expect(button).toBeInTheDocument();
     return button!;
   });
@@ -202,11 +202,11 @@ describe("TransactionForm save state", () => {
     fireEvent.submit(screen.getByRole("button", { name: /Add Transaction/ }).closest("form")!);
     expect(onSubmit).toHaveBeenCalledTimes(1);
 
-    for (const field of screen.getAllByRole("textbox")) expect(field).toBeDisabled();
+    for (const field of screen.getAllByRole("combobox")) expect(field).toBeDisabled();
     expect(screen.getByRole("button", { name: "Simple" })).toBeDisabled();
 
     await act(async () => answers[0].resolve(false));
-    for (const field of screen.getAllByRole("textbox")) expect(field).toBeEnabled();
+    for (const field of screen.getAllByRole("combobox")) expect(field).toBeEnabled();
   });
 
   it("returns the focus to the field that had it when the save fails", async () => {

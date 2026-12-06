@@ -128,7 +128,7 @@ async function enterAndSave() {
   const toAccountInput = screen.getByLabelText("To Account");
   fireEvent.focus(toAccountInput);
   const groceries = await waitFor(() => {
-    const button = screen.queryAllByRole("button").find((btn) => btn.textContent?.includes("Groceries"));
+    const button = screen.queryAllByRole("option").find((btn) => btn.textContent?.includes("Groceries"));
     expect(button).toBeInTheDocument();
     return button!;
   });

@@ -29,24 +29,43 @@ rust-api/target/debug/ledger-cli import-moneydance <path-to-json> --book-id <id>
 
 Options:
   --book-id <id>    Book ID to import into (required). The book must exist
-  --dry-run         Parse and validate without writing to database
+  --dry-run         Run the import with its checks, then roll it back. Writes nothing
   --no-inactive     Skip inactive accounts
   --no-hidden       Skip hidden accounts
   --verbose         Show detailed progress
-  --overwrite       Delete the target book's existing data before import (destructive)
+  --overwrite       Replace the target book's data (destructive). If a row fails, nothing changes
 ```
 
 ## Transactions and Failures
-The importer reads and checks the file first. Then one database
-transaction holds the `--overwrite` delete and every phase. A failure that
-stops the run, such as a failed lot rebuild, rolls back all of it, so the
-book stays as it was. A dry run rolls its transaction back too. A dry run
-checks every stock split ratio and counts a bad one as an error.
+The importer reads and checks the file first. The export must have a
+`metadata` object, an `all_items` array of objects only, and at least one
+account that phase 1 writes (an `acct` item with an `id` and a type that is
+not root or security). The importer refuses any other file before it opens a
+transaction. A malformed file once got through as an empty export, and
+`--overwrite` replaced a full book with nothing.
+
+Then one database transaction holds the `--overwrite` delete and every
+phase. A failure that stops the run, such as a failed lot rebuild, rolls back
+all of it, so the book stays as it was.
 
 A row that fails does not stop the run. Each unit that the importer writes
 together (an account, a payee, a transaction with its splits, a batch of
 prices) runs in a savepoint. A failed unit rolls back alone, and the summary
-counts it as an error.
+counts it as an error. What happens next depends on the flags:
+
+- Without `--overwrite`, the import keeps the rows that did not fail, and
+  exits 0 with the error count.
+- With `--overwrite`, one failed row rolls back the whole run: the delete and
+  every phase. The book keeps all of its rows, and the command exits 1. An
+  overwrite must not replace a complete book with an incomplete one.
+
+A dry run runs the same code as an import: the `--overwrite` delete, every
+phase and every write. Then it rolls back. It finds the same failed rows and
+prints the same counts as the import, and it exits with the status that the
+import would have. The `dry_run` flag is in `ImportArgs`, not in
+`ImportOptions`, so no phase can read it. Do not add a dry-run branch to a
+phase: a branch that only counted rows once reported a row as good that the
+import then refused.
 
 ## Key Import Classes
 - `IdMapper` - Maps Moneydance IDs to Counterpoise integer IDs. The cash child of investment account `X` is under the key `X_CASH`

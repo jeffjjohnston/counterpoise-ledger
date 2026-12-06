@@ -44,7 +44,7 @@ Counterpoise is a multi-book personal finance accounting application with true d
 | [guides/securities-and-prices.md](guides/securities-and-prices.md) | Change price fetching, fixed-price securities, or the price entry pill |
 | [guides/recurring-transactions.md](guides/recurring-transactions.md) | Change recurring rules, their processing, or business-day shifts |
 | [guides/plaid-sync.md](guides/plaid-sync.md) | Change bank sync, auto-match, or reconciliation |
-| [guides/mcp-server.md](guides/mcp-server.md) | Add or change an MCP tool, or connect an MCP client. Lists all 63 tools |
+| [guides/mcp-server.md](guides/mcp-server.md) | Add or change an MCP tool, or connect an MCP client. Lists all 64 tools |
 | [guides/components-and-ui.md](guides/components-and-ui.md) | Build or change UI |
 | [guides/testing.md](guides/testing.md) | Write a test, or claim that work is done |
 | [guides/database-management.md](guides/database-management.md) | Change the schema, add a migration, or touch the production database |
@@ -81,6 +81,7 @@ npx tsc --noEmit          # Type-check without emitting files
 # Testing (each Vitest worker makes its own SQLite file with ledger-cli)
 cargo build --manifest-path rust-api/Cargo.toml -p ledger-cli  # Needed once before npm test
 npm test                  # Run Vitest once (node, DOM, and database projects)
+npm run ci:local          # Run what CI runs, in its order (guides/testing.md#everything-ci-runs-here)
 npx vitest run            # Run Vitest directly
 npm run test:ui          # Run tests with interactive UI
 npm run test:coverage    # Generate test coverage report
@@ -96,6 +97,7 @@ npm run db:seed -- --book-id 2  # Seed into existing book (replaces book data on
 npm run db:rebuild-lots  # Regenerate investment lots from splits (guarded; --force to override)
 npm run db:list-books    # List the books and their IDs
 # ledger-cli dump <file> / ledger-cli load <file>: the portable JSON dump (guides/database-management.md#dump-and-load)
+# ledger-cli audit: the ledger audit on DATABASE_PATH; scripts/restore-drill.sh: monthly restore check (guides/database-management.md#the-restore-drill)
 sqlite3 data/counterpoise.db  # Open the dev database. The app registers no SQL function, so the shell runs the same SQL: see guides/database-management.md
 
 # MCP (the Rust server; needs COUNTERPOISE_API_KEY)
@@ -175,7 +177,7 @@ same day: see [guides/testing.md](guides/testing.md).
    - Use `getEffectiveDate()` from `lib/wasm-client.ts` in client-side code for display and sorting
    - When reconciling a floating transaction: set `isFloating=false`, update `date` to cleared date, set `isReconciled=true`
    - Stored `date` field retains the original entry date while floating; it's overwritten with the cleared date on reconciliation
-   - A floating row sorts **above** the settled rows sharing its effective date. The register's `ORDER BY` (effective date, then `is_floating`, then `id`, each descending) in `rust-api/server/src/routes/transactions.rs` is the definition; the starting-balance boundary in the same file and `TransactionList` (display order and its reversed running-balance order) repeat it and must move with it
+   - A floating row sorts **above** the settled rows sharing its effective date. The register's `ORDER BY` (effective date, then `is_floating`, then `id`, each descending) in `rust-api/server/src/routes/transactions.rs` is the definition; the starting-balance boundary in the same file and `lib/register-order.ts` (the display order of `TransactionList` and its reversed running-balance order) repeat it and must move with it
 
 ### Read the guide before you touch these
 
@@ -218,8 +220,10 @@ the incident that produced it.
   classes and `MOBILE_BREAKPOINT`. They must move together →
   [guides/components-and-ui.md](guides/components-and-ui.md)
 - **`rust-api/server/mcp-tools.json` is the source of each MCP tool's
-  schema.** A `.describe()` or a rule in `lib/schemas/` no longer reaches a
-  tool; change the manifest and the Rust check together →
+  schema.** No zod schema makes a tool definition. When a rule cannot go in
+  the manifest's JSON Schema, put it in `prepare()`, `precheck()` or
+  `ZOD_MESSAGES` in `rust-api/server/src/mcp/`. Change the manifest and the
+  Rust check together →
   [guides/mcp-server.md](guides/mcp-server.md)
 - **A book route or MCP tool declares its access level.** A route passes
   `AccessLevel::Read` to `authenticate_book` for a GET, `Write` for a change,

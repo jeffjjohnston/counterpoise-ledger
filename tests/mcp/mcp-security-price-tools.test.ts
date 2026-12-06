@@ -73,8 +73,8 @@ describe("MCP Security Price Tools", () => {
 
       expect(isError).toBe(false);
       expect(data.count).toBe(1);
-      // The reason is zod's first issue for the item.
-      expect(data.discarded).toEqual([{ index: 1, reason: "Too small: expected number to be >0" }]);
+      // The reason names the field that the item schema refused.
+      expect(data.discarded).toEqual([{ index: 1, reason: "priceMicros: must be a positive integer" }]);
       expect(data.written).toEqual([
         { securityId: sec.id, priceMicros: 1_000_000, priceDate: "2026-01-15" },
       ]);
@@ -83,7 +83,7 @@ describe("MCP Security Price Tools", () => {
     });
   });
 
-  it("reports zod's first issue for each malformed entry", async () => {
+  it("reports the first refused field of each malformed entry", async () => {
     const sec = await createSecurity({ bookId, name: "A", symbol: "AAA", securityType: "etf" });
 
     const { data } = await callTool("set_security_prices", {
@@ -100,12 +100,12 @@ describe("MCP Security Price Tools", () => {
     });
 
     expect(data.discarded).toEqual([
-      { index: 0, reason: "Invalid input: expected object, received string" },
-      { index: 1, reason: "Invalid input: expected number, received undefined" },
-      { index: 2, reason: "Invalid input: expected int, received number" },
-      { index: 3, reason: "Too big: expected int to be <=9007199254740991" },
-      { index: 4, reason: "Invalid ISO date" },
-      { index: 5, reason: "Invalid input: expected string, received null" },
+      { index: 0, reason: "must be an object" },
+      { index: 1, reason: "missing field `securityId`" },
+      { index: 2, reason: "securityId: must be a positive integer" },
+      { index: 3, reason: "priceMicros: must be a positive integer" },
+      { index: 4, reason: "priceDate: must be a date as YYYY-MM-DD" },
+      { index: 5, reason: "priceDate: must be a date as YYYY-MM-DD" },
     ]);
     expect(data.count).toBe(1);
   });
@@ -145,6 +145,43 @@ describe("MCP Security Price Tools", () => {
       const stored = await rows<SecurityPrice>("SELECT * FROM security_prices WHERE security_id = $1", [sec.id]);
       expect(stored).toHaveLength(1);
       expect(stored[0].priceDate).toBe("2026-01-20");
+    });
+
+    it("refuses a source that is not a string or null before the handler runs", async () => {
+      const sec = await createSecurity({ bookId, name: "A", symbol: "AAA", securityType: "etf" });
+      await callTool("set_security_prices", {
+        bookId,
+        priceUpdates: [{ securityId: sec.id, priceMicros: 1_000_000, priceDate: "2026-01-15" }],
+      });
+
+      const result = await mcp.client.callTool({
+        name: "update_security_price",
+        arguments: {
+          bookId, securityId: sec.id, currentDate: "2026-01-15",
+          priceDate: "2026-01-15", priceMicros: 2_000_000, source: 5,
+        },
+      });
+
+      expect(result.isError).toBe(true);
+      const text = (result.content as Array<{ type: string; text: string }>)[0].text;
+      expect(text).toMatch(/source/);
+      const stored = await rows<SecurityPrice>("SELECT * FROM security_prices WHERE security_id = $1", [sec.id]);
+      expect(stored[0].priceMicros).toBe(1_000_000);
+    });
+
+    it("accepts a null source", async () => {
+      const sec = await createSecurity({ bookId, name: "A", symbol: "AAA", securityType: "etf" });
+      await callTool("set_security_prices", {
+        bookId,
+        priceUpdates: [{ securityId: sec.id, priceMicros: 1_000_000, priceDate: "2026-01-15" }],
+      });
+
+      const { isError } = await callTool("update_security_price", {
+        bookId, securityId: sec.id, currentDate: "2026-01-15",
+        priceDate: "2026-01-15", priceMicros: 2_000_000, source: null,
+      });
+
+      expect(isError).toBe(false);
     });
   });
 
@@ -219,6 +256,18 @@ describe("MCP Security Price Tools", () => {
       expect(data.errors).toEqual([
         { symbol: "NOPE", error: "Failed to fetch price for NOPE: Not Found" },
       ]);
+    });
+
+    it("sends no request for a symbol that is not a ticker, and takes at most 50", async () => {
+      const { data, isError } = await callTool("fetch_tiingo_prices", { bookId, symbols: ["../x", "X?y=1"] });
+      expect(isError).toBe(false);
+      expect(data.errors.map((error: { symbol: string }) => error.symbol)).toEqual(["../x", "X?y=1"]);
+      expect(tiingoRequests).toEqual([]);
+
+      const many = await callTool("fetch_tiingo_prices", { bookId, symbols: Array.from({ length: 51 }, (_, i) => `S${i}`) });
+      expect(many.isError).toBe(true);
+      expect(many.data.error).toBe("symbols must have at most 50 entries");
+      expect(tiingoRequests).toEqual([]);
     });
 
     it("fails with a clear message when TIINGO_API_KEY is not configured", async () => {

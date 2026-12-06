@@ -8,7 +8,7 @@ use utoipa::openapi::HttpMethod;
 /// `updateTransaction` share them.
 macro_rules! investment_split_errors {
     () => {
-        "A malformed investment split item first fails with the message of its field, for example \"Invalid input: expected number, received undefined\" or \"Too small: expected number to be >=0\". An unknown action fails with an \"Invalid option\" message, and an investmentSplits value that is not an array fails with \"investmentSplits must be an array when provided\". An item that passes then fails with one of these messages: \"Invalid investment split values\" (a stock split lacks a splitNumerator or splitDenominator above 0); \"Invalid investment actions\" (a buy or sell with no gross amount, a fee with no amount, a gross amount that is too large, or a stock split with no ratio); \"One or more investment split securities do not belong to this book\"; \"Investment splits require a transaction split on an investment account\" (a buy or sell without a split on an investment account)."
+        "A malformed investment split item first fails with a message that names its field, for example \"investmentSplits: missing field `priceMicros`\" or \"investmentSplits: sharesMicros: must be an integer of 0 or more\". An unknown action fails with \"investmentSplits: action: must be one of: buy, sell, dividend, capGain, fee, split\", and an investmentSplits value that is not an array fails with an \"investmentSplits: invalid type\" message. An item that passes then fails with one of these messages: \"Invalid investment split values\" (a stock split lacks a splitNumerator or splitDenominator above 0); \"Invalid investment actions\" (a buy or sell with no gross amount, a fee with no amount, a gross amount that is too large, or a stock split with no ratio); \"One or more investment split securities do not belong to this book\"; \"Investment splits require a transaction split on an investment account\" (a buy or sell without a split on an investment account)."
     };
 }
 
@@ -454,6 +454,26 @@ pub(super) const OPERATIONS: &[Operation] = &[
     },
     Operation {
         method: HttpMethod::Get,
+        path: "/api/b/{bookId}/records/changes",
+        operation_id: "listRecordChanges",
+        summary: "Delta sync of the accounts, payees and securities. Without since, gives all of them. With since, gives those that changed after that cursor, and the IDs of the deleted ones.",
+        tag: "transactions",
+        security: Security::BearerOrCookie,
+        query: &[Query {
+            name: "since",
+            kind: QueryKind::Integer,
+            description: "The cursor of an earlier response of this route or of listTransactionChanges: the two share one change log. Selects delta mode.",
+            required: false,
+        }],
+        body: None,
+        response: &["RecordChanges"],
+        errors: &[(
+            410,
+            "The cursor is not usable: it is newer than the change log, the database was restored from a snapshot after the cursor was given, or more than 5000 records changed after it. Download all records again without since.",
+        )],
+    },
+    Operation {
+        method: HttpMethod::Get,
         path: "/api/b/{bookId}/socket",
         operation_id: "openBookSocket",
         summary: "Live updates: a WebSocket that names the tables of the book that change. A generated client cannot use it; read it with a WebSocket client.",
@@ -493,7 +513,7 @@ pub(super) const OPERATIONS: &[Operation] = &[
             (
                 400,
                 concat!(
-                    "The request is not valid. The message names the problem. It can be any message of createTransaction. Also: \"At least 2 splits are required, even for stock splits\" (you send investmentSplits for a transaction with fewer than two splits and send no splits, or `splits` has fewer than 2 items); \"The splits must keep each investment account of the investment splits; send investmentSplits to change it\" (you send splits and no investmentSplits, and the splits leave out the account of a stored investment split). ",
+                    "The request is not valid. The message names the problem. It can be any message of createTransaction. Also: \"At least 2 splits are required, even for stock splits\" (you send investmentSplits for a transaction with fewer than two splits and send no splits); \"splits: must have at least 2 items\" (`splits` has fewer than 2 items); \"The splits must keep each investment account of the investment splits; send investmentSplits to change it\" (you send splits and no investmentSplits, and the splits leave out the account of a stored investment split). ",
                     investment_split_errors!()
                 ),
             ),
@@ -560,6 +580,26 @@ pub(super) const OPERATIONS: &[Operation] = &[
         body: Some("CreatePayeeBody"),
         response: &["PayeeRow"],
         errors: &[],
+    },
+    Operation {
+        method: HttpMethod::Patch,
+        path: "/api/b/{bookId}/payees/{id}",
+        operation_id: "updatePayee",
+        summary: "Rename a payee, keeping its transaction history and recurring rules.",
+        tag: "payees",
+        security: Security::BearerOrCookie,
+        query: &[],
+        body: Some("UpdatePayeeBody"),
+        response: &["PayeeRow"],
+        errors: &[
+            (400, "The payee ID or name is invalid."),
+            (403, "Write access to the book is required."),
+            (404, "The payee was not found in this book."),
+            (
+                409,
+                "Another payee in this book already has this name, ignoring case.",
+            ),
+        ],
     },
     Operation {
         method: HttpMethod::Get,

@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/Input";
 import { evaluateExpression } from "@/lib/wasm-client";
 import { resolveAmountOnBlur } from "@/lib/wasm-client";
 import { toMessage } from "@/lib/api-client";
+import { useConfirm } from "@/components/ui/ConfirmProvider";
 
 type PriceHistoryEditFormProps = {
   priceEntry: {
@@ -42,6 +43,7 @@ export function PriceHistoryEditForm({
   onDelete,
   onCancel,
 }: PriceHistoryEditFormProps) {
+  const confirm = useConfirm();
   const [priceDate, setPriceDate] = useState(priceEntry.priceDate);
   const [priceInput, setPriceInput] = useState(formatPriceForInput(priceEntry.priceMicros));
   const [source, setSource] = useState(priceEntry.source ?? "");
@@ -78,7 +80,7 @@ export function PriceHistoryEditForm({
   };
 
   const handleDelete = async () => {
-    if (!window.confirm("Are you sure you want to delete this price entry?")) {
+    if (!(await confirm({ title: "Delete price?", body: "The price entry is deleted.", confirmLabel: "Delete" }))) {
       return;
     }
 

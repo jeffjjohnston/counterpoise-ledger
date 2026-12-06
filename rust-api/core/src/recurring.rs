@@ -24,6 +24,12 @@ pub struct RecurrenceConfig {
     pub week_of_month: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub days_of_month: Option<Vec<i64>>,
+    /// The day of the month of the rule's start date. A monthly rule with no
+    /// day list and a yearly rule use it to come back to day 29, 30 or 31
+    /// after a short month. Without it, the day of the current date is the
+    /// only day that the schedule knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_day: Option<i64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -34,6 +40,8 @@ pub struct StoredRule {
     pub days_of_week: Option<String>,
     pub week_of_month: Option<String>,
     pub days_of_month: Option<String>,
+    #[serde(default)]
+    pub start_date: Option<String>,
 }
 
 pub fn build_rule_recurrence_config(rule: &StoredRule) -> RecurrenceConfig {
@@ -49,6 +57,30 @@ pub fn build_rule_recurrence_config(rule: &StoredRule) -> RecurrenceConfig {
         days_of_week: parse_days(&rule.days_of_week),
         week_of_month: rule.week_of_month.clone().filter(|value| !value.is_empty()),
         days_of_month: parse_days(&rule.days_of_month),
+        anchor_day: rule.start_date.as_deref().and_then(anchor_day_of),
+    }
+}
+
+/// The day of the month of a start date, for [`RecurrenceConfig::anchor_day`].
+/// A value that is not a date gives no anchor.
+pub fn anchor_day_of(start_date: &str) -> Option<i64> {
+    parse_date(start_date).map(|start| i64::from(start.day()))
+}
+
+/// The day that a monthly rule with no day list, or a yearly rule, wants
+/// after `current`. It is the day of `current`, except when `current` is the
+/// last day of a month that is shorter than the anchor day: then the schedule
+/// had to clamp, and the anchor day is the day that it wants.
+fn wanted_day(current: NaiveDate, anchor_day: Option<i64>) -> i64 {
+    let day = i64::from(current.day());
+    match anchor_day {
+        Some(anchor)
+            if anchor > day
+                && last_day(current.year(), i64::from(current.month0())) == Some(day) =>
+        {
+            anchor.min(31)
+        }
+        _ => day,
     }
 }
 
@@ -204,6 +236,9 @@ fn normalized_initial(start: NaiveDate, config: &RecurrenceConfig) -> Recurrence
     }
     if result.frequency == "monthly" && result.days_of_month.as_ref().is_none_or(Vec::is_empty) {
         result.days_of_month = Some(vec![i64::from(start.day())]);
+    }
+    if result.anchor_day.is_none() {
+        result.anchor_day = Some(i64::from(start.day()));
     }
     result
 }
@@ -374,7 +409,7 @@ pub fn next_date(current_date: &str, config: &RecurrenceConfig) -> Result<String
                 .days_of_month
                 .clone()
                 .filter(|days| !days.is_empty())
-                .unwrap_or_else(|| vec![day]);
+                .unwrap_or_else(|| vec![wanted_day(current, config.anchor_day)]);
             days.sort_by_key(|day| if *day == -1 { i64::MAX } else { *day });
             let in_month = days
                 .iter()
@@ -391,28 +426,42 @@ pub fn next_date(current_date: &str, config: &RecurrenceConfig) -> Result<String
                 normalized_date(target.year(), i64::from(target.month0()), next_day)
             }
         }
-        "yearly" => normalized_date(
-            year + i32::try_from(interval).map_err(|_| "Date out of range")?,
-            month0,
-            day,
-        ),
+        "yearly" => {
+            // The month of the current date is kept, and the day is clamped
+            // to the last day of that month: February 29 gives February 28 in
+            // a year that is not a leap year, not March 1.
+            let target_year = year + i32::try_from(interval).map_err(|_| "Date out of range")?;
+            let last = last_day(target_year, month0).ok_or("Date out of range")?;
+            normalized_date(
+                target_year,
+                month0,
+                wanted_day(current, config.anchor_day).min(last),
+            )
+        }
         _ => return Err(format!("Invalid frequency: {}", config.frequency)),
     }
     .ok_or("Date out of range")?;
     Ok(to_date_string(next))
 }
 
+/// The first scheduled date from `next_date_value` whose observed date is not
+/// before `today`.
+///
+/// The loop has no step limit. Each step moves the date forward by one day or
+/// more, so the number of steps is at most the number of days from
+/// `next_date_value` to `today`. A step limit returned a date that was still
+/// before `today` for an old daily rule, and the next run then posted each of
+/// those old occurrences. A schedule that does not move forward (an interval
+/// below 1) stops the loop and keeps its date: processing reports such a rule
+/// and posts nothing for it.
 pub fn advance_next_date_to_future(
     next_date_value: &str,
     config: &RecurrenceConfig,
     today: &str,
     business_days_only: bool,
 ) -> Result<String, String> {
-    let mut current = next_date_value.to_owned();
-    for _ in 0..10_000 {
-        if occurrence_date(&current, business_days_only)?.as_str() >= today {
-            break;
-        }
+    let mut current = skip_daily_occurrences(next_date_value, config, today)?;
+    while occurrence_date(&current, business_days_only)?.as_str() < today {
         let next = next_date(&current, config)?;
         if next <= current {
             break;
@@ -420,6 +469,30 @@ pub fn advance_next_date_to_future(
         current = next;
     }
     Ok(current)
+}
+
+/// For a daily schedule, the last occurrence that is a week or more before
+/// `today`, or `current` when there is none. A daily occurrence is
+/// `current` plus a multiple of the interval, so the skip gives the same date
+/// as the steps that it replaces. The business-day shift moves a date by at
+/// most two days, so each skipped occurrence is observed before `today`.
+fn skip_daily_occurrences(
+    current: &str,
+    config: &RecurrenceConfig,
+    today: &str,
+) -> Result<String, String> {
+    if config.frequency != "daily" || config.interval < 1 {
+        return Ok(current.to_owned());
+    }
+    let (Some(start), Some(end)) = (parse_date(current), parse_date(today)) else {
+        return Ok(current.to_owned());
+    };
+    let days = (end - start).num_days() - 7;
+    if days < config.interval {
+        return Ok(current.to_owned());
+    }
+    let skipped = days / config.interval * config.interval;
+    Ok(to_date_string(start + Duration::days(skipped)))
 }
 
 pub fn schedule_key(config: &RecurrenceConfig) -> String {
@@ -479,12 +552,19 @@ pub struct PreviewInput {
 }
 
 pub fn preview_occurrences(input: &PreviewInput) -> Result<Vec<String>, String> {
+    // The form sends no anchor day. The saved rule gets the day of its start
+    // date, so the preview uses it too, or it would show a date that the
+    // rule does not make.
+    let mut config = input.config.clone();
+    if config.anchor_day.is_none() {
+        config.anchor_day = anchor_day_of(&input.start_date);
+    }
     let mut current = if let Some(seed) = &input.seed {
         seed.clone()
     } else {
         advance_next_date_to_future(
-            &initial_next_date(&input.start_date, &input.config)?,
-            &input.config,
+            &initial_next_date(&input.start_date, &config)?,
+            &config,
             &input.today,
             input.business_days_only,
         )?
@@ -492,7 +572,7 @@ pub fn preview_occurrences(input: &PreviewInput) -> Result<Vec<String>, String> 
     let mut dates = Vec::new();
     for _ in 0..input.count.unwrap_or(3).min(200) {
         dates.push(occurrence_date(&current, input.business_days_only)?);
-        let next = next_date(&current, &input.config)?;
+        let next = next_date(&current, &config)?;
         if next <= current {
             break;
         }
@@ -621,5 +701,250 @@ pub fn effective_date(stored: &str, is_floating: bool, today: &str) -> String {
         today.to_owned()
     } else {
         stored.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(frequency: &str, start_date: Option<&str>) -> RecurrenceConfig {
+        RecurrenceConfig {
+            frequency: frequency.into(),
+            interval: 1,
+            days_of_week: None,
+            week_of_month: None,
+            days_of_month: None,
+            anchor_day: start_date.and_then(anchor_day_of),
+        }
+    }
+
+    fn walk(start: &str, config: &RecurrenceConfig, count: usize) -> Vec<String> {
+        let mut dates = vec![start.to_owned()];
+        while dates.len() < count {
+            let next = next_date(dates.last().unwrap(), config).unwrap();
+            dates.push(next);
+        }
+        dates
+    }
+
+    #[test]
+    fn monthly_rule_with_no_day_list_comes_back_to_the_start_day() {
+        let rule = config("monthly", Some("2026-01-31"));
+        assert_eq!(
+            walk("2026-01-31", &rule, 5),
+            [
+                "2026-01-31",
+                "2026-02-28",
+                "2026-03-31",
+                "2026-04-30",
+                "2026-05-31"
+            ]
+        );
+        let rule = config("monthly", Some("2026-01-30"));
+        assert_eq!(
+            walk("2026-01-30", &rule, 3),
+            ["2026-01-30", "2026-02-28", "2026-03-30"]
+        );
+    }
+
+    #[test]
+    fn monthly_rule_with_no_anchor_keeps_the_day_of_the_current_date() {
+        let rule = config("monthly", None);
+        assert_eq!(
+            walk("2026-01-31", &rule, 3),
+            ["2026-01-31", "2026-02-28", "2026-03-28"]
+        );
+    }
+
+    #[test]
+    fn a_next_date_moved_by_hand_keeps_its_day() {
+        // Not a clamped month end, so the anchor does not apply.
+        let rule = config("monthly", Some("2026-01-31"));
+        assert_eq!(next_date("2026-03-20", &rule).unwrap(), "2026-04-20");
+        let rule = config("yearly", Some("2012-10-19"));
+        assert_eq!(next_date("2027-10-18", &rule).unwrap(), "2028-10-18");
+    }
+
+    #[test]
+    fn yearly_rule_on_february_29_stays_in_february() {
+        let rule = config("yearly", Some("2024-02-29"));
+        assert_eq!(
+            walk("2024-02-29", &rule, 6),
+            [
+                "2024-02-29",
+                "2025-02-28",
+                "2026-02-28",
+                "2027-02-28",
+                "2028-02-29",
+                "2029-02-28"
+            ]
+        );
+    }
+
+    #[test]
+    fn yearly_rule_with_no_anchor_clamps_instead_of_rolling_into_march() {
+        let rule = config("yearly", None);
+        assert_eq!(next_date("2024-02-29", &rule).unwrap(), "2025-02-28");
+    }
+
+    #[test]
+    fn the_initial_date_gets_the_anchor_of_the_start_date() {
+        let rule = config("monthly", None);
+        let start = "2026-01-31";
+        let first = initial_next_date(start, &rule).unwrap();
+        assert_eq!(first, start);
+        let normalized = normalized_initial(date(start).unwrap(), &rule);
+        assert_eq!(normalized.anchor_day, Some(31));
+    }
+
+    #[test]
+    fn the_preview_uses_the_anchor_of_the_start_date() {
+        let preview = |frequency: &str, start: &str| {
+            preview_occurrences(&PreviewInput {
+                config: config(frequency, None),
+                start_date: start.into(),
+                business_days_only: false,
+                seed: None,
+                count: Some(4),
+                today: start.into(),
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            preview("monthly", "2027-01-31"),
+            ["2027-01-31", "2027-02-28", "2027-03-31", "2027-04-30"]
+        );
+        assert_eq!(
+            preview("yearly", "2028-02-29"),
+            ["2028-02-29", "2029-02-28", "2030-02-28", "2031-02-28"]
+        );
+    }
+
+    /// `today` minus `days`, calculated with chrono and not with the
+    /// recurrence code.
+    fn days_before(today: &str, days: i64) -> String {
+        to_date_string(date(today).unwrap() - Duration::days(days))
+    }
+
+    #[test]
+    fn an_old_daily_rule_advances_to_today_past_ten_thousand_occurrences() {
+        let today = "2026-12-06";
+        let daily = config("daily", None);
+        for days in [1, 9_998, 9_999, 10_000, 10_001, 10_002, 20_000] {
+            let start = days_before(today, days);
+            assert_eq!(
+                advance_next_date_to_future(&start, &daily, today, false).unwrap(),
+                today,
+                "{days} days before today"
+            );
+        }
+        // Every second day: the occurrences are on the start date plus an
+        // even number of days. 20,001 days back, the first one that is not
+        // before today is 20,002 days after the start date.
+        let every_other = RecurrenceConfig {
+            interval: 2,
+            ..config("daily", None)
+        };
+        assert_eq!(
+            advance_next_date_to_future(&days_before(today, 20_001), &every_other, today, false)
+                .unwrap(),
+            "2026-12-07"
+        );
+    }
+
+    #[test]
+    fn an_old_daily_rule_advances_to_today_from_the_first_valid_year() {
+        let today = "2026-12-06";
+        assert_eq!(
+            advance_next_date_to_future("1000-01-01", &config("daily", None), today, false)
+                .unwrap(),
+            today
+        );
+        // 2026-12-05 is a Saturday. Its business-day occurrence is Monday
+        // 2026-12-07, which is not before today, so the scheduled Saturday is
+        // the date to store.
+        assert_eq!(
+            advance_next_date_to_future(
+                &days_before(today, 10_002),
+                &config("daily", None),
+                today,
+                true
+            )
+            .unwrap(),
+            "2026-12-05"
+        );
+    }
+
+    #[test]
+    fn the_daily_skip_gives_the_date_that_single_steps_give() {
+        let today = "2026-12-06";
+        for interval in [1, 2, 3, 7, 30, 1461] {
+            let daily = RecurrenceConfig {
+                interval,
+                ..config("daily", None)
+            };
+            for days in [0, 1, 6, 7, 8, 13, 14, 15, 100, 1_000, 3_000] {
+                let start = days_before(today, days);
+                for business_days_only in [false, true] {
+                    let mut stepped = start.clone();
+                    while occurrence_date(&stepped, business_days_only)
+                        .unwrap()
+                        .as_str()
+                        < today
+                    {
+                        stepped = next_date(&stepped, &daily).unwrap();
+                    }
+                    assert_eq!(
+                        advance_next_date_to_future(&start, &daily, today, business_days_only)
+                            .unwrap(),
+                        stepped,
+                        "interval {interval}, {days} days, {business_days_only}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_schedule_that_does_not_advance_keeps_its_date() {
+        let stuck = RecurrenceConfig {
+            interval: 0,
+            ..config("daily", None)
+        };
+        assert_eq!(
+            advance_next_date_to_future("2025-01-01", &stuck, "2026-12-06", false).unwrap(),
+            "2025-01-01"
+        );
+    }
+
+    #[test]
+    fn the_preview_of_an_old_daily_rule_starts_today() {
+        let today = "2026-12-06";
+        let preview = preview_occurrences(&PreviewInput {
+            config: config("daily", None),
+            start_date: days_before(today, 10_002),
+            business_days_only: false,
+            seed: None,
+            count: Some(2),
+            today: today.into(),
+        })
+        .unwrap();
+        assert_eq!(preview, [today, "2026-12-07"]);
+    }
+
+    #[test]
+    fn a_stored_rule_gets_the_anchor_of_its_start_date() {
+        let stored = StoredRule {
+            frequency: "monthly".into(),
+            interval: Some(1),
+            days_of_week: None,
+            week_of_month: None,
+            days_of_month: None,
+            start_date: Some("2026-01-31".into()),
+        };
+        let rule = build_rule_recurrence_config(&stored);
+        assert_eq!(rule.anchor_day, Some(31));
+        assert_eq!(next_date("2026-02-28", &rule).unwrap(), "2026-03-31");
     }
 }

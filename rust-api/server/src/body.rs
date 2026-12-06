@@ -2,9 +2,11 @@
 //! source of its schema in the API contract.
 //!
 //! A body struct derives `Deserialize` and `ToSchema`. A field type that
-//! carries a rule (`NonBlank`, `NonEmpty`, `IntRange`, `PositiveInt`, an enum from
-//! `string_enum!`, `Nullable`) refuses a bad value when serde reads it, and writes the keyword of the same rule into the schema. Thus
-//! the rule has one home.
+//! carries a rule (`NonBlank`, `NonEmpty`, `IntRange`, `PositiveInt`,
+//! `SafeInt`, `NonNegativeInt`, an enum from `string_enum!`, `Nullable`,
+//! `TextOrNull`, `IsoDate`, `IsoTimestamp`, `MinItems`, `Nested`) refuses a
+//! bad value when serde reads it, and writes the keyword of the same rule
+//! into the schema. Thus the rule has one home.
 //!
 //! THE SHAPE OF THE CONTRACT. A client's generated types follow the shape of
 //! a schema, so a derived schema must have the shape that `openapi/dsl.rs`
@@ -23,6 +25,9 @@
 //!   the schema of a body from `schema_of`, not from `T::schema()`.
 //! - The derive does not take a generic type of this crate as the type of a
 //!   field. Give it an alias: see `NullablePositiveInt`.
+//! - A field type that is a component of the contract (`IsoDate` is
+//!   `LedgerDate`) has no `#[schema(inline)]`: the derive then writes a
+//!   `$ref` that keeps the description of the field.
 //! - Make an enum with `string_enum!`, not with the two derives: a derived
 //!   enum puts its doc comment in the contract, and serde's message for a
 //!   bad value does not name the texts.
@@ -30,7 +35,8 @@
 //! `npm run openapi:check` fails when a struct changes the contract.
 
 use crate::error::{ApiError, error, error_owned};
-use crate::validation::is_js_whitespace;
+use crate::transaction_input::iso_datetime_millis;
+use crate::validation::{is_js_whitespace, valid_iso_date};
 use axum::http::StatusCode;
 use serde::Deserialize;
 use serde::de::{
@@ -38,11 +44,12 @@ use serde::de::{
     value::{BorrowedStrDeserializer, MapAccessDeserializer},
 };
 use serde_json::Value;
+use std::borrow::Cow;
 use utoipa::{
     Number, PartialSchema, ToSchema,
     openapi::{
-        RefOr,
-        schema::{AnyOfBuilder, ObjectBuilder, Schema, Type},
+        KnownFormat, RefOr, SchemaFormat,
+        schema::{AnyOfBuilder, ArrayBuilder, ArrayItems, ObjectBuilder, Schema, SchemaType, Type},
     },
 };
 
@@ -184,6 +191,8 @@ macro_rules! string_enum {
         impl $name {
             const TEXTS: &'static [&'static str] = &[$($text),+];
 
+            // An enum that the code maps to another type needs no text back.
+            #[allow(dead_code)]
             $vis fn as_str(self) -> &'static str {
                 match self {
                     $(Self::$variant => $text),+
@@ -260,6 +269,105 @@ impl PartialSchema for PositiveInt {
 
 impl ToSchema for PositiveInt {}
 
+/// The integer that a value is, when a JavaScript client holds it exactly.
+fn safe_integer(value: Option<f64>) -> Option<i64> {
+    value
+        .filter(|value| value.fract() == 0.0 && value.abs() <= MAX_SAFE_INTEGER)
+        .map(|value| value as i64)
+}
+
+/// An integer of any sign that a JavaScript client holds exactly. In the
+/// schema: an integer, with no `format`.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SafeInt(i64);
+
+impl SafeInt {
+    pub(crate) fn get(&self) -> i64 {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for SafeInt {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        safe_integer(number(deserializer)?)
+            .map(Self)
+            .ok_or_else(|| D::Error::custom("must be an integer"))
+    }
+}
+
+impl PartialSchema for SafeInt {
+    fn schema() -> RefOr<Schema> {
+        ObjectBuilder::new().schema_type(Type::Integer).into()
+    }
+}
+
+impl ToSchema for SafeInt {}
+
+/// An integer of zero or more that a JavaScript client holds exactly. In
+/// the schema: an integer with `minimum` 0.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NonNegativeInt(i64);
+
+impl NonNegativeInt {
+    pub(crate) fn get(&self) -> i64 {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for NonNegativeInt {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        safe_integer(number(deserializer)?)
+            .filter(|value| *value >= 0)
+            .map(Self)
+            .ok_or_else(|| D::Error::custom("must be an integer of 0 or more"))
+    }
+}
+
+impl PartialSchema for NonNegativeInt {
+    fn schema() -> RefOr<Schema> {
+        ObjectBuilder::new()
+            .schema_type(Type::Integer)
+            .minimum(Some(Number::Int(0)))
+            .into()
+    }
+}
+
+impl ToSchema for NonNegativeInt {}
+
+/// A UTC instant as `YYYY-MM-DDTHH:MM:SS`, an optional fraction and `Z`, held
+/// as epoch milliseconds: see `iso_datetime_millis`. In the schema: a string
+/// with `format: date-time`.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct IsoTimestamp(i64);
+
+impl IsoTimestamp {
+    pub(crate) fn millis(&self) -> i64 {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for IsoTimestamp {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Read any value, then apply the rule: see `number`.
+        Value::deserialize(deserializer)?
+            .as_str()
+            .and_then(iso_datetime_millis)
+            .map(Self)
+            .ok_or_else(|| D::Error::custom("must be an ISO timestamp"))
+    }
+}
+
+impl PartialSchema for IsoTimestamp {
+    fn schema() -> RefOr<Schema> {
+        ObjectBuilder::new()
+            .schema_type(Type::String)
+            .format(Some(SchemaFormat::KnownFormat(KnownFormat::DateTime)))
+            .into()
+    }
+}
+
+impl ToSchema for IsoTimestamp {}
+
 /// A value, or JSON `null`. In the schema: `anyOf` the schema of the value
 /// and `null`.
 ///
@@ -303,15 +411,180 @@ impl<T: ToSchema> ToSchema for Nullable<T> {}
 /// an alias here.
 pub(crate) type NullablePositiveInt = Nullable<PositiveInt>;
 
+/// The schema `{ "type": ["string", "null"] }`. The contract writes some
+/// nullable strings so, not as `anyOf`.
+pub(crate) fn string_or_null_schema() -> RefOr<Schema> {
+    ObjectBuilder::new()
+        .schema_type(SchemaType::Array(vec![Type::String, Type::Null]))
+        .into()
+}
+
+/// Text, or `null`, which is `None`. In the schema: a string or null.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct TextOrNull(Option<String>);
+
+impl TextOrNull {
+    pub(crate) fn into_option(self) -> Option<String> {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for TextOrNull {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Read any value, then apply the rule: see `number`.
+        match Value::deserialize(deserializer)? {
+            Value::Null => Ok(Self(None)),
+            Value::String(text) => Ok(Self(Some(text))),
+            _ => Err(D::Error::custom("must be a string or null")),
+        }
+    }
+}
+
+impl PartialSchema for TextOrNull {
+    fn schema() -> RefOr<Schema> {
+        string_or_null_schema()
+    }
+}
+
+impl ToSchema for TextOrNull {}
+
+/// A calendar date as `YYYY-MM-DD`, a date that exists. In the schema: the
+/// component `LedgerDate`, a string with `format: date`. A field of this
+/// type without `#[schema(inline)]` is a `$ref` to the component.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct IsoDate(String);
+
+impl IsoDate {
+    pub(crate) fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for IsoDate {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Read any value, then apply the rule: see `number`.
+        match Value::deserialize(deserializer)? {
+            Value::String(text) if valid_iso_date(&text) => Ok(Self(text)),
+            _ => Err(D::Error::custom("must be a date as YYYY-MM-DD")),
+        }
+    }
+}
+
+impl PartialSchema for IsoDate {
+    fn schema() -> RefOr<Schema> {
+        ObjectBuilder::new()
+            .schema_type(Type::String)
+            .format(Some(SchemaFormat::KnownFormat(KnownFormat::Date)))
+            .into()
+    }
+}
+
+impl ToSchema for IsoDate {
+    fn name() -> Cow<'static, str> {
+        Cow::Borrowed("LedgerDate")
+    }
+}
+
+/// A list of at least `N` items. In the schema: an array of the schema of
+/// `T`, with `minItems`. Give it an alias for the derive: see
+/// `NullablePositiveInt`.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct MinItems<T, const N: usize>(Vec<T>);
+
+impl<T, const N: usize> MinItems<T, N> {
+    pub(crate) fn into_vec(self) -> Vec<T> {
+        self.0
+    }
+}
+
+impl<'de, T: Deserialize<'de>, const N: usize> Deserialize<'de> for MinItems<T, N> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // An error of an item passes through, so a "missing field" error of
+        // an item object keeps its text.
+        let items = Vec::<T>::deserialize(deserializer)?;
+        if items.len() < N {
+            let noun = if N == 1 { "item" } else { "items" };
+            return Err(D::Error::custom(format!("must have at least {N} {noun}")));
+        }
+        Ok(Self(items))
+    }
+}
+
+impl<T: PartialSchema, const N: usize> PartialSchema for MinItems<T, N> {
+    fn schema() -> RefOr<Schema> {
+        // `N` 0 is a list with no minimum, and the contract then has no
+        // `minItems`.
+        ArrayBuilder::new()
+            .items(T::schema())
+            .min_items((N > 0).then_some(N))
+            .into()
+    }
+}
+
+/// An object inside a body, such as an item of a list. A refusal names the
+/// field of the object, as `typed_body` does at the top level:
+/// `splits: accountId: must be a positive integer`. In the schema: the
+/// schema of `T`, inline.
+#[derive(Debug)]
+pub(crate) struct Nested<T>(T);
+
+impl<T> Nested<T> {
+    pub(crate) fn get(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<'de, T: DeserializeOwned> Deserialize<'de> for Nested<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Read any value, then apply the rule: see `number`.
+        typed_object(&Value::deserialize(deserializer)?)
+            .map(Self)
+            .map_err(D::Error::custom)
+    }
+}
+
+impl<T: PartialSchema> PartialSchema for Nested<T> {
+    fn schema() -> RefOr<Schema> {
+        T::schema()
+    }
+}
+
+impl<T: ToSchema> ToSchema for Nested<T> {}
+
+impl<T: ToSchema, const N: usize> ToSchema for MinItems<T, N> {}
+
+/// The symbols of a Tiingo fetch.
+pub(crate) type Symbols = MinItems<String, 1>;
+
 /// The schema of a body struct, in the shape of the contract.
 pub(crate) fn schema_of<T: PartialSchema>() -> RefOr<Schema> {
     let mut schema = T::schema();
-    if let RefOr::T(Schema::Object(object)) = &mut schema {
-        for property in object.properties.values_mut() {
-            fold_description(property);
-        }
-    }
+    fold_descriptions(&mut schema);
     schema
+}
+
+/// Folds the description of each property, also in an object that an array
+/// or an `anyOf` holds: the split items of a transaction body are such
+/// objects.
+fn fold_descriptions(schema: &mut RefOr<Schema>) {
+    let RefOr::T(schema) = schema else {
+        return;
+    };
+    match schema {
+        Schema::Object(object) => {
+            for property in object.properties.values_mut() {
+                fold_description(property);
+                fold_descriptions(property);
+            }
+        }
+        Schema::Array(array) => {
+            if let ArrayItems::RefOrSchema(items) = &mut array.items {
+                fold_descriptions(items);
+            }
+        }
+        Schema::AnyOf(any_of) => any_of.items.iter_mut().for_each(fold_descriptions),
+        _ => {}
+    }
 }
 
 /// `allOf [X, { description }]`, which the derive writes for an inline field
@@ -327,6 +600,7 @@ fn fold_description(property: &mut RefOr<Schema>) {
     match &mut folded {
         Schema::Object(object) => object.description.clone_from(&note.description),
         Schema::AnyOf(any_of) => any_of.description.clone_from(&note.description),
+        Schema::Array(array) => array.description.clone_from(&note.description),
         _ => return,
     }
     *property = RefOr::T(folded);
@@ -347,18 +621,28 @@ where
 /// message starts with the name of the field that was refused. A key that
 /// the struct does not name is ignored.
 pub(crate) fn typed_body<T: DeserializeOwned>(body: &Value) -> Result<T, ApiError> {
-    let Value::Object(object) = body else {
+    if !body.is_object() {
         return Err(error(
             StatusCode::BAD_REQUEST,
             "The request body must be a JSON object",
         ));
+    }
+    typed_object(body).map_err(|message| error_owned(StatusCode::BAD_REQUEST, message))
+}
+
+/// Reads a JSON object into a struct, as `typed_body` does, and gives the
+/// message alone on a failure. For an item of a list that a route drops
+/// and does not refuse: see `set_prices`.
+pub(crate) fn typed_object<T: DeserializeOwned>(value: &Value) -> Result<T, String> {
+    let Value::Object(object) = value else {
+        return Err("must be an object".to_owned());
     };
     let fields = Fields {
         entries: object.iter(),
         current: None,
     };
     T::deserialize(MapAccessDeserializer::new(fields))
-        .map_err(|cause: serde_json::Error| error_owned(StatusCode::BAD_REQUEST, cause.to_string()))
+        .map_err(|cause: serde_json::Error| cause.to_string())
 }
 
 /// The fields of the object, one at a time. It puts the field name in front

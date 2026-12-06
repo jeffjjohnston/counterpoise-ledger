@@ -112,7 +112,7 @@ describe("AccountAutocomplete", () => {
       />
     );
 
-    const input = screen.getByRole("textbox");
+    const input = screen.getByRole("combobox");
     fireEvent.change(input, { target: { value: "" } });
     expect(input).toHaveValue("");
 
@@ -144,7 +144,7 @@ describe("AccountAutocomplete", () => {
       />
     );
 
-    const input = screen.getByRole("textbox");
+    const input = screen.getByRole("combobox");
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "util" } });
 
@@ -166,7 +166,7 @@ describe("AccountAutocomplete", () => {
       />
     );
 
-    const input = screen.getByRole("textbox");
+    const input = screen.getByRole("combobox");
     fireEvent.focus(input);
 
     expect(screen.getByText("Groceries")).toBeInTheDocument();
@@ -183,7 +183,7 @@ describe("AccountAutocomplete", () => {
       />
     );
 
-    const input = screen.getByRole("textbox");
+    const input = screen.getByRole("combobox");
     fireEvent.focus(input);
 
     await waitFor(() => {
@@ -222,7 +222,7 @@ describe("AccountAutocomplete", () => {
       />
     );
 
-    const input = screen.getByRole("textbox");
+    const input = screen.getByRole("combobox");
     fireEvent.focus(input);
 
     // Arrow down to select first item
@@ -248,7 +248,7 @@ describe("AccountAutocomplete", () => {
       />
     );
 
-    const input = screen.getByRole("textbox");
+    const input = screen.getByRole("combobox");
     fireEvent.focus(input);
 
     await waitFor(() => {
@@ -277,7 +277,7 @@ describe("AccountAutocomplete", () => {
       />
     );
 
-    const input = screen.getByRole("textbox");
+    const input = screen.getByRole("combobox");
     fireEvent.focus(input);
 
     await waitFor(() => {

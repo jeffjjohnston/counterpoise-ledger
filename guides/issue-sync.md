@@ -12,7 +12,12 @@ Each hour at :30, the `issue-sync` job of the server:
    report without an issue number. This repairs a run that stopped between
    the POST and the database write.
 3. Posts at most 3 reports with status `new` and no issue number, oldest
-   first, as issues with the labels `from-app` and the report type.
+   first, as issues with the labels `from-app` and the report type. A report
+   that an MCP tool filed (`issue_reports.origin = 'mcp'`) also gets the
+   labels `from-assistant` and `needs-owner`, and a body line that says so.
+   Before the first such report of a run, the job checks that the repo has
+   both labels; without them it posts nothing and fails, because GitHub drops
+   a label that does not exist and the fix workflow would then start.
 4. For each linked report with status `new`, reads the issue. Closed as
    completed sets `resolved`. Closed as not planned sets `wontfix`.
 
@@ -61,8 +66,8 @@ as the repo.
 
 ## Before the first run
 
-1. Create the labels `from-app`, `needs-owner`, `bug`, `improvement` and
-   `other` in the repo. GitHub drops a label that the token cannot create,
+1. Create the labels `from-app`, `needs-owner`, `from-assistant`,
+   `job-alert`, `bug`, `improvement` and `other` in the repo. GitHub drops a label that the token cannot create,
    and the job then fails with a message that says so. The workflow adds
    `needs-owner` with a command that fails on a label that does not exist.
    The last three are the report types.
@@ -265,12 +270,52 @@ The address job reads it and does not save it. No other workflow reads it.
 This risk is accepted. To clear the cache, run `gh cache delete --all` in the
 repo, or delete the caches on the Actions page.
 
-Three risks are accepted because only trusted people file reports: CI for
+## Reports that an assistant filed
+
+The route records where each report came from: `app` for a person in the
+app, `mcp` for an MCP tool. The mark is a task-local that only the MCP
+dispatcher sets (`crate::mcp::in_tool_call()`), so no HTTP client can claim
+`app` for a tool call or `mcp` for itself.
+
+An assistant with tool access is not a trusted person: text that it read (a
+bank memo in a tool result, an email from another connector in the same chat)
+can tell it to file a report, and the fix workflow runs an agent on the report
+text. So an issue with the label `from-assistant`:
+
+- does not start the fix job when it opens. The owner reads it, and starts the
+  run with a reply (the issue has `needs-owner`).
+- never gets auto-merge. The decision script gets `--from-assistant` and adds
+  a reason, so the pull request waits for the owner.
+
+Three risks are accepted because only trusted people file reports, and the
+owner reads each report that an assistant filed: CI for
 these pull requests runs before a person reads the code, code in the fix job
 can read the Claude token, and code from the fix runs in the address job (the
 build, the tests, and programs from the Rust cache), where it can change the
 verdict or the follow-up. The check that the verdict judges each Codex
 finding, the protected paths and CI still apply.
+
+## Job alerts
+
+The status page shows a failed job only to someone who opens it. So each
+issue-sync run, after the reports, also reads the job status
+(`system::evaluate_now()`) and keeps one issue per job that is `failed` or
+`stale` (`rust-api/server/src/issue_sync/alerts.rs`):
+
+- A job that needs an alert and has no open one gets an issue with the label
+  `job-alert`, the title `Job alert: <label> is <state>`, the job's detail
+  and its last success. GitHub emails the owner about it.
+- When the job is `ok` again, the run comments on the issue and closes it,
+  which GitHub also emails.
+- The marker `<!-- counterpoise-job-alert:<job> -->` on the last line of the
+  body finds the issue again, so a run posts no second issue for one job.
+- A job that is `missing` (a new job before its first run), `unknown` or
+  `not_configured` gets no alert, and keeps an open one open until it is
+  `ok`. The issue-sync job gets none: it is what would post it.
+- The label must exist in the repo, as `from-app` must: the run checks it
+  before the first alert and fails without it. The issue-fix workflow does
+  not act on `job-alert` issues: it starts only on `from-app`.
+- The run's result counts `alertsOpened` and `alertsClosed`.
 
 ## Check it end to end
 

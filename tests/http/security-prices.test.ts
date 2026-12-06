@@ -81,6 +81,7 @@ const TIINGO_REPLIES: Record<string, { status: number; body?: unknown; raw?: str
   NULLFIRST: { status: 200, body: [null] },
   LENGTHZERO: { status: 200, body: { length: 0 } },
   BROKE: { status: 500, body: { detail: "broken" } },
+  LIMITED: { status: 429, body: { detail: "Too many requests" } },
   "5": { status: 200, body: [{ date: "2026-07-02", adjClose: 5 }] },
   null: { status: 200, body: [{ date: "2026-07-02", adjClose: 5 }] },
   "[object Object]": { status: 200, body: [{ date: "2026-07-02", adjClose: 5 }] },
@@ -244,18 +245,22 @@ describe("security price HTTP parity", () => {
     await expectError(client, path, json("PUT", { priceDate: "2025-01-10", priceMicros: 1 }), 404, "Price entry not found");
   });
 
-  it("stores a source that is not a string as Node does", async () => {
+  it("stores a source string, clears it on null, and refuses another type", async () => {
     const acme = await createSecurity({ name: "Acme", symbol: "ACME", securityType: "stock" });
     await createSecurityPrice({ securityId: acme.id, priceDate: "2025-01-10", priceMicros: 5_000_000 });
     const path = `/api/b/1/securities/${acme.id}/prices/2025-01-10`;
-    const stored: Record<string, { status: number; source?: string | null }> = {};
-    for (const source of [null, "", 5, 1.5, true, false, { a: 1 }, [1, "b"]]) {
-      const response = await client.request(path, json("PUT", { priceDate: "2025-01-10", priceMicros: 5_000_000, source }));
-      stored[JSON.stringify(source)] = response.status === 200
-        ? { status: 200, source: (await pricesOf(acme.id))[0].source }
-        : { status: response.status };
+    const put = (source: unknown) =>
+      client.request(path, json("PUT", { priceDate: "2025-01-10", priceMicros: 5_000_000, source }));
+    for (const [source, stored] of [["manual", "manual"], ["", ""], [null, null]] as const) {
+      expect((await put(source)).status).toBe(200);
+      expect((await pricesOf(acme.id))[0].source).toBe(stored);
     }
-    expect(stored).toMatchSnapshot();
+    await put("manual");
+    for (const source of [5, 1.5, true, false, { a: 1 }, [1, "b"]]) {
+      await expectError(client, path, json("PUT", { priceDate: "2025-01-10", priceMicros: 5_000_000, source }), 400,
+        "source: must be a string or null");
+    }
+    expect((await pricesOf(acme.id))[0].source).toBe("manual");
   });
 
   it("validates a price update in the Node order", async () => {
@@ -268,20 +273,23 @@ describe("security price HTTP parity", () => {
     const valid = { priceDate: "2025-01-10", priceMicros: 1 };
     const path = `/api/b/1/securities/${acme.id}/prices/2025-01-10`;
 
+    const badDate = "priceDate: must be a date as YYYY-MM-DD";
+    const badPrice = "priceMicros: must be a positive integer";
     for (const [body, error] of [
-      [null, "priceDate is required"],
-      [[], "priceDate is required"],
-      ["x", "priceDate is required"],
-      [{}, "priceDate is required"],
-      [{ priceDate: "2025-02-30", priceMicros: 1 }, "priceDate is required"],
-      [{ priceDate: "20250110", priceMicros: 1 }, "priceDate is required"],
-      [{ priceDate: 20250110, priceMicros: 1 }, "priceDate is required"],
-      [{ priceDate: "2025-01-10" }, "Invalid priceMicros"],
-      [{ priceDate: "2025-01-10", priceMicros: "5" }, "Invalid priceMicros"],
-      [{ priceDate: "2025-01-10", priceMicros: 1.5 }, "Invalid priceMicros"],
-      [{ priceDate: "2025-01-10", priceMicros: 0 }, "Invalid priceMicros"],
-      [{ priceDate: "2025-01-10", priceMicros: -1 }, "Invalid priceMicros"],
-      [{ priceDate: "2025-01-10", priceMicros: 9_007_199_254_740_992 }, "Invalid priceMicros"],
+      [null, "The request body must be a JSON object"],
+      [[], "The request body must be a JSON object"],
+      ["x", "The request body must be a JSON object"],
+      [{}, "missing field `priceDate`"],
+      [{ priceDate: "2025-02-30", priceMicros: 1 }, badDate],
+      [{ priceDate: "20250110", priceMicros: 1 }, badDate],
+      [{ priceDate: 20250110, priceMicros: 1 }, badDate],
+      [{ priceDate: "2025-01-10" }, "missing field `priceMicros`"],
+      [{ priceDate: "2025-01-10", priceMicros: "5" }, badPrice],
+      [{ priceDate: "2025-01-10", priceMicros: 1.5 }, badPrice],
+      [{ priceDate: "2025-01-10", priceMicros: 0 }, badPrice],
+      [{ priceDate: "2025-01-10", priceMicros: -1 }, badPrice],
+      [{ priceDate: "2025-01-10", priceMicros: 9_007_199_254_740_992 }, badPrice],
+      [{ priceDate: "2025-01-10", priceMicros: 1, source: 5 }, "source: must be a string or null"],
     ] as const) {
       await expectError(client, path, json("PUT", body), 400, error);
     }
@@ -291,7 +299,7 @@ describe("security price HTTP parity", () => {
     // security is looked up.
     await expectError(client, "/api/b/1/securities/abc/prices/2025-01-10", { method: "PUT", body: "{" }, 400, "Invalid security id");
     await expectError(client, path, { method: "PUT", body: "{" }, 500, "Failed to update security price");
-    await expectError(client, "/api/b/1/securities/3000000000/prices/2025-01-10", json("PUT", {}), 400, "priceDate is required");
+    await expectError(client, "/api/b/1/securities/3000000000/prices/2025-01-10", json("PUT", {}), 400, "missing field `priceDate`");
     await expectError(client, "/api/b/1/securities/3000000000/prices/2025-01-10", json("PUT", valid), 500, "Failed to update security price");
     await expectError(client, "/api/b/1/securities/999999/prices/2025-01-10", json("PUT", valid), 404, "Security not found");
     await expectError(client, `/api/b/1/securities/${foreign.id}/prices/2025-01-10`, json("PUT", valid), 404, "Security not found");
@@ -348,10 +356,10 @@ describe("security price HTTP parity", () => {
     const path = "/api/b/1/security-prices/bulk";
 
     for (const [body, error] of [
-      [null, "priceUpdates must be an array"],
-      [[], "priceUpdates must be an array"],
-      [{}, "priceUpdates must be an array"],
-      [{ priceUpdates: {} }, "priceUpdates must be an array"],
+      [null, "The request body must be a JSON object"],
+      [[], "The request body must be a JSON object"],
+      [{}, "missing field `priceUpdates`"],
+      [{ priceUpdates: {} }, "priceUpdates: must be an array"],
       [{ priceUpdates: [] }, "No valid price updates provided"],
       [{ priceUpdates: [{ securityId: acme.id, priceMicros: 0, priceDate: "2025-01-02" }, 5] }, "No valid price updates provided"],
       [{ priceUpdates: [item(acme.id), item(foreign.id)] }, "One or more securities do not belong to this book"],
@@ -420,25 +428,23 @@ describe("security price HTTP parity", () => {
   it("fetches Tiingo prices per symbol and reports each failure", async () => {
     const symbols = [
       "VTI", "bnd", "ß", "MISS", "EMPTY", "NULLBODY", "NOADJ", "NULLADJ", "NODATE", "NULLDATE", "BADDATE", "OBJ",
-      "NULLFIRST", "LENGTHZERO", "BROKE", 5, 1.5, 1e21, 1e-7, -0, ["A", ["B", null]], null, true, { x: 1 },
-      "BRK B", "X?y=1", "../x",
+      "NULLFIRST", "LENGTHZERO", "BROKE", "BRK B", "X?y=1", "../x",
     ];
-    // The symbols that are not strings break the request contract on
-    // purpose, and the server gives them back as they came.
-    const response = await client.request("/api/b/1/security-prices/tiingo", json("POST", { symbols, bookId: 99 }), { contract: false });
+    const response = await client.request("/api/b/1/security-prices/tiingo", json("POST", { symbols, bookId: 99 }));
     expect(response.status).toBe(200);
-    const body = await response.json();
-    // A TypeError names the variable, and the Next build minifies it.
-    const notUpperCase = expect.stringMatching(/^\w+\.toUpperCase is not a function$/);
+    const body = tiingoResultSchema.parse(await response.json());
+    // A symbol that is not a ticker goes into no URL: a `/`, `?` or `..`
+    // would reach another Tiingo endpoint with the key.
+    const invalid = "Invalid symbol: a ticker has 1 to 20 letters, digits, '.', '-' or '_'. It was not sent to Tiingo";
     expect(body).toEqual({
       prices: [
         { symbol: "VTI", price: 299.123456, date: "2026-07-02" },
         { symbol: "BND", price: 73, date: "2026-07-01" },
-        { symbol: "SS", price: 1.5, date: "2026-07-02" },
         { symbol: "NOADJ", date: "2026-07-02" },
         { symbol: "NULLADJ", price: null, date: "2026-07-02" },
       ],
       errors: [
+        { symbol: "ß", error: invalid },
         { symbol: "MISS", error: "Failed to fetch price for MISS: Not Found" },
         { symbol: "EMPTY", error: "No price data available for EMPTY" },
         { symbol: "NULLBODY", error: "No price data available for NULLBODY" },
@@ -449,21 +455,11 @@ describe("security price HTTP parity", () => {
         { symbol: "NULLFIRST", error: "Cannot read properties of null (reading 'adjClose')" },
         { symbol: "LENGTHZERO", error: "No price data available for LENGTHZERO" },
         { symbol: "BROKE", error: "Failed to fetch price for BROKE: Internal Server Error" },
-        { symbol: 5, error: notUpperCase },
-        { symbol: 1.5, error: "Failed to fetch price for 1.5: Not Found" },
-        { symbol: 1e21, error: "Failed to fetch price for 1e+21: Not Found" },
-        { symbol: 1e-7, error: "Failed to fetch price for 1e-7: Not Found" },
-        { symbol: 0, error: "Failed to fetch price for 0: Not Found" },
-        { symbol: ["A", ["B", null]], error: "Failed to fetch price for A,B,: Not Found" },
-        { symbol: null, error: "Cannot read properties of null (reading 'toUpperCase')" },
-        { symbol: true, error: "Failed to fetch price for true: Not Found" },
-        { symbol: { x: 1 }, error: notUpperCase },
-        { symbol: "BRK B", error: "Failed to fetch price for BRK B: Not Found" },
-        { symbol: "X?y=1", error: "Failed to fetch price for X?y=1: Not Found" },
-        { symbol: "../x", error: "Failed to fetch price for ../x: Not Found" },
+        { symbol: "BRK B", error: invalid },
+        { symbol: "X?y=1", error: invalid },
+        { symbol: "../x", error: invalid },
       ],
     });
-    // Both servers build the same URL, without encoding the symbol first.
     expect([...tiingo.requests].sort()).toMatchSnapshot();
   });
 
@@ -507,25 +503,60 @@ describe("security price HTTP parity", () => {
     ]);
   });
 
-  it("writes an infinite Tiingo price and an infinite symbol as null", async () => {
-    const response = await client.request("/api/b/1/security-prices/tiingo", {
-      method: "POST", headers: { "content-type": "application/json" }, body: '{"symbols":["OVER",1e400]}',
-    }, { contract: false }); // 1e400 is not a string: the request breaks the contract on purpose.
-    expect(await response.json()).toEqual({
+  it("writes an infinite Tiingo price as null", async () => {
+    const response = await client.request("/api/b/1/security-prices/tiingo", json("POST", { symbols: ["OVER"] }));
+    expect(tiingoResultSchema.parse(await response.json())).toEqual({
       prices: [{ symbol: "OVER", price: null, date: "2026-07-02" }],
-      errors: [{ symbol: null, error: "Failed to fetch price for Infinity: Not Found" }],
+      errors: [],
     });
-    expect([...tiingo.requests].sort()).toEqual([
-      "/tiingo/daily/Infinity/prices",
-      "/tiingo/daily/OVER/prices",
-    ]);
+    expect([...tiingo.requests].sort()).toEqual(["/tiingo/daily/OVER/prices"]);
+  });
+
+  it("refuses a symbol that is not a string and sends nothing to Tiingo", async () => {
+    const path = "/api/b/1/security-prices/tiingo";
+    const notString = "symbols: invalid type: number, expected a string";
+    for (const [symbols, error] of [
+      [["VTI", 5], notString],
+      [["VTI", null], "symbols: invalid type: null, expected a string"],
+      [["VTI", ["A"]], "symbols: invalid type: sequence, expected a string"],
+      [["VTI", { x: 1 }], "symbols: invalid type: map, expected a string"],
+      [["VTI", true], "symbols: invalid type: boolean `true`, expected a string"],
+    ] as const) {
+      await expectError(client, path, json("POST", { symbols }), 400, error);
+    }
+    await expectError(client, path, {
+      method: "POST", headers: { "content-type": "application/json" }, body: '{"symbols":["OVER",1e400]}',
+    }, 400, notString);
+    expect(tiingo.requests).toEqual([]);
+  });
+
+  it("says when Tiingo's request limit is reached", async () => {
+    const body = await ok(client, "/api/b/1/security-prices/tiingo", json("POST", { symbols: ["LIMITED"] }));
+    expect(tiingoResultSchema.parse(body)).toEqual({
+      prices: [],
+      errors: [{ symbol: "LIMITED", error: "Failed to fetch price for LIMITED: Too Many Requests" }],
+      rateLimited: true,
+    });
+    // Without a 429 the field is not there.
+    const clean = await ok(client, "/api/b/1/security-prices/tiingo", json("POST", { symbols: ["VTI"] }));
+    expect(clean).not.toHaveProperty("rateLimited");
   });
 
   it("validates the Tiingo request", async () => {
     const path = "/api/b/1/security-prices/tiingo";
-    for (const body of [null, [], "VTI", {}, { symbols: [] }, { symbols: "VTI" }, { symbols: null }]) {
-      await expectError(client, path, json("POST", body), 400, "symbols must be a non-empty array");
+    for (const [body, error] of [
+      [null, "The request body must be a JSON object"],
+      [[], "The request body must be a JSON object"],
+      ["VTI", "The request body must be a JSON object"],
+      [{}, "missing field `symbols`"],
+      [{ symbols: [] }, "symbols: must have at least 1 item"],
+      [{ symbols: "VTI" }, "symbols: invalid type: string \"VTI\", expected a sequence"],
+      [{ symbols: null }, "symbols: invalid type: null, expected a sequence"],
+    ] as const) {
+      await expectError(client, path, json("POST", body), 400, error);
     }
+    const many = Array.from({ length: 51 }, (_, index) => `S${index}`);
+    await expectError(client, path, json("POST", { symbols: many }), 400, "symbols must have at most 50 entries");
     await expectError(client, path, { method: "POST", body: "{" }, 500, "Failed to fetch prices from Tiingo");
     expect(tiingo.requests).toEqual([]);
   });

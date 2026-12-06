@@ -42,15 +42,17 @@ function expectedNextDate(
   startDate: string, config: RecurrenceConfig, businessDaysOnly = false, after?: string
 ): string {
   const observe = (date: string) => getOccurrenceDate(date, businessDaysOnly);
+  // The server gives a rule the day of its start date as its anchor day.
+  const anchored = { ...config, anchorDay: config.anchorDay ?? Number(startDate.slice(8, 10)) };
   const advance = (date: string, from: string) => {
     for (let step = 0; step < 10_000 && observe(date) < from; step += 1) {
-      const next = getNextDate(date, config);
+      const next = getNextDate(date, anchored);
       if (next <= date) break;
       date = next;
     }
     return date;
   };
-  const [initial] = previewOccurrences({ config, startDate, today: startDate, count: 1 });
+  const [initial] = previewOccurrences({ config: anchored, startDate, today: startDate, count: 1 });
   const next = advance(initial, today());
   return after ? advance(next, addDaysToDateString(after, 1)) : next;
 }
@@ -667,6 +669,106 @@ describe("recurring HTTP parity", () => {
     const rows = await bookTransactions();
     expect(rows.filter((row) => row.recurringRuleId === rule.id)).toHaveLength(10);
     expect(new Set(rows.map((row) => `${row.recurringRuleId}:${row.date}`)).size).toBe(rows.length);
+  });
+
+  it("stores today as the next date of an old daily rule, so a run posts it once", async () => {
+    // 10,000 steps from the start date was the old limit of the walk.
+    for (const days of [9_999, 10_000, 10_001]) {
+      const rule = await create({
+        name: `Old ${days}`, frequency: "daily", startDate: inDays(-days), templateSplits: pay(1),
+      });
+      expect(rule.nextDate, `${days} days`).toBe(today());
+      await ok(`/api/b/1/recurring/${rule.id}`, { method: "DELETE" });
+    }
+    const rule = await create({
+      name: "Old", frequency: "daily", startDate: inDays(-10_002), autoCreateDaysBefore: 0, templateSplits: pay(1),
+    });
+    expect(rule.nextDate).toBe(today());
+    const result = await processRules({ processAll: true });
+    expect(result).toMatchObject({ transactionsCreated: 1, skipped: [] });
+    expect((await bookTransactions()).map((row) => [row.recurringRuleId, row.date])).toEqual([[rule.id, today()]]);
+    expect((await storedRule(rule.id)).nextDate).toBe(inDays(1));
+
+    // A schedule edit computes the next date with the same walk.
+    const edited = await create({
+      name: "Edited", frequency: "monthly", startDate: inDays(5), templateSplits: pay(1),
+    });
+    expect(await update(edited.id, { frequency: "daily", startDate: inDays(-10_002) }))
+      .toMatchObject({ nextDate: today() });
+  });
+
+  it("still posts each occurrence of an existing overdue rule", async () => {
+    // A stored date that is before today is a catch-up, not a schedule to
+    // move forward: each missed occurrence is posted.
+    const rule = await createRecurringRule({
+      name: "Behind", frequency: "daily", startDate: inDays(-3), nextDate: inDays(-3), templateSplits: pay(1),
+    });
+    const result = await processRules({ processAll: true });
+    expect(result.transactionsCreated).toBe(4);
+    expect((await bookTransactions()).map((row) => row.date)).toEqual([inDays(-3), inDays(-2), inDays(-1), today()]);
+    expect((await storedRule(rule.id)).nextDate).toBe(inDays(1));
+  });
+
+  describe("a change that commits after the run loads its rules", () => {
+    // The trigger makes the change inside the transaction that posts the
+    // first rule: it commits after the run has read its rules, and before
+    // the run claims the second rule.
+    async function twoDueRules() {
+      const first = await createRecurringRule({
+        name: "First", frequency: "monthly", startDate: today(), nextDate: today(), templateSplits: pay(1),
+      });
+      const second = await createRecurringRule({
+        name: "Second", frequency: "monthly", startDate: today(), nextDate: today(), templateDescription: "Old",
+        templateSplits: pay(5),
+      });
+      return { first, second };
+    }
+
+    async function withTrigger(firstId: number, body: string, run: () => Promise<void>) {
+      await exec(`CREATE TRIGGER test_recurring_change AFTER INSERT ON transactions
+        WHEN NEW.recurring_rule_id = ${firstId} BEGIN ${body} END`);
+      try {
+        await run();
+      } finally {
+        await exec("DROP TRIGGER IF EXISTS test_recurring_change");
+      }
+    }
+
+    it("posts nothing for a rule that was paused", async () => {
+      const { first, second } = await twoDueRules();
+      await withTrigger(first.id, `UPDATE recurring_rules SET is_active = false WHERE id = ${second.id};`, async () => {
+        const result = await processRules({ processAll: true });
+        expect(result).toMatchObject({ transactionsCreated: 1, skipped: [] });
+      });
+      const created = await bookTransactions();
+      expect(created.map((row) => row.recurringRuleId)).toEqual([first.id]);
+      expect(await storedRule(second.id)).toMatchObject({ nextDate: today(), isActive: false });
+    });
+
+    it("posts the template as it is at the claim", async () => {
+      const { first, second } = await twoDueRules();
+      await withTrigger(
+        first.id,
+        `UPDATE recurring_template_splits SET amount = amount * 3 WHERE recurring_rule_id = ${second.id};
+         UPDATE recurring_rules SET template_description = 'New', template_description_fold = 'new' WHERE id = ${second.id};`,
+        async () => {
+          expect((await processRules({ processAll: true })).transactionsCreated).toBe(2);
+        }
+      );
+      const [posted] = (await bookTransactions()).filter((row) => row.recurringRuleId === second.id);
+      expect(posted.description).toBe("New");
+      expect(posted.splits.map((split) => [split.accountId, split.amount])).toEqual([[a.rent, 15], [a.checking, -15]]);
+      expect((await storedRule(second.id)).nextDate > today()).toBe(true);
+    });
+
+    it("posts a rule that was moved to a later due date only when that date is due", async () => {
+      const { first, second } = await twoDueRules();
+      await withTrigger(first.id, `UPDATE recurring_rules SET next_date = '${inDays(40)}' WHERE id = ${second.id};`, async () => {
+        expect((await processRules({ processAll: true })).transactionsCreated).toBe(1);
+      });
+      expect((await bookTransactions()).map((row) => row.recurringRuleId)).toEqual([first.id]);
+      expect(await storedRule(second.id)).toMatchObject({ nextDate: inDays(40), isActive: true });
+    });
   });
 
   it("denies viewers write access and lets them read", async () => {

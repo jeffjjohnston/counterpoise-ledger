@@ -48,91 +48,70 @@ pub fn import_security_prices(
         return Ok(stats);
     }
 
-    if context.options.dry_run {
-        println!("  [DRY RUN] Would import prices:");
-        for snapshot in snapshots.iter().take(5) {
-            let currency = text_or_undefined(snapshot, "curr");
-            let security = context
-                .ids
-                .securities
-                .get(&currency)
-                .map_or(currency.clone(), ToString::to_string);
-            println!(
-                "    Security {security}: {} = {}",
-                text_or_undefined(snapshot, "dt"),
-                text_or_undefined(snapshot, "relrt")
-            );
-        }
-        if snapshots.len() > 5 {
-            println!("    ... and {} more", snapshots.len() - 5);
-        }
-        stats.imported = snapshots.len();
-    } else {
-        let mut rows: Vec<(i32, String, f64)> = Vec::new();
-        for snapshot in &snapshots {
-            let currency = text_or_undefined(snapshot, "curr");
-            let Some(&security_id) = context.ids.securities.get(&currency) else {
-                stats.skipped += 1;
-                context.verbose(format!("  ⊘ Skipped: Security not found for ID {currency}"));
-                continue;
-            };
-            let price = convert_date(field(snapshot, "dt").as_deref()).and_then(|date| {
-                Ok((
-                    date,
-                    convert_price_to_micros(field(snapshot, "relrt").as_deref())?,
-                ))
-            });
-            match price {
-                Ok((date, price_micros)) => rows.push((security_id, date, price_micros)),
-                Err(message) => {
-                    stats.errors += 1;
-                    context.verbose(format!(
-                        "  ✗ Error converting price for {currency} on {}: {message}",
-                        text_or_undefined(snapshot, "dt")
-                    ));
-                }
+    let mut rows: Vec<(i32, String, f64)> = Vec::new();
+    for snapshot in &snapshots {
+        let currency = text_or_undefined(snapshot, "curr");
+        let Some(&security_id) = context.ids.securities.get(&currency) else {
+            stats.skipped += 1;
+            context.verbose(format!("  ⊘ Skipped: Security not found for ID {currency}"));
+            continue;
+        };
+        let price = convert_date(field(snapshot, "dt").as_deref()).and_then(|date| {
+            Ok((
+                date,
+                convert_price_to_micros(field(snapshot, "relrt").as_deref())?,
+            ))
+        });
+        match price {
+            Ok((date, price_micros)) => rows.push((security_id, date, price_micros)),
+            Err(message) => {
+                stats.errors += 1;
+                eprintln!(
+                    "  ✗ Error converting price for {currency} on {}: {message}",
+                    text_or_undefined(snapshot, "dt")
+                );
             }
         }
+    }
 
-        for (index, chunk) in rows.chunks(BATCH_SIZE).enumerate() {
-            let start = index * BATCH_SIZE;
-            // One bad price fails the whole statement, as it does in the TypeScript.
-            let prices = chunk
-                .iter()
-                .map(|(security_id, date, price)| Ok((*security_id, date, int8(*price)?)))
-                .collect::<Result<Vec<_>, String>>();
-            let outcome = match prices {
-                Err(message) => Err(message),
-                Ok(prices) => tx.savepoint(|sp| {
-                    sp.execute(
-                        &format!(
-                            "INSERT INTO security_prices
+    for (index, chunk) in rows.chunks(BATCH_SIZE).enumerate() {
+        let start = index * BATCH_SIZE;
+        // One bad price fails the whole statement, as it does in the TypeScript.
+        let prices = chunk
+            .iter()
+            .map(|(security_id, date, price)| Ok((*security_id, date, int8(*price)?)))
+            .collect::<Result<Vec<_>, String>>();
+        let outcome = match prices {
+            Err(message) => Err(message),
+            Ok(prices) => tx.savepoint(|sp| {
+                sp.execute(
+                    &format!(
+                        "INSERT INTO security_prices
                                    (security_id, book_id, price_date, price_micros, source)
                                  {} ON CONFLICT DO NOTHING",
-                            sql::json_rows(&["#0", "?1", "#1", "#2", "'moneydance_import'"], "?2")
-                        ),
-                        &params![context.book_id, sql::json_array(&prices)],
-                    )
-                    .map(|_| ())
-                    .map_err(row_error)
-                })?,
-            };
-            match outcome {
-                Ok(()) => stats.imported += chunk.len(),
-                Err(message) => {
-                    eprintln!(
-                        "  ✗ Batch insert failed (rows {start}-{}): {message}",
-                        start + chunk.len()
-                    );
-                    stats.errors += chunk.len();
-                }
+                        sql::json_rows(&["#0", "?1", "#1", "#2", "'moneydance_import'"], "?2")
+                    ),
+                    &params![context.book_id, sql::json_array(&prices)],
+                )
+                .map(|_| ())
+                .map_err(row_error)
+            })?,
+        };
+        match outcome {
+            Ok(()) => stats.imported += chunk.len(),
+            Err(message) => {
+                eprintln!(
+                    "  ✗ Batch insert failed (rows {start}-{}): {message}",
+                    start + chunk.len()
+                );
+                stats.errors += chunk.len();
             }
-            println!(
-                "  Progress: {}/{} prices inserted...",
-                (start + BATCH_SIZE).min(rows.len()),
-                rows.len()
-            );
         }
+        println!(
+            "  Progress: {}/{} prices inserted...",
+            (start + BATCH_SIZE).min(rows.len()),
+            rows.len()
+        );
     }
 
     println!("\n📊 Security Prices Import Summary:");
@@ -164,123 +143,74 @@ pub fn import_stock_splits(
         )
     };
 
-    if context.options.dry_run {
-        println!("  [DRY RUN] Would import stock splits:");
-        // Every ratio is checked, not only the sample, and a bad one counts as
-        // an error. The full import refuses the same split, so the dry run
-        // must not report it as imported.
-        for (index, split) in splits.iter().enumerate() {
-            let ratio = ratio_of(split);
-            if index < 5 {
-                let currency = text_or_undefined(split, "curr");
-                let security = context
-                    .ids
-                    .securities
-                    .get(&currency)
-                    .map_or(currency.clone(), ToString::to_string);
-                let text = match &ratio {
-                    Ok((numerator, denominator)) => {
-                        format!(
-                            "{}-for-{}",
-                            integer_text(*numerator),
-                            integer_text(*denominator)
-                        )
-                    }
-                    Err(_) => "invalid ratio".to_owned(),
-                };
-                println!(
-                    "    Security {security}: {} - {text} ({}:{}, ratio={})",
-                    text_or_undefined(split, "dt"),
-                    text_or_undefined(split, "oldshrs"),
-                    text_or_undefined(split, "newshrs"),
-                    text_or_undefined(split, "ratio")
-                );
+    for (count, split) in splits.iter().enumerate() {
+        let currency = text_or_undefined(split, "curr");
+        let Some(&security_id) = context.ids.securities.get(&currency) else {
+            stats.skipped += 1;
+            context.verbose(format!("  ⊘ Skipped: Security not found for ID {currency}"));
+            continue;
+        };
+        let parsed = convert_date(field(split, "dt").as_deref())
+            .and_then(|date| Ok((date, ratio_of(split)?)));
+        let outcome = match parsed {
+            Err(message) => Err(message),
+            Ok((date, (numerator, denominator))) => {
+                tx.savepoint(|sp| {
+                    let transaction_id = insert_transaction(
+                        sp,
+                        context.book_id,
+                        context.now,
+                        &NewTransaction {
+                            date: date.clone(),
+                            description: Some(format!(
+                                "Stock split {}-for-{}",
+                                integer_text(numerator),
+                                integer_text(denominator)
+                            )),
+                            check_number: None,
+                            payee_id: None,
+                            is_reconciled: false,
+                        },
+                    )?;
+                    // A stock split has no account: it applies to every
+                    // account that holds the security.
+                    insert_investment_split(
+                        sp,
+                        context.book_id,
+                        &NewInvestmentSplit {
+                            transaction_id,
+                            account_id: None,
+                            security_id,
+                            action: "split",
+                            shares_micros: 0.0,
+                            price_micros: 0.0,
+                            fees_cents: 0.0,
+                            split_ratio: Some((numerator, denominator)),
+                        },
+                    )
+                })?
+                .map(|()| (date, numerator, denominator))
             }
-            match ratio {
-                Ok(_) => stats.imported += 1,
-                Err(message) => {
-                    stats.errors += 1;
-                    eprintln!(
-                        "  ✗ Invalid split for {} on {}: {message}",
-                        text_or_undefined(split, "curr"),
-                        text_or_undefined(split, "dt")
+        };
+        match outcome {
+            Ok((date, numerator, denominator)) => {
+                stats.imported += 1;
+                if context.options.verbose {
+                    println!(
+                        "  ✓ {date}: {}-for-{} split for security {security_id}",
+                        integer_text(numerator),
+                        integer_text(denominator)
                     );
+                } else if (count + 1) % 10 == 0 {
+                    println!("  Progress: {}/{}...", count + 1, splits.len());
                 }
             }
-        }
-        if splits.len() > 5 {
-            println!("    ... and {} more", splits.len() - 5);
-        }
-    } else {
-        for (count, split) in splits.iter().enumerate() {
-            let currency = text_or_undefined(split, "curr");
-            let Some(&security_id) = context.ids.securities.get(&currency) else {
-                stats.skipped += 1;
-                context.verbose(format!("  ⊘ Skipped: Security not found for ID {currency}"));
-                continue;
-            };
-            let parsed = convert_date(field(split, "dt").as_deref())
-                .and_then(|date| Ok((date, ratio_of(split)?)));
-            let outcome = match parsed {
-                Err(message) => Err(message),
-                Ok((date, (numerator, denominator))) => {
-                    tx.savepoint(|sp| {
-                        let transaction_id = insert_transaction(
-                            sp,
-                            context.book_id,
-                            context.now,
-                            &NewTransaction {
-                                date: date.clone(),
-                                description: Some(format!(
-                                    "Stock split {}-for-{}",
-                                    integer_text(numerator),
-                                    integer_text(denominator)
-                                )),
-                                check_number: None,
-                                payee_id: None,
-                                is_reconciled: false,
-                            },
-                        )?;
-                        // A stock split has no account: it applies to every
-                        // account that holds the security.
-                        insert_investment_split(
-                            sp,
-                            context.book_id,
-                            &NewInvestmentSplit {
-                                transaction_id,
-                                account_id: None,
-                                security_id,
-                                action: "split",
-                                shares_micros: 0.0,
-                                price_micros: 0.0,
-                                fees_cents: 0.0,
-                                split_ratio: Some((numerator, denominator)),
-                            },
-                        )
-                    })?
-                    .map(|()| (date, numerator, denominator))
-                }
-            };
-            match outcome {
-                Ok((date, numerator, denominator)) => {
-                    stats.imported += 1;
-                    if context.options.verbose {
-                        println!(
-                            "  ✓ {date}: {}-for-{} split for security {security_id}",
-                            integer_text(numerator),
-                            integer_text(denominator)
-                        );
-                    } else if (count + 1) % 10 == 0 {
-                        println!("  Progress: {}/{}...", count + 1, splits.len());
-                    }
-                }
-                Err(message) => {
-                    stats.errors += 1;
-                    context.verbose(format!(
-                        "  ✗ Error importing split for {currency} on {}: {message}",
-                        text_or_undefined(split, "dt")
-                    ));
-                }
+            Err(message) => {
+                stats.errors += 1;
+                eprintln!(
+                    "  ✗ Error importing split for {currency} on {}: {message}",
+                    text_or_undefined(split, "dt")
+                );
             }
         }
     }

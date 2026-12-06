@@ -215,6 +215,32 @@ describe("MCP Payee Tools", () => {
     });
   });
 
+  describe("update_payee", () => {
+    it("reports a whitespace-only rename as invalid input before checking the book", async () => {
+      for (const target of [bookId, 999]) {
+        const result = await mcp.client.callTool({
+          name: "update_payee",
+          arguments: { bookId: target, payeeId: 1, name: " \t " },
+        });
+        expect(result.isError).toBe(true);
+        const [content] = result.content as Array<{ type: string; text: string }>;
+        expect(content.text).toMatch(/^MCP error -32602: Input validation error: .*update_payee.*Name is required/s);
+      }
+    });
+
+    it("returns the renamed payee and refuses a name used by another payee", async () => {
+      const shop = await createPayee({ name: "Shop", bookId });
+      await createPayee({ name: "Other", bookId });
+      const args = { bookId, payeeId: shop.id };
+      const renamed = await callTool("update_payee", { ...args, name: "  Corner   Shop " });
+      expect(renamed).toMatchObject({ isError: false, data: { bookId, id: shop.id, name: "Corner Shop" } });
+      const conflict = await callTool("update_payee", { ...args, name: "OTHER" });
+      expect(conflict.isError).toBe(true);
+      expect(conflict.data.error).toMatch(/already exists/i);
+      expect((await callTool("get_payee", args)).data.name).toBe("Corner Shop");
+    });
+  });
+
   describe("delete_payee", () => {
     it("deletes an unused payee", async () => {
       const payee = await createPayee({ name: "Unused Payee", bookId });

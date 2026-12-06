@@ -21,7 +21,7 @@ describe("PayeeAutocomplete (ID mode)", () => {
     render(
       <PayeeAutocomplete payees={payees} value={1} onChange={vi.fn()} />
     );
-    const input = screen.getByRole("textbox") as HTMLInputElement;
+    const input = screen.getByRole("combobox") as HTMLInputElement;
     expect(input.value).toBe("Whole Foods");
   });
 
@@ -29,7 +29,7 @@ describe("PayeeAutocomplete (ID mode)", () => {
     render(
       <PayeeAutocomplete payees={payees} value={null} onChange={vi.fn()} />
     );
-    const input = screen.getByRole("textbox");
+    const input = screen.getByRole("combobox");
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "wal" } });
 
@@ -46,11 +46,11 @@ describe("PayeeAutocomplete (ID mode)", () => {
     render(
       <PayeeAutocomplete payees={ranked} value={null} onChange={vi.fn()} />
     );
-    const input = screen.getByRole("textbox");
+    const input = screen.getByRole("combobox");
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "uni" } });
 
-    const options = screen.getAllByRole("button").map((b) => b.textContent);
+    const options = screen.getAllByRole("option").map((b) => b.textContent);
     expect(options).toEqual([
       "United Airlines",
       "American Civil Liberties Union",
@@ -63,7 +63,7 @@ describe("PayeeAutocomplete (ID mode)", () => {
     render(
       <PayeeAutocomplete payees={payees} value={null} onChange={onChange} />
     );
-    const input = screen.getByRole("textbox");
+    const input = screen.getByRole("combobox");
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "Tar" } });
     fireEvent.click(screen.getByText("Target"));
@@ -83,7 +83,7 @@ describe("PayeeAutocomplete (ID mode)", () => {
     render(
       <PayeeAutocomplete payees={payees} value={null} onChange={onChange} />
     );
-    const input = screen.getByRole("textbox");
+    const input = screen.getByRole("combobox");
     fireEvent.focus(input);
 
     // dropdown is now open (focus triggers setIsOpen(true))
@@ -106,7 +106,7 @@ describe("PayeeAutocomplete (text mode)", () => {
         onTextChange={vi.fn()}
       />
     );
-    const input = screen.getByRole("textbox") as HTMLInputElement;
+    const input = screen.getByRole("combobox") as HTMLInputElement;
     expect(input.value).toBe("Whole");
   });
 
@@ -119,7 +119,7 @@ describe("PayeeAutocomplete (text mode)", () => {
         onTextChange={onTextChange}
       />
     );
-    const input = screen.getByRole("textbox");
+    const input = screen.getByRole("combobox");
     fireEvent.change(input, { target: { value: "New Payee" } });
     expect(onTextChange).toHaveBeenCalledWith("New Payee");
   });
@@ -133,7 +133,7 @@ describe("PayeeAutocomplete (text mode)", () => {
         onTextChange={onTextChange}
       />
     );
-    const input = screen.getByRole("textbox");
+    const input = screen.getByRole("combobox");
     fireEvent.focus(input);
     fireEvent.click(screen.getByText("Target"));
     expect(onTextChange).toHaveBeenCalledWith("Target");

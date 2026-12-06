@@ -6,7 +6,7 @@ use crate::{
     db_scope::{write_transaction, write_transaction_or},
     error::{ApiError, ApiResult, error, error_owned, internal_error},
     plaid::{Plaid, is_configuration_error},
-    plaid_token_keys::key_failure,
+    plaid_token_keys::{Binding, key_failure},
     platform,
     routes::plaid_sync::{SYNC_RUNNING, connection_lease, database_failure},
     routes::reconcile::{UNLINK_SET, unlink_allowed_from},
@@ -102,7 +102,7 @@ pub(crate) const DUPLICATE_ITEM: &str = "A token with this itemId already exists
 const CREATE_TOKEN_REQUIRED: &str = "financialInstitution, itemId, and accessToken are required";
 const UPDATE_TOKEN_REQUIRED: &str = "financialInstitution and itemId are required";
 
-const TOKEN_COLUMNS: &str = "id, financial_institution, item_id, access_token, access_token_key, created_at, updated_at, is_demo";
+const TOKEN_COLUMNS: &str = "id, financial_institution, item_id, access_token, access_token_key, created_at, updated_at, is_demo, book_id";
 
 #[derive(ledger_db::store::FromRow)]
 struct TokenRow {
@@ -116,13 +116,26 @@ struct TokenRow {
     created_at: NaiveDateTime,
     updated_at: NaiveDateTime,
     is_demo: bool,
+    book_id: i32,
 }
 
 impl TokenRow {
+    /// The row that its ciphertext is bound to.
+    fn binding(&self) -> Binding<'_> {
+        Binding {
+            book_id: i64::from(self.book_id),
+            item_id: &self.item_id,
+        }
+    }
+
     /// The plaintext access token.
     fn access_token(&self, plaid: &Plaid) -> Result<String, ApiError> {
         plaid
-            .open_token(&self.access_token, self.access_token_key.as_deref())
+            .open_token(
+                &self.access_token,
+                self.access_token_key.as_deref(),
+                self.binding(),
+            )
             .map_err(key_failure)
     }
 }
@@ -239,7 +252,14 @@ pub(crate) async fn create_token(
     if duplicate {
         return Err(error(StatusCode::CONFLICT, DUPLICATE_ITEM));
     }
-    let sealed = state.plaid.seal_token(&access_token).map_err(key_failure)?;
+    let binding = Binding {
+        book_id: i64::from(book.book_id()),
+        item_id: &item_id,
+    };
+    let sealed = state
+        .plaid
+        .seal_token(&access_token, binding)
+        .map_err(key_failure)?;
     let now = now_millis();
     let token: TokenRow = state.database.query_row(&format!(
         "INSERT INTO plaid_tokens
@@ -296,8 +316,20 @@ pub(crate) async fn update_token(
     if duplicate {
         return Err(error(StatusCode::CONFLICT, DUPLICATE_ITEM));
     }
+    // The ciphertext is bound to the Item, so a new Item ID seals the stored
+    // token again for it, when the token opens and is encrypted. A token
+    // that does not open is kept as it is: it did not open before either.
+    let binding = Binding {
+        book_id: i64::from(book.book_id()),
+        item_id: &item_id,
+    };
+    let resealed =
+        (access_token.is_none() && item_id != stored.item_id && stored.access_token_key.is_some())
+            .then(|| stored.access_token(&state.plaid).ok())
+            .flatten();
     let sealed = access_token
-        .map(|token| state.plaid.seal_token(token))
+        .or(resealed.as_deref())
+        .map(|token| state.plaid.seal_token(token, binding))
         .transpose()
         .map_err(key_failure)?;
     let (sealed_text, sealed_key) = sealed.map(|sealed| (sealed.text, sealed.key_id)).unzip();
@@ -765,6 +797,24 @@ pub(crate) async fn set_token_accounts(
     }
     let now = now_millis();
     write_transaction_or(&state.database, database, |tx| {
+        // The accounts that have no mapping before this request. A sync
+        // dropped their rows and moved the shared cursor past them, so the
+        // next sync must fetch them again (`backfill_pending`, migration
+        // 0027).
+        let unmapped: Vec<String> = if plaid_ids.is_empty() {
+            Vec::new()
+        } else {
+            tx.query(
+                &format!(
+                    "SELECT plaid_account_id FROM plaid_accounts
+                     WHERE token_id = ?1 AND plaid_account_id {in2}
+                       AND counterpoise_account_id IS NULL",
+                    in2 = sql::in_texts("?2")
+                ),
+                &params![token_id, sql::json_array(&plaid_ids)],
+            )
+            .map_err(database)?
+        };
         if !plaid_ids.is_empty() {
             tx.execute(
                 &format!(
@@ -779,10 +829,18 @@ pub(crate) async fn set_token_accounts(
         for assignment in &assignments {
             // Each ID passed `database_id` above.
             let account_id = assignment.counterpoise_account_id.map(|id| id as i32);
+            let backfill = account_id.is_some() && unmapped.contains(&assignment.plaid_account_id);
             tx.execute(
-                "UPDATE plaid_accounts SET counterpoise_account_id = ?3, updated_at = ?4
+                "UPDATE plaid_accounts SET counterpoise_account_id = ?3, updated_at = ?4,
+                        backfill_pending = CASE WHEN ?5 THEN 1 ELSE backfill_pending END
                  WHERE token_id = ?1 AND plaid_account_id = ?2",
-                &params![token_id, &assignment.plaid_account_id, account_id, now],
+                &params![
+                    token_id,
+                    &assignment.plaid_account_id,
+                    account_id,
+                    now,
+                    backfill
+                ],
             )
             .map_err(database)?;
         }

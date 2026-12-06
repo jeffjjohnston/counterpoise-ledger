@@ -2,15 +2,7 @@
 
 exports[`security price HTTP parity > fetches Tiingo prices per symbol and reports each failure 1`] = `
 [
-  "/tiingo/daily/%C3%9F/prices",
-  "/tiingo/daily/0/prices",
-  "/tiingo/daily/1.5/prices",
-  "/tiingo/daily/1e+21/prices",
-  "/tiingo/daily/1e-7/prices",
-  "/tiingo/daily/5/prices",
-  "/tiingo/daily/A,B,/prices",
   "/tiingo/daily/BADDATE/prices",
-  "/tiingo/daily/BRK%20B/prices",
   "/tiingo/daily/BROKE/prices",
   "/tiingo/daily/EMPTY/prices",
   "/tiingo/daily/LENGTHZERO/prices",
@@ -23,48 +15,6 @@ exports[`security price HTTP parity > fetches Tiingo prices per symbol and repor
   "/tiingo/daily/NULLFIRST/prices",
   "/tiingo/daily/OBJ/prices",
   "/tiingo/daily/VTI/prices",
-  "/tiingo/daily/X?y=1/prices",
-  "/tiingo/daily/[object%20Object]/prices",
   "/tiingo/daily/bnd/prices",
-  "/tiingo/daily/null/prices",
-  "/tiingo/daily/true/prices",
-  "/tiingo/x/prices",
 ]
-`;
-
-exports[`security price HTTP parity > stores a source that is not a string as Node does 1`] = `
-{
-  """": {
-    "source": "",
-    "status": 200,
-  },
-  "1.5": {
-    "source": "1.5",
-    "status": 200,
-  },
-  "5": {
-    "source": "5",
-    "status": 200,
-  },
-  "[1,"b"]": {
-    "source": "1,b",
-    "status": 200,
-  },
-  "false": {
-    "source": "false",
-    "status": 200,
-  },
-  "null": {
-    "source": null,
-    "status": 200,
-  },
-  "true": {
-    "source": "true",
-    "status": 200,
-  },
-  "{"a":1}": {
-    "source": "[object Object]",
-    "status": 200,
-  },
-}
 `;

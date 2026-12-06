@@ -64,8 +64,9 @@ pub(crate) async fn list_payees(
   `rust-api/server/src/error.rs`.
 - **Bodies**: read the body as `Bytes` and parse it with `parse_json_body()`
   or `from_json_bytes()` in `validation.rs`. Then validate it with a typed
-  validator, such as `validate_payee_create()` or `validate_account_create()`.
-  See "Rust request validation and references" below.
+  body (`typed_body()` and a struct such as `CreateAccountBody`), or with a
+  typed validator where the domain has not moved yet. See "Rust request
+  validation and references" and "Typed bodies" below.
 - **Never pass a raw body on to SQL.** A validator carries only the declared
   fields into a write. That is what stops a client setting `book_id`, `id`,
   or any other column it does not own.
@@ -202,7 +203,7 @@ aggregates cast to integer JSON values.
 `tests/http/` covers these contracts.
 
 The account and payee writes are also in Rust: `POST /accounts`,
-`PUT` and `DELETE /accounts/[id]`, `POST /payees`, and `DELETE /payees/[id]`.
+`PUT` and `DELETE /accounts/[id]`, `POST /payees`, and `PATCH` and `DELETE /payees/[id]`.
 They keep these Node rules:
 
 - An investment account and its cash sub-account change in one transaction.
@@ -611,22 +612,20 @@ a poll would keep the object awake, so it has neither:
 
 ### Rust request validation and references
 
-`rust-api/server/src/validation.rs` has shared JSON body parsing, first-value
-query parsing, and the first typed write payload, `validate_account_create`.
+`rust-api/server/src/validation.rs` has shared JSON body parsing and
+first-value query parsing.
 Parse every JSON body, and every JSON response from Plaid, Tiingo or
 TypeSafe, with `from_json_bytes`, never `serde_json::from_slice`. It reads
 the bytes as `request.json()` and `response.json()` do: invalid UTF-8
 becomes U+FFFD, and up to two leading byte order marks are removed (undici
 removes one, and its `TextDecoder` removes one more). `from_slice` refuses
 both, so Node accepts a body that Rust would refuse.
-Malformed JSON receives the route's existing 500 message; a parsed body with
-invalid fields receives the first zod-compatible 400 `{ error }`
-message for the account create schema, normalizes the icon as a grapheme, and
-only carries declared fields into a write handler. Unknown JSON keys such as
-`bookId` and `id` cannot be passed on to SQL. `require_account_parent` checks
-`id` **and** `book_id` before accepting a parent reference. Port each new zod
-schema to a similarly typed Rust validator; do not deserialize a raw request
-object and spread its keys into an insert. The account GET uses
+Malformed JSON receives the route's existing 500 message. A parsed body with
+invalid fields receives a 400 `{ error }`, and only the declared fields go
+into a write handler. Unknown JSON keys such as `bookId` and `id` cannot be
+passed on to SQL. `require_account_parent` checks `id` **and** `book_id`
+before accepting a parent reference. Do not deserialize a raw request object
+and spread its keys into an insert. The account GET uses
 `first_query_values` before checking its list schema, preserving duplicate,
 unknown-key, and date-error behavior.
 
@@ -646,12 +645,12 @@ Every Rust write handler uses these helpers, account `POST` included.
 
 #### Typed bodies
 
-`rust-api/server/src/body.rs` is a second way to validate a body. These
-bodies of the API contract use it: books, securities, payee create, book
-members, login, API key create and the Plaid link session. The other routes
-still use the validators above: accounts, transactions, security prices, and
-each body that is not in the contract (registration, recurring rules, bank
-sync). The move goes one domain at a time, each with the owner's agreement.
+`rust-api/server/src/body.rs` is a second way to validate a body. Each of the
+18 bodies of the API contract uses it: books, securities, accounts, security
+prices, transactions (`transaction_input.rs`), payee create and rename, book members,
+login, API key create and the Plaid link session. The bodies that are not in
+the contract (registration, recurring rules, bank sync) still use the
+validators above.
 
 A body is a struct that derives `Deserialize` and `ToSchema`
 (`CreateBookBody` in `routes/books.rs`, `UpdateSecurityBody` in
@@ -668,6 +667,22 @@ keyword cannot differ:
 | `PositiveInt` | Zero, a negative number, a fraction, a number above 2^53 - 1 | `exclusiveMinimum` 0 |
 | An enum from `string_enum!` | Text that is not one of its texts | `enum` |
 | `Nullable<T>` | What `T` refuses; it takes `null` | `anyOf` of `T` and `null` |
+| `TextOrNull` | A value that is not a string or `null` | `type` of `string` and `null` |
+| `IsoDate` | Text that is not a real date as `YYYY-MM-DD` | `$ref` to `LedgerDate`; with `#[schema(inline)]`, a string with `format: date` |
+| `MinItems<T, 2>` | A list with fewer items, or an item that `T` refuses | `array` of `T` with `minItems` (none for 0) |
+| `Nested<T>` | What the object `T` refuses; the message names the field in `T` | the schema of `T`, inline |
+| `SafeInt` | A fraction, a number beyond ±(2^53 - 1) | `integer` |
+| `NonNegativeInt` | What `SafeInt` refuses, and a negative number | `minimum` 0 |
+| `IsoTimestamp` | Text that is not a UTC instant with `Z` | a string with `format: date-time` |
+
+- Put each object of a list in `Nested`, so that a refusal reads
+  `splits: accountId: must be a positive integer`. Serde alone names only
+  the top-level field.
+
+- A list that the route reads item by item, and in which it drops a bad
+  item, holds JSON values: see `PriceUpdates` and `set_prices` in
+  `routes/security_prices.rs`. `typed_object` reads one item and gives the
+  reason as text.
 
 - Read the body with `typed_body(&parse_json_body(...)?)`. Malformed JSON
   still gets the route's 500 message, from `parse_json_body`.

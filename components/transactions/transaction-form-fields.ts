@@ -3,7 +3,15 @@
 // payload. They do not touch React state, so the form keeps the order of its
 // state updates and its side effects (toast, confirm, focus).
 
-import { buildReinvestSplits, parseStrictCurrency } from "@/lib/wasm-client";
+import {
+  buildBuySplits,
+  buildCapGainSplits,
+  buildDividendSplits,
+  buildReinvestSplits,
+  buildSellSplits,
+  getInvestmentGrossAmountCents,
+  parseStrictCurrency,
+} from "@/lib/wasm-client";
 import type {
   InvestmentSplitInput,
   SplitInput,
@@ -22,7 +30,8 @@ export type InvestmentFormAction = InvestmentSplitInput["action"] | "reinvest";
 export interface TransactionFormSubmitData {
   date: string;
   description: string;
-  notes?: string;
+  /** Null only in an edit: it clears the stored notes. */
+  notes?: string | null;
   checkNumber?: string;
   payeeName?: string;
   isReconciled?: boolean;
@@ -41,6 +50,26 @@ export const formatMicrosInput = (value: number) => {
   const formatted = (value / 1_000_000).toFixed(6);
   return formatted.replace(/\.?0+$/, "");
 };
+
+/**
+ * The income account that a Dividend or a Dividend Reinvest defaults to: an
+ * active income account whose name holds "dividend", in any letter case. An
+ * account named just "Dividend" or "Dividends" (after the last ":" of a path
+ * name) comes first; otherwise the first match in the list. Null when the book
+ * has none.
+ */
+export function findDividendIncomeAccountId(
+  accounts: ReadonlyArray<{ id: number; name: string; type: string; isActive: boolean }>
+): number | null {
+  const candidates = accounts.filter(
+    (account) =>
+      account.type === "income" && account.isActive && /dividend/i.test(account.name)
+  );
+  const exact = candidates.find((account) =>
+    /^dividends?$/i.test(account.name.split(":").pop()!.trim())
+  );
+  return (exact ?? candidates[0])?.id ?? null;
+}
 
 export interface SimpleFields {
   amount: string;
@@ -141,6 +170,157 @@ export function investmentFieldsFromTransaction(
   };
 }
 
+/** The values of an investment-mode entry, for an action other than Dividend Reinvest. */
+export interface InvestmentEntryInput {
+  action: InvestmentSplitInput["action"];
+  securityId: number;
+  securityAccountId: number;
+  cashAccountId: number;
+  incomeAccountId: number;
+  feeAccountId: number | null;
+  sharesMicros: number;
+  priceMicros: number;
+  feesCents: number;
+  /** The cash amount of a dividend or a capital gain. */
+  incomeCents: number;
+  splitNumerator?: number;
+  splitDenominator?: number;
+}
+
+/**
+ * The ledger splits and the investment split that investment mode saves, for
+ * an action other than Dividend Reinvest. Throws on a bad input, as the
+ * builders do. useInvestmentEntry saves with it, and editFieldsFromTransaction
+ * uses it to find a saved transaction that investment mode would change.
+ */
+export function buildInvestmentEntry(input: InvestmentEntryInput): {
+  splits: SplitInput[];
+  investmentSplit: InvestmentSplitInput;
+} {
+  const { action, securityAccountId, cashAccountId, incomeAccountId } = input;
+  const isSplitAction = action === "split";
+  const isIncomeAction = action === "dividend" || action === "capGain";
+  const sharesMicros = isSplitAction ? 0 : input.sharesMicros;
+  const priceMicros = isSplitAction ? 0 : input.priceMicros;
+  const feesCents = isSplitAction ? 0 : input.feesCents;
+  const grossAmount = getInvestmentGrossAmountCents(sharesMicros, priceMicros);
+  const tradeFeeAccountId = feesCents > 0 ? input.feeAccountId ?? undefined : undefined;
+
+  let splits: SplitInput[];
+  switch (action) {
+    case "buy":
+      splits = buildBuySplits({
+        securityAccountId,
+        cashAccountId,
+        feeAccountId: tradeFeeAccountId,
+        sharesMicros,
+        priceMicros,
+        feesCents,
+      });
+      break;
+    case "sell":
+      splits = buildSellSplits({
+        securityAccountId,
+        cashAccountId,
+        feeAccountId: tradeFeeAccountId,
+        sharesMicros,
+        priceMicros,
+        feesCents,
+      });
+      break;
+    case "dividend":
+      splits = buildDividendSplits({ cashAccountId, incomeAccountId, amountCents: input.incomeCents });
+      break;
+    case "capGain":
+      splits = buildCapGainSplits({ cashAccountId, incomeAccountId, amountCents: input.incomeCents });
+      break;
+    case "fee": {
+      const feeAmount = feesCents > 0 ? feesCents : grossAmount;
+      splits = [
+        { accountId: input.feeAccountId ?? 0, amount: feeAmount },
+        { accountId: cashAccountId, amount: -feeAmount },
+      ];
+      break;
+    }
+    case "split":
+      splits = [
+        { accountId: securityAccountId, amount: 0 },
+        { accountId: cashAccountId, amount: 0 },
+      ];
+      break;
+    default:
+      splits = [];
+  }
+
+  return {
+    splits,
+    investmentSplit: {
+      securityId: input.securityId,
+      action,
+      sharesMicros: isIncomeAction ? 0 : sharesMicros,
+      priceMicros: isIncomeAction ? 0 : priceMicros,
+      feesCents,
+      splitNumerator: isSplitAction ? input.splitNumerator : undefined,
+      splitDenominator: isSplitAction ? input.splitDenominator : undefined,
+    },
+  };
+}
+
+/**
+ * True when a save in investment mode, with the fields that
+ * investmentFieldsFromTransaction found, writes the same ledger splits and
+ * the same investment split again.
+ *
+ * Investment mode writes the cash leg to the cash account of the investment
+ * account. An imported trade can have its cash leg in another account, for
+ * example a buy paid from Checking. Investment mode would move that leg, so
+ * such a transaction must open in journal mode.
+ */
+function investmentSaveKeeps(transaction: TransactionWithSplits, fields: InvestmentFields): boolean {
+  const stored = transaction.investmentSplits?.[0];
+  if (!stored || fields.accountId === undefined) return false;
+  // The form uses the active cash account of the investment account. 0 is no
+  // account, so a cash leg that the form would write elsewhere cannot match.
+  const cash = transaction.splits.find((split) => split.account.isInvestmentCash);
+  const cashAccountId =
+    cash && cash.account.parentId === fields.accountId && cash.account.isActive ? cash.accountId : 0;
+
+  let built: ReturnType<typeof buildInvestmentEntry>;
+  try {
+    built = buildInvestmentEntry({
+      action: stored.action,
+      securityId: stored.securityId,
+      securityAccountId: fields.accountId,
+      cashAccountId,
+      incomeAccountId: fields.incomeAccountId ?? 0,
+      feeAccountId: fields.feeAccountId ?? null,
+      sharesMicros: stored.sharesMicros,
+      priceMicros: stored.priceMicros,
+      feesCents: stored.feesCents ?? 0,
+      // The form fills the dividend and the capital gain from the cash split.
+      incomeCents: cash?.amount ?? 0,
+      splitNumerator: stored.splitNumerator ?? undefined,
+      splitDenominator: stored.splitDenominator ?? undefined,
+    });
+  } catch {
+    return false;
+  }
+
+  const storedSplits = transaction.splits.map((split) => ({
+    accountId: split.accountId,
+    amount: split.amount,
+  }));
+  if (!sameSplits(storedSplits, built.splits)) return false;
+  const saved = built.investmentSplit;
+  return (
+    saved.sharesMicros === stored.sharesMicros &&
+    saved.priceMicros === stored.priceMicros &&
+    saved.feesCents === (stored.feesCents ?? 0) &&
+    (saved.splitNumerator ?? null) === (stored.splitNumerator ?? null) &&
+    (saved.splitDenominator ?? null) === (stored.splitDenominator ?? null)
+  );
+}
+
 /**
  * The Dividend Reinvest fields of a saved transaction: exactly one dividend
  * split and one buy split of the same security. Null for another shape, or
@@ -208,11 +388,13 @@ export function reinvestFieldsFromTransaction(
  * The field values that open a saved transaction for edit.
  *
  * Investment mode shows one investment split, and its save replaces all the
- * investment splits of the transaction. A transaction with more than one
- * investment split therefore opens in journal mode, unless it is a reinvested
- * dividend that Dividend Reinvest saves again unchanged. A journal save sends
- * no investment splits, and the server keeps the splits that the transaction
- * has.
+ * investment splits and the ledger splits of the transaction. A transaction
+ * with investment splits therefore opens in investment mode only when that
+ * save writes the same splits again: one investment split that
+ * investmentSaveKeeps accepts, or a reinvested dividend that Dividend Reinvest
+ * saves again unchanged. Another transaction with investment splits opens in
+ * journal mode. A journal save sends no investment splits, and the server
+ * keeps the splits that the transaction has.
  */
 export function editFieldsFromTransaction(transaction: TransactionWithSplits): EditFields {
   const splits = transaction.splits.map((s) => ({
@@ -220,12 +402,15 @@ export function editFieldsFromTransaction(transaction: TransactionWithSplits): E
     amount: s.amount,
   }));
   const investmentSplitCount = transaction.investmentSplits?.length ?? 0;
-  const investment =
-    investmentSplitCount === 1
-      ? investmentFieldsFromTransaction(transaction)
-      : reinvestFieldsFromTransaction(transaction);
+  let investment: InvestmentFields | null = null;
+  if (investmentSplitCount === 1) {
+    const fields = investmentFieldsFromTransaction(transaction);
+    investment = fields && investmentSaveKeeps(transaction, fields) ? fields : null;
+  } else {
+    investment = reinvestFieldsFromTransaction(transaction);
+  }
   let mode: TransactionMode = splits.length === 2 ? "simple" : "journal";
-  if (investmentSplitCount > 1) mode = "journal";
+  if (investmentSplitCount > 0) mode = "journal";
   if (investment) mode = "investment";
   return {
     date: transaction.date,
@@ -308,11 +493,17 @@ export interface SubmitFields {
   isFloating: boolean;
   /** The check number is sent only when a bank account is in the entry. */
   hasBankAccountInvolved: boolean;
+  /** The payload is for an update of a saved transaction. */
+  isEdit: boolean;
 }
 
 /**
- * The onSubmit payload. Notes go only when they are not blank. The
- * `investmentSplits` key is always there, also when its value is undefined.
+ * The onSubmit payload. The `investmentSplits` key is always there, also when
+ * its value is undefined.
+ *
+ * Blank notes of a new entry are left out: the create refuses `notes: null`.
+ * Blank notes of an edit go as `null`, which clears the stored notes. The
+ * update keeps the stored notes when the field is absent.
  */
 export function buildSubmitPayload(
   fields: SubmitFields,
@@ -322,7 +513,7 @@ export function buildSubmitPayload(
   return {
     date: fields.date,
     description: fields.description,
-    ...(notes && { notes }),
+    ...(notes ? { notes } : fields.isEdit ? { notes: null } : {}),
     ...(fields.hasBankAccountInvolved && { checkNumber: fields.checkNumber.trim() }),
     payeeName: fields.payeeName.trim(),
     isReconciled: fields.isReconciled,

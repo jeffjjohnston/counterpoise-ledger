@@ -10,6 +10,10 @@ import { evaluateExpression } from "@/lib/wasm-client";
 import { apiPost, apiPut, toMessage } from "@/lib/api-client";
 import { useToast } from "@/components/ui/ToastProvider";
 
+/** The most symbols that POST /security-prices/tiingo takes in one request
+ * (`MAX_SYMBOLS` in rust-api/server/src/tiingo.rs). */
+export const TIINGO_SYMBOLS_PER_REQUEST = 50;
+
 const MICROS_PER_SHARE = 1_000_000;
 
 type SecurityWithPrice = {
@@ -216,18 +220,52 @@ export function UpdatePricesModal({
         return;
       }
 
-      const data = await apiPost<{
+      // The route takes at most TIINGO_SYMBOLS_PER_REQUEST symbols, so a
+      // larger book asks in batches. Each symbol is asked once.
+      const unique = [...new Map(symbolsToFetch.map((symbol) => [symbol.toUpperCase(), symbol])).values()];
+      const data: {
         prices: { symbol: string; price: number; date: string }[];
         errors: { symbol: string; error: string }[];
-        fetchDisabled?: string[];
-      }>(`/api/b/${bookId}/security-prices/tiingo`, { symbols: symbolsToFetch });
-
-      // apiPost resolves with whatever the response carried, including null for
-      // an ok response with an unparseable body. Anything this code cannot read
-      // has to fail here, inside the try, where the catch below turns it into a
-      // message — see the setPriceUpdates comment.
-      if (!Array.isArray(data?.prices) || !Array.isArray(data?.errors)) {
-        throw new Error("The price service returned an unexpected response");
+        fetchDisabled: string[];
+      } = { prices: [], errors: [], fetchDisabled: [] };
+      // A batch that fails ends the loop, but the batches before it stay:
+      // their requests counted against the Tiingo limit, and their 404s
+      // already turned fetching off on the server. The failure is reported
+      // after they are shown.
+      let failure: unknown = null;
+      for (let start = 0; start < unique.length; start += TIINGO_SYMBOLS_PER_REQUEST) {
+        let batch;
+        try {
+          batch = await apiPost<{
+          prices: { symbol: string; price: number; date: string }[];
+          errors: { symbol: string; error: string }[];
+          fetchDisabled?: string[];
+          rateLimited?: boolean;
+          }>(`/api/b/${bookId}/security-prices/tiingo`, {
+            symbols: unique.slice(start, start + TIINGO_SYMBOLS_PER_REQUEST),
+          });
+          // apiPost resolves with whatever the response carried, including null for
+          // an ok response with an unparseable body. Anything this code cannot read
+          // fails here, and the catch below turns it into a message after the
+          // earlier batches are shown — see the setPriceUpdates comment.
+          if (!Array.isArray(batch?.prices) || !Array.isArray(batch?.errors)) {
+            throw new Error("The price service returned an unexpected response");
+          }
+        } catch (error) {
+          failure = error;
+          break;
+        }
+        data.prices.push(...batch.prices);
+        data.errors.push(...batch.errors);
+        if (Array.isArray(batch.fetchDisabled)) data.fetchDisabled.push(...batch.fetchDisabled);
+        // Tiingo's request limit is used up: each later request would fail
+        // too, and would count against the limit. Keep what came back.
+        if (batch.rateLimited === true) {
+          for (const symbol of unique.slice(start + TIINGO_SYMBOLS_PER_REQUEST)) {
+            data.errors.push({ symbol, error: "Not fetched: the Tiingo request limit was reached" });
+          }
+          break;
+        }
       }
       const { prices, errors } = data;
 
@@ -262,7 +300,7 @@ export function UpdatePricesModal({
       // Tiingo does not know these symbols, and the route has turned off
       // fetching for their securities. Show that in the checkboxes.
       const disabled = new Set(
-        (Array.isArray(data.fetchDisabled) ? data.fetchDisabled : []).map((symbol) =>
+        data.fetchDisabled.map((symbol) =>
           String(symbol).toUpperCase()
         )
       );
@@ -284,6 +322,7 @@ export function UpdatePricesModal({
           .join("\n");
         toast.error(`Some prices could not be fetched:\n\n${errorMessage}`);
       }
+      if (failure !== null) throw failure;
     } catch (error) {
       console.error("Error fetching prices:", error);
       toast.error(toMessage(error, "Failed to fetch prices"));

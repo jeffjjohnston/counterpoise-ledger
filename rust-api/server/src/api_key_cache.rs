@@ -84,9 +84,10 @@ impl ApiKeyCache {
         let Some(cached) = cached else {
             return Ok(None);
         };
+        // A key that was deleted, or whose expiry passed, signs in no more.
         let still_exists: Option<i32> = sql.query_optional(
-            "SELECT id FROM api_keys WHERE id = ?1",
-            &params![cached.principal.key_id],
+            "SELECT id FROM api_keys WHERE id = ?1 AND (expires_at IS NULL OR expires_at > ?2)",
+            &params![cached.principal.key_id, platform::timestamp()],
         )?;
         if still_exists.is_none() {
             let mut state = self.state.lock().expect("API key cache mutex poisoned");

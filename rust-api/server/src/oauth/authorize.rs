@@ -296,6 +296,25 @@ pub(super) async fn details(
             &params![user_id],
         )
         .unwrap_or_default();
+    let books: Vec<(i32, String, String)> = match state.database.query(
+        "SELECT b.id, b.name, bm.role FROM book_members bm JOIN books b ON b.id = bm.book_id
+         WHERE bm.user_id = ?1 ORDER BY b.id",
+        &params![user_id],
+    ) {
+        Ok(rows) => rows,
+        Err(cause) => {
+            tracing::error!(error = %cause, "Could not list the books for the consent page");
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not list your books",
+            )
+            .into_response();
+        }
+    };
+    let books: Vec<Value> = books
+        .into_iter()
+        .map(|(id, name, role)| json!({ "id": id, "name": name, "role": role }))
+        .collect();
     let loopback_only = approved.client.redirect_uris.iter().all(|uri| {
         url::Url::parse(uri)
             .ok()
@@ -315,6 +334,8 @@ pub(super) async fn details(
             "loopbackOnly": loopback_only,
             "username": username,
             "server": issuer.origin(),
+            // The books that the consent page offers to limit the grant to.
+            "books": books,
         }))
         .into_response(),
     )
@@ -367,21 +388,44 @@ pub(super) async fn decide(
             .into_response(),
         );
     }
+    // The limits that the user chose on the consent page
+    // (credential_limits.rs). With neither, the grant reaches every book.
+    let book_ids = match crate::credential_limits::book_ids_field(&body).and_then(|ids| {
+        crate::credential_limits::book_list(
+            &*state.database,
+            user_id,
+            ids,
+            "Could not store the grant",
+        )
+    }) {
+        Ok(book_ids) => book_ids,
+        Err(cause) => return cause.into_response(),
+    };
+    let read_only = match body.get("readOnly") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(read_only)) => *read_only,
+        Some(_) => {
+            return error(StatusCode::BAD_REQUEST, "readOnly must be a boolean").into_response();
+        }
+    };
     let Ok(code) = new_secret("") else {
         return error(StatusCode::INTERNAL_SERVER_ERROR, "Could not make a code").into_response();
     };
     let now = now();
     let stored = state.database.transaction(|tx| {
         let grant_id: i32 = tx.query_row(
-            "INSERT INTO oauth_grants (user_id, client_id, scope, resource, redirect_uri, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
+            "INSERT INTO oauth_grants
+                 (user_id, client_id, scope, resource, redirect_uri, created_at, book_ids, read_only)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id",
             &params![
                 user_id,
                 approved.client.id,
                 SCOPE,
                 issuer.resource(),
                 &approved.redirect_uri,
-                now
+                now,
+                &book_ids,
+                read_only
             ],
         )?;
         tx.execute(

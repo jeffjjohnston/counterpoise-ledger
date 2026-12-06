@@ -37,6 +37,18 @@ describe("useIsMobile", () => {
     expect(result.current).toBe(true);
   });
 
+  // A phone must not build the desktop table first and then swap it out.
+  it("is true on the first render of a phone", () => {
+    currentMatches = true;
+    const renders: boolean[] = [];
+    renderHook(() => {
+      const value = useIsMobile();
+      renders.push(value);
+      return value;
+    });
+    expect(renders[0]).toBe(true);
+  });
+
   it("updates when media query changes", () => {
     currentMatches = false;
     const { result } = renderHook(() => useIsMobile());

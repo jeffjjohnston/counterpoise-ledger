@@ -13,15 +13,16 @@ import {
   isMixedReport,
   type ReportSplit,
   type ReportAccount,
+  type GroupDimension,
 } from "@/lib/reports";
 import { apiGet } from "@/lib/api-client";
-import type { AccountWithBalance } from "@/types";
+import { dateParam, useQueryUpdate } from "@/lib/url-state";
+import { useSearchParams, type SearchParams } from "@/lib/navigation";
+import { useBookAccounts } from "@/components/BookAccountsProvider";
 
 // The tables that the report data reads: the splits, their transactions (date
 // and description), the accounts and the payees.
 const REPORT_TABLES = new Set(["transaction_splits", "transactions", "accounts", "payees"]);
-// The account list of the autocomplete.
-const ACCOUNT_TABLES = new Set(["accounts"]);
 
 function getDefaultConfig(): ReportConfig {
   const now = new Date();
@@ -38,19 +39,84 @@ function getDefaultConfig(): ReportConfig {
   };
 }
 
+const ACCOUNT_TYPES = ["income", "expense", "asset", "liability", "equity"];
+const GROUPINGS: readonly GroupDimension[] = ["week", "month", "year", "payee", "account"];
+
+/**
+ * The value of a parameter that the user emptied: no account type, no
+ * grouping, no date boundary. A missing parameter means the default, so an
+ * empty choice needs its own text to survive a reload.
+ */
+const NONE = "none";
+
+/** A comma list parameter, kept to `allowed`, or null when it is missing. */
+function listParam(params: SearchParams, name: string, allowed: readonly string[]): string[] | null {
+  const value = params.get(name);
+  if (value === null) return null;
+  if (value === NONE) return [];
+  return value.split(",").filter((item) => allowed.includes(item));
+}
+
+/** A date parameter: the date, "" for one that the user cleared, or the default. */
+function boundaryParam(params: SearchParams, name: string, fallback: string): string {
+  if (params.get(name) === NONE) return "";
+  return dateParam(params, name) || fallback;
+}
+
+/**
+ * The config of the URL, with the defaults for what it does not name. A
+ * reload and Back thus show the report that was on the screen.
+ */
+function configFromQuery(params: SearchParams): ReportConfig {
+  const defaults = getDefaultConfig();
+  const ids = params.get("accounts");
+  return {
+    startDate: boundaryParam(params, "from", defaults.startDate),
+    endDate: boundaryParam(params, "to", defaults.endDate),
+    accountTypes: listParam(params, "types", ACCOUNT_TYPES) ?? defaults.accountTypes,
+    accountIds:
+      ids === null
+        ? defaults.accountIds
+        : ids.split(",").filter((id) => /^[1-9]\d{0,9}$/.test(id)).map(Number),
+    groupings: (listParam(params, "group", GROUPINGS) as GroupDimension[] | null) ?? defaults.groupings,
+    collapseToParent: params.get("parent") === "1",
+  };
+}
+
+function configQuery(config: ReportConfig): Record<string, string | null> {
+  return {
+    from: config.startDate || NONE,
+    to: config.endDate || NONE,
+    types: config.accountTypes.join(",") || NONE,
+    // No account means every account, which is also the default.
+    accounts: config.accountIds.join(","),
+    group: config.groupings.join(",") || NONE,
+    parent: config.collapseToParent ? "1" : null,
+  };
+}
+
 export default function ReportsPage() {
   const bookId = useBookId();
-  const [config, setConfig] = useState<ReportConfig>(getDefaultConfig);
+  const searchParams = useSearchParams();
+  const updateQuery = useQueryUpdate();
+  // The URL gives the first config; each change writes it back.
+  const [config, setConfigState] = useState<ReportConfig>(() => configFromQuery(searchParams));
+  const setConfig = (next: ReportConfig) => {
+    setConfigState(next);
+    updateQuery(configQuery(next));
+  };
   const [rawSplits, setRawSplits] = useState<ReportSplit[]>([]);
   const [reportAccounts, setReportAccounts] = useState<ReportAccount[]>([]);
-  const [allAccounts, setAllAccounts] = useState<AccountWithBalance[]>([]);
+  // The book's shared list, which reloads itself; the report offers the
+  // active accounts, as the API's list without includeInactive did.
+  const { accounts: bookAccounts } = useBookAccounts();
+  const allAccounts = useMemo(() => bookAccounts.filter((account) => account.isActive), [bookAccounts]);
   const [loading, setLoading] = useState(false);
   const [hasRun, setHasRun] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // A live update can start a request while another is in flight. Only the
   // latest request of each kind may publish its answer.
-  const startAccountsRequest = useLatestRequest();
   const startReportRequest = useLatestRequest();
   // The query of the last report that the user asked for. A live reload runs
   // this query again, not the config that the user edits and did not apply.
@@ -58,23 +124,6 @@ export default function ReportsPage() {
   // The query of the report that is on the screen.
   const shownQuery = useRef<string | null>(null);
 
-  // Fetch accounts for autocomplete. A non-2xx JSON error body (e.g.
-  // {error: "..."}) would otherwise parse without throwing and land in
-  // state as a non-array — ReportConfigPanel/AccountAutocomplete call
-  // .find/.filter on `accounts` unconditionally on every render, so that
-  // would throw at render time instead of degrading quietly.
-  const fetchAccounts = useCallback(() => {
-    const isLatest = startAccountsRequest();
-    apiGet<AccountWithBalance[]>(`/api/b/${bookId}/accounts`)
-      .then((data) => { if (isLatest()) setAllAccounts(Array.isArray(data) ? data : []); })
-      // The list starts empty. A failed reload keeps the list that is on the
-      // screen, so the chosen accounts keep their names.
-      .catch(() => {});
-  }, [bookId, startAccountsRequest]);
-
-  useEffect(() => {
-    fetchAccounts();
-  }, [fetchAccounts]);
 
   // Gets the report for `query`. A background request (a live reload) does
   // not show the loading state, so the report stays on the screen and the
@@ -104,26 +153,42 @@ export default function ReportsPage() {
     }
   }, [bookId, startReportRequest]);
 
-  const fetchReport = useCallback(async () => {
+  const fetchReportFor = useCallback(async (shown: ReportConfig) => {
     const params = new URLSearchParams();
-    if (config.startDate) params.set("startDate", config.startDate);
-    if (config.endDate) params.set("endDate", config.endDate);
-    if (config.accountIds.length > 0) {
-      params.set("accountIds", config.accountIds.join(","));
+    if (shown.startDate) params.set("startDate", shown.startDate);
+    if (shown.endDate) params.set("endDate", shown.endDate);
+    if (shown.accountIds.length > 0) {
+      params.set("accountIds", shown.accountIds.join(","));
     }
-    if (config.accountTypes.length > 0) {
-      params.set("accountTypes", config.accountTypes.join(","));
+    if (shown.accountTypes.length > 0) {
+      params.set("accountTypes", shown.accountTypes.join(","));
     }
     reportQuery.current = params.toString();
     await loadReport(reportQuery.current, false);
-  }, [loadReport, config.startDate, config.endDate, config.accountIds, config.accountTypes]);
+  }, [loadReport]);
+  const fetchReport = useCallback(() => fetchReportFor(config), [fetchReportFor, config]);
+
+  // A navigation that changes only the query (Back, the navbar's link to
+  // this page) does not mount the page again. A config in the URL that is
+  // not the one on the screen replaces it, and its report runs. A change
+  // that this page wrote gives back the config on the screen: no reload.
+  const queryText = searchParams.toString();
+  const configRef = useRef(config);
+  useEffect(() => {
+    configRef.current = config;
+  }, [config]);
+  useEffect(() => {
+    const fromUrl = configFromQuery(new URLSearchParams(queryText));
+    if (JSON.stringify(fromUrl) === JSON.stringify(configRef.current)) return;
+    setConfigState(fromUrl);
+    void fetchReportFor(fromUrl);
+  }, [queryText, fetchReportFor]);
 
   // Another client (an MCP tool, another tab, a scheduled job) changed the
   // book. The reload keeps the config and the report on the screen.
   useLiveReload(REPORT_TABLES, () => {
     if (reportQuery.current !== null) void loadReport(reportQuery.current, true);
   });
-  useLiveReload(ACCOUNT_TABLES, fetchAccounts);
 
   // Auto-run on mount
   useEffect(() => {

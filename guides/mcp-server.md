@@ -5,7 +5,7 @@ it carries the rules that apply everywhere and says when to come here.
 
 Counterpoise includes a Model Context Protocol (MCP) server that gives AI
 assistants read and write access to accounting data. The Rust server serves
-all 63 tools, over two transports: stdio (`counterpoise-rust-api mcp`) and
+all 64 tools, over two transports: stdio (`counterpoise-rust-api mcp`) and
 Streamable HTTP at `/api/mcp`. The browser gets a subset through WebMCP; see
 [WebMCP (Rust)](#webmcp-rust). The code is in `rust-api/server/src/mcp/`.
 
@@ -137,6 +137,13 @@ https://<host>/api/mcp`, then `/mcp` to sign in.
   and the book roles still apply to each tool. A request for other scopes
   (Claude registers `claudeai`) is accepted, and the token response gives
   `mcp`.
+- **Limits:** the consent page lets the user choose the books of the
+  connection and make it read-only (`oauth_grants.book_ids` and `read_only`,
+  migration 0024). An API key has the same limits and an expiry. A tool call
+  for a book outside the list gets the error of a book the user is not a
+  member of; a write tool with a read-only connection gets `This key or
+  connection can only read`. `Caller::book` in `mcp/call.rs` applies them;
+  see `credential_limits.rs`. Connected Apps and the API key list show them.
 
 `tests/http/mcp-oauth.test.ts` covers the flow, including a connection by
 the MCP TypeScript SDK's own OAuth client.
@@ -489,7 +496,8 @@ open book. The Rust server serves its endpoint from the same registry as
 **Payees** (require `bookId`):
 - `list_payees` — List payees with transaction count and most recent transaction date; optional `search` (case-insensitive substring) and `limit`
 - `get_payee` — Get one payee, with its transaction count and last-used account
-- `create_payee` — Create a payee; refuses an exact-name repeat in the same book
+- `create_payee` — Create a payee. A name already used in this book is refused, regardless of case
+- `update_payee` — Rename a payee by ID. Case-only changes are allowed, and transactions and recurring rules keep their links
 - `delete_payee` — Delete a payee; refuses if it still has transactions
 
 **Recurring** (require `bookId`):

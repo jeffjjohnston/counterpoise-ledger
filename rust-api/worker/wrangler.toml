@@ -41,6 +41,13 @@ run_worker_first = ["/*", "!/assets/*"]
 name = "LEDGER"
 class_name = "LedgerObject"
 
+# The object takes the code of a new deploy at once
+# (guides/release-and-deploy.md). The default defers it for up to 300 s while
+# the object is active: the object then runs the old code behind a new front
+# Worker and a new client, and the probe of the deploy fails.
+[durable_objects.code_update_strategy]
+mode = "immediate"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["LedgerObject"]
@@ -89,6 +96,9 @@ preview_urls = false
 name = "LEDGER"
 class_name = "LedgerObject"
 
+[env.staging.durable_objects.code_update_strategy]
+mode = "immediate"
+
 [[env.staging.r2_buckets]]
 binding = "EXPORTS"
 bucket_name = "counterpoise-exports-staging"
@@ -116,5 +126,7 @@ head_sampling_rate = 1
 # BACKUP_S3_BUCKET, BACKUP_S3_REGION, BACKUP_S3_ACCESS_KEY_ID and
 # BACKUP_S3_SECRET_ACCESS_KEY turn on the S3 copy of the daily dump: set all
 # four or none (guides/database-management.md#the-s3-copy).
+# BACKUP_AGE_RECIPIENT, an age public key (age1...), encrypts the daily dump
+# before it is stored (guides/database-management.md#encryption-of-the-dump).
 # IMPORT_SECRET turns on the admin import and restore routes; delete it
 # afterwards.

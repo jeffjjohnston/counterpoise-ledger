@@ -1,5 +1,74 @@
 @import "tailwindcss";
-@config "../tailwind.config.ts";
+
+/* A dark: class applies below an element with the .dark class (ThemeProvider
+   and index.html set it on <html>), not from the OS setting. This selector is
+   the one that the v3 config's darkMode: "class" gave. Do not change it to
+   :where(): then a dark: class has less specificity than a hover: or focus:
+   class, and loses to it. */
+@custom-variant dark (&:is(.dark *));
+
+/* The design tokens. Each one refers to a variable of :root and .dark below.
+   "inline" puts the var() in the utility (bg-surface gives
+   background-color: var(--bg-primary)), so a utility follows the .dark class
+   on the element where it applies. */
+@theme inline {
+  --font-sans: "General Sans", system-ui, -apple-system, BlinkMacSystemFont,
+    "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+
+  --color-surface: var(--bg-primary);
+  --color-surface-secondary: var(--bg-secondary);
+  --color-surface-tertiary: var(--bg-tertiary);
+  --color-surface-elevated: var(--bg-elevated);
+  --color-surface-inset: var(--bg-inset);
+
+  --color-accent: var(--bg-accent);
+  --color-accent-hover: var(--bg-accent-hover);
+  --color-accent-subtle: var(--bg-accent-subtle);
+
+  --color-danger: var(--bg-danger);
+  --color-danger-hover: var(--bg-danger-hover);
+  --color-danger-subtle: var(--bg-danger-subtle);
+
+  --color-success-subtle: var(--bg-success-subtle);
+  --color-warning-subtle: var(--bg-warning-subtle);
+
+  --color-future: var(--bg-future);
+  --color-future-hover: var(--bg-future-hover);
+
+  --color-fg: var(--fg-primary);
+  --color-fg-secondary: var(--fg-secondary);
+  --color-fg-tertiary: var(--fg-tertiary);
+  --color-fg-accent: var(--fg-accent);
+  --color-fg-on-accent: var(--fg-on-accent);
+  --color-fg-danger: var(--fg-danger);
+  --color-fg-danger-muted: var(--fg-danger-muted);
+  --color-fg-success: var(--fg-success);
+  --color-fg-success-muted: var(--fg-success-muted);
+  --color-fg-warning: var(--fg-warning);
+
+  --color-border: var(--border-primary);
+  --color-border-secondary: var(--border-secondary);
+  --color-border-focus: var(--border-focus);
+  --color-border-danger: var(--border-danger);
+  --color-border-warning: var(--border-warning);
+
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-chart-6: var(--chart-6);
+  --color-chart-7: var(--chart-7);
+  --color-chart-8: var(--chart-8);
+
+  --shadow-soft: var(--shadow-md);
+
+  /* Dense-secondary step between text-xs (12px) and text-sm (14px), for
+     load-bearing metadata rows (sub-labels, account counts) that were being
+     squeezed into 12px. Pair with the darkened tertiary token. (Finding #8.) */
+  --text-13: 0.8125rem;
+  --text-13--line-height: 1.125rem;
+}
 
 /* Preserve the v3 defaults while utilities override them in their own layer. */
 @layer base {
@@ -156,8 +225,13 @@ body {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-/* Prevent iOS Safari zoom on input focus (inputs smaller than 16px trigger zoom) */
+/* Prevent iOS Safari zoom on input focus (inputs smaller than 16px trigger zoom).
+   This rule, not maximum-scale in the viewport tag, stops that zoom: maximum-scale
+   also stops pinch zoom on Android. */
 @media screen and (max-width: 767px) {
+  input:not([type]),
+  input[type="tel"],
+  input[type="url"],
   input[type="text"],
   input[type="number"],
   input[type="email"],

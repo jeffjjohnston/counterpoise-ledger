@@ -22,7 +22,7 @@ export type Row = Record<string, unknown>;
 const BOOLEAN_COLUMNS = new Set([
   "is_active", "is_favorite", "is_investment_cash", "typesafe_reconciliation_enabled",
   "suggestion_visible", "accepted_suggestion", "proposal_payee_kept", "proposal_category_kept",
-  "is_reconciled", "is_floating", "fetch_prices", "business_days_only", "is_demo", "pending",
+  "is_reconciled", "is_floating", "fetch_prices", "business_days_only", "is_demo", "pending", "backfill_pending",
 ]);
 const BIGINT_COLUMNS = new Set([
   "shares_micros", "price_micros", "fixed_price_micros", "original_shares_micros",

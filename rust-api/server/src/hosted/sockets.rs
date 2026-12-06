@@ -158,6 +158,9 @@ impl App {
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.trim().parse().ok());
         client_ip::rewrite(false, &mut headers, peer);
+        if let Some(refused) = crate::security::client_too_old(uri.path(), &headers) {
+            return Err(Box::new(refused));
+        }
         if cookie_token(&headers).is_some() && is_cross_origin(uri, &headers) {
             return Err(Box::new(
                 (
@@ -518,6 +521,18 @@ mod tests {
             (
                 StatusCode::BAD_REQUEST,
                 "Connection header did not include 'upgrade'".into()
+            )
+        );
+        // An app below the minimum contract gets the router's 426 here too.
+        let mut too_old = upgrade("viewer");
+        too_old.insert("x-counterpoise-contract", "0".parse().unwrap());
+        let denied = admit(&app, &too_old, "7").await.unwrap_err();
+        assert_eq!(
+            refusal(denied).await,
+            (
+                StatusCode::UPGRADE_REQUIRED,
+                r#"{"error":"This version of the app is too old for the server. Update the app.","code":"client_too_old"}"#
+                    .into()
             )
         );
         let mut cross = upgrade("viewer");

@@ -57,7 +57,9 @@ test("external commits refresh the register and badge, defer edits, and keep one
   await exec("update transactions set description = 'Queued during editing', check_number = 'Queued during editing' where id = $1 and book_id = $2", [txn.id, bookId]);
   await page.waitForFunction((count) => (window as unknown as { bookEventCounts: { change: number } }).bookEventCounts.change > count, before);
   await expect(page.getByLabel("Description")).toHaveValue("Unsaved draft survives");
+  // The draft changed a field, so Escape asks before it discards the draft.
   await page.keyboard.press("Escape");
+  await page.getByRole("alertdialog").getByRole("button", { name: "Discard" }).click();
   await expect(page.getByRole("table", { name: "Transactions" }).locator("tbody tr").filter({ hasText: "Queued during editing" })).toBeVisible();
 
   await transaction(async (tx) => {

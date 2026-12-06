@@ -6,6 +6,13 @@
 //! (32 bytes in base64; `openssl rand -base64 32`). The stored text is the
 //! base64 of the 24-byte random nonce and the ciphertext with its tag.
 //!
+//! The associated data binds each ciphertext to its row: the book and the
+//! Plaid Item (format v2, stored with the prefix `v2:`). A ciphertext copied
+//! into another row, of another book or Item, does not open there. A v1 row
+//! (one constant as the associated data, from before this format) still
+//! opens, and the next start seals it again as v2. A build from before v2
+//! cannot open a v2 row: after this release, roll forward, not back.
+//!
 //! `plaid_tokens.access_token_key` names the key that encrypted the row: the
 //! first eight hex digits of a SHA-256 over the key, never the key itself. A
 //! null names no key, and the text is a plaintext token (a row from before
@@ -37,8 +44,28 @@ pub(crate) const PREVIOUS_VARIABLE: &str = "PLAID_TOKEN_KEY_PREVIOUS";
 pub(crate) const MISSING_KEY: &str = "PLAID_TOKEN_KEY environment variable not configured";
 
 const NONCE_LEN: usize = 24;
-/// Binds each ciphertext to this one use of the key.
-const ASSOCIATED_DATA: &[u8] = b"counterpoise plaid_tokens.access_token v1";
+/// The associated data of format v1: this one use of the key.
+const ASSOCIATED_DATA_V1: &[u8] = b"counterpoise plaid_tokens.access_token v1";
+/// The prefix of the stored text of format v2. Base64 has no `:`.
+const V2_PREFIX: &str = "v2:";
+
+/// The row that a ciphertext belongs to: `plaid_tokens.book_id` and
+/// `item_id`. Format v2 puts both in the associated data.
+#[derive(Clone, Copy)]
+pub(crate) struct Binding<'a> {
+    pub(crate) book_id: i64,
+    pub(crate) item_id: &'a str,
+}
+
+impl Binding<'_> {
+    fn associated_data(&self) -> Vec<u8> {
+        let mut data = b"counterpoise plaid_tokens.access_token v2\0".to_vec();
+        data.extend_from_slice(self.book_id.to_string().as_bytes());
+        data.push(0);
+        data.extend_from_slice(self.item_id.as_bytes());
+        data
+    }
+}
 
 struct Key {
     id: String,
@@ -122,9 +149,9 @@ impl TokenKeys {
             .find(|key| key.id == id)
     }
 
-    /// Encrypts a token with the current key. Without one, the token is not
-    /// stored: the caller answers [`MISSING_KEY`].
-    pub(crate) fn seal(&self, token: &str) -> Result<Sealed, String> {
+    /// Encrypts a token with the current key, bound to its row. Without a
+    /// key, the token is not stored: the caller answers [`MISSING_KEY`].
+    pub(crate) fn seal(&self, token: &str, binding: Binding<'_>) -> Result<Sealed, String> {
         let key = self.current.as_ref().ok_or(MISSING_KEY)?;
         let mut nonce = [0u8; NONCE_LEN];
         platform::random(&mut nonce).map_err(|cause| format!("no random nonce: {cause}"))?;
@@ -134,27 +161,37 @@ impl TokenKeys {
                 &XNonce::from(nonce),
                 Payload {
                     msg: token.as_bytes(),
-                    aad: ASSOCIATED_DATA,
+                    aad: &binding.associated_data(),
                 },
             )
             .map_err(|_| "Could not encrypt the Plaid access token".to_owned())?;
         let mut stored = nonce.to_vec();
         stored.extend_from_slice(&ciphertext);
         Ok(Sealed {
-            text: STANDARD.encode(stored),
+            text: format!("{V2_PREFIX}{}", STANDARD.encode(stored)),
             key_id: key.id.clone(),
         })
     }
 
     /// The plaintext token of a stored row. `key_id` is the row's
-    /// `access_token_key`; a null means the text is the token.
-    pub(crate) fn open(&self, text: &str, key_id: Option<&str>) -> Result<String, String> {
+    /// `access_token_key`; a null means the text is the token. A v2 text
+    /// opens only with the binding of the row that it was sealed for.
+    pub(crate) fn open(
+        &self,
+        text: &str,
+        key_id: Option<&str>,
+        binding: Binding<'_>,
+    ) -> Result<String, String> {
         let Some(key_id) = key_id else {
             return Ok(text.to_owned());
         };
         let key = self.find(key_id).ok_or_else(|| unknown_key(key_id))?;
         let undecodable = || format!("A Plaid access token sealed with key {key_id} does not open");
-        let bytes = STANDARD.decode(text).map_err(|_| undecodable())?;
+        let (encoded, aad) = match text.strip_prefix(V2_PREFIX) {
+            Some(encoded) => (encoded, binding.associated_data()),
+            None => (text, ASSOCIATED_DATA_V1.to_vec()),
+        };
+        let bytes = STANDARD.decode(encoded).map_err(|_| undecodable())?;
         if bytes.len() < NONCE_LEN {
             return Err(undecodable());
         }
@@ -165,7 +202,7 @@ impl TokenKeys {
                 &XNonce::try_from(nonce).map_err(|_| undecodable())?,
                 Payload {
                     msg: ciphertext,
-                    aad: ASSOCIATED_DATA,
+                    aad: &aad,
                 },
             )
             .map_err(|_| undecodable())?;
@@ -234,8 +271,9 @@ impl From<String> for Failed {
 }
 
 /// The startup step: [`check`], then, when a key is set, encrypt every row
-/// that is plaintext or under a previous key with the current key, in one
-/// transaction. Without a key it changes nothing and counts the plaintext
+/// that is plaintext, under a previous key, or in format v1 with the current
+/// key in format v2, in one transaction. A row that does not open stops the
+/// start, and the transaction changes nothing. Without a key it changes nothing and counts the plaintext
 /// rows of real connections, for a warning.
 pub(crate) fn prepare(database: &Database, keys: &TokenKeys) -> Result<Prepared, String> {
     check(database, keys)?;
@@ -253,13 +291,19 @@ pub(crate) fn prepare(database: &Database, keys: &TokenKeys) -> Result<Prepared,
     };
     database
         .transaction(|tx| {
-            let rows: Vec<(i64, String, Option<String>)> = tx.query(
-                "SELECT id, access_token, access_token_key FROM plaid_tokens
-                 WHERE access_token_key IS NULL OR access_token_key <> ?1 ORDER BY id",
-                &params![current],
+            let rows: Vec<(i64, i64, String, String, Option<String>)> = tx.query(
+                "SELECT id, book_id, item_id, access_token, access_token_key FROM plaid_tokens
+                 WHERE access_token_key IS NULL OR access_token_key <> ?1
+                    OR substr(access_token, 1, 3) <> ?2
+                 ORDER BY id",
+                &params![current, V2_PREFIX],
             )?;
-            for (id, text, key_id) in &rows {
-                let sealed = keys.seal(&keys.open(text, key_id.as_deref())?)?;
+            for (id, book_id, item_id, text, key_id) in &rows {
+                let binding = Binding {
+                    book_id: *book_id,
+                    item_id,
+                };
+                let sealed = keys.seal(&keys.open(text, key_id.as_deref(), binding)?, binding)?;
                 tx.execute(
                     "UPDATE plaid_tokens SET access_token = ?2, access_token_key = ?3 WHERE id = ?1",
                     &params![id, &sealed.text, &sealed.key_id],
@@ -279,21 +323,25 @@ mod tests {
 
     const KEY_A: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
     const KEY_B: &str = "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=";
+    const BIND: Binding<'static> = Binding {
+        book_id: 1,
+        item_id: "item-1",
+    };
 
     #[test]
     fn a_sealed_token_opens_and_holds_no_plaintext() {
         let keys = TokenKeys::parse(Some(KEY_A), None).unwrap();
-        let sealed = keys.seal("access-sandbox-secret").unwrap();
+        let sealed = keys.seal("access-sandbox-secret", BIND).unwrap();
         assert!(!sealed.text.contains("access-sandbox-secret"));
         assert_eq!(sealed.key_id.len(), 8);
         assert_eq!(keys.current_id(), Some(sealed.key_id.as_str()));
         assert_eq!(
-            keys.open(&sealed.text, Some(&sealed.key_id)).unwrap(),
+            keys.open(&sealed.text, Some(&sealed.key_id), BIND).unwrap(),
             "access-sandbox-secret"
         );
         // Each seal draws a new nonce.
         assert_ne!(
-            keys.seal("access-sandbox-secret").unwrap().text,
+            keys.seal("access-sandbox-secret", BIND).unwrap().text,
             sealed.text
         );
     }
@@ -312,7 +360,7 @@ mod tests {
             .unwrap(),
         );
         assert_eq!(
-            keys.open(&STANDARD.encode(stored), keys.current_id())
+            keys.open(&STANDARD.encode(stored), keys.current_id(), BIND)
                 .unwrap(),
             "access-sandbox-known-answer"
         );
@@ -322,26 +370,28 @@ mod tests {
     fn a_null_key_is_a_plaintext_row() {
         let keys = TokenKeys::parse(None, None).unwrap();
         assert_eq!(
-            keys.open("demo_access_token", None).unwrap(),
+            keys.open("demo_access_token", None, BIND).unwrap(),
             "demo_access_token"
         );
-        assert_eq!(keys.seal("token").err().as_deref(), Some(MISSING_KEY));
+        assert_eq!(keys.seal("token", BIND).err().as_deref(), Some(MISSING_KEY));
     }
 
     #[test]
     fn a_previous_key_opens_old_rows() {
         let old = TokenKeys::parse(Some(KEY_A), None).unwrap();
-        let sealed = old.seal("token").unwrap();
+        let sealed = old.seal("token", BIND).unwrap();
         let rotated = TokenKeys::parse(Some(KEY_B), Some(KEY_A)).unwrap();
         assert_ne!(rotated.current_id(), Some(sealed.key_id.as_str()));
         assert_eq!(
-            rotated.open(&sealed.text, Some(&sealed.key_id)).unwrap(),
+            rotated
+                .open(&sealed.text, Some(&sealed.key_id), BIND)
+                .unwrap(),
             "token"
         );
         let without = TokenKeys::parse(Some(KEY_B), None).unwrap();
         assert!(
             without
-                .open(&sealed.text, Some(&sealed.key_id))
+                .open(&sealed.text, Some(&sealed.key_id), BIND)
                 .unwrap_err()
                 .contains(&sealed.key_id)
         );
@@ -350,14 +400,23 @@ mod tests {
     #[test]
     fn a_changed_ciphertext_does_not_open() {
         let keys = TokenKeys::parse(Some(KEY_A), None).unwrap();
-        let sealed = keys.seal("token").unwrap();
-        let mut bytes = STANDARD.decode(&sealed.text).unwrap();
+        let sealed = keys.seal("token", BIND).unwrap();
+        let mut bytes = STANDARD
+            .decode(sealed.text.strip_prefix(V2_PREFIX).unwrap())
+            .unwrap();
         *bytes.last_mut().unwrap() ^= 1;
         assert!(
-            keys.open(&STANDARD.encode(bytes), Some(&sealed.key_id))
+            keys.open(
+                &format!("{V2_PREFIX}{}", STANDARD.encode(bytes)),
+                Some(&sealed.key_id),
+                BIND
+            )
+            .is_err()
+        );
+        assert!(
+            keys.open("not base64!", Some(&sealed.key_id), BIND)
                 .is_err()
         );
-        assert!(keys.open("not base64!", Some(&sealed.key_id)).is_err());
     }
 
     #[test]
@@ -451,8 +510,78 @@ mod tests {
         prepare(pool, &other).unwrap();
         let opened: Vec<String> = rows
             .iter()
-            .map(|(text, key)| other.open(text, key.as_deref()).unwrap())
+            .zip(["item-1", "item-2"])
+            .map(|((text, key), item_id)| {
+                let binding = Binding {
+                    book_id: i64::from(book_id),
+                    item_id,
+                };
+                other.open(text, key.as_deref(), binding).unwrap()
+            })
             .collect();
         assert_eq!(opened, ["access-live-1", "demo_access_token"]);
+    }
+
+    #[test]
+    fn a_v2_token_opens_only_in_the_row_that_it_was_sealed_for() {
+        let keys = TokenKeys::parse(Some(KEY_A), None).unwrap();
+        let sealed = keys.seal("token", BIND).unwrap();
+        assert!(sealed.text.starts_with(V2_PREFIX));
+        let key = Some(sealed.key_id.as_str());
+        assert_eq!(keys.open(&sealed.text, key, BIND).unwrap(), "token");
+        for other in [
+            Binding {
+                book_id: 2,
+                item_id: "item-1",
+            },
+            Binding {
+                book_id: 1,
+                item_id: "item-2",
+            },
+            // The parts are separated, so that they cannot shift.
+            Binding {
+                book_id: 11,
+                item_id: "tem-1",
+            },
+        ] {
+            assert!(keys.open(&sealed.text, key, other).is_err());
+        }
+    }
+
+    /// The known-answer row of `a_token_sealed_by_an_older_build_opens`, in
+    /// a database: the start seals it again as v2, for its own row.
+    #[test]
+    fn startup_seals_a_v1_row_again_as_v2() {
+        let (database, book_id) = database();
+        let key_text = STANDARD.encode([7u8; 32]);
+        let keys = TokenKeys::parse(Some(&key_text), None).unwrap();
+        let mut v1 = vec![9u8; NONCE_LEN];
+        v1.extend(
+            hex::decode(
+                "df1181ef0fd95411957c6c5e070b2a80449cc0f46d00f392d1e86a6eb6d2320c76775cf4bbb7513135af26",
+            )
+            .unwrap(),
+        );
+        insert(&database, book_id, "item-9", &STANDARD.encode(v1), false);
+        database
+            .execute(
+                "UPDATE plaid_tokens SET access_token_key = ?1",
+                &params![keys.current_id()],
+            )
+            .unwrap();
+
+        assert_eq!(prepare(&database, &keys).unwrap().sealed, 1);
+        let rows = stored(&database);
+        let (text, key) = &rows[0];
+        assert!(text.starts_with(V2_PREFIX));
+        let binding = Binding {
+            book_id: i64::from(book_id),
+            item_id: "item-9",
+        };
+        assert_eq!(
+            keys.open(text, key.as_deref(), binding).unwrap(),
+            "access-sandbox-known-answer"
+        );
+        assert_eq!(prepare(&database, &keys).unwrap().sealed, 0);
     }
 }

@@ -88,13 +88,68 @@ impl BookRole {
 
 // Write is the safe default, as in authenticateBookRequest. A GET route must
 // explicitly ask for Read; owner-only operations explicitly ask for Owner.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[allow(dead_code)] // Owner is used by the later book and Plaid route ports.
+// The order of the variants is the order of the levels: Owner is the highest.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, PartialOrd, Ord)]
 pub(crate) enum AccessLevel {
     Read,
     #[default]
     Write,
     Owner,
+}
+
+impl AccessLevel {
+    /// The name in `idempotency_keys.access_level`.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+            Self::Owner => "owner",
+        }
+    }
+
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "read" => Some(Self::Read),
+            "write" => Some(Self::Write),
+            "owner" => Some(Self::Owner),
+            _ => None,
+        }
+    }
+}
+
+tokio::task_local! {
+    /// The highest level that a book check accepted while a request ran.
+    /// Only `record_levels` sets it: the Idempotency-Key middleware stores
+    /// the level with the answer, and asks for it again before a replay.
+    ///
+    /// A task-local needs no tokio runtime (see `mcp::call::TOOL_CALL`), so
+    /// it holds on Workers too.
+    static ACCEPTED_LEVEL: std::cell::Cell<Option<AccessLevel>>;
+}
+
+/// Notes that a book check accepted the caller at `level`. Each check that
+/// accepts a caller calls it: `authenticate_book_membership`, the in-memory
+/// checks of `AuthenticatedBook`, and the MCP gate. Outside
+/// `record_levels` it does nothing.
+pub(crate) fn note_accepted(level: AccessLevel) {
+    let _ = ACCEPTED_LEVEL.try_with(|accepted| {
+        accepted.set(Some(
+            accepted.get().map_or(level, |earlier| earlier.max(level)),
+        ));
+    });
+}
+
+/// Runs `future` and gives its output with the highest level that a book
+/// check accepted while it ran, or `None` when no check ran.
+pub(crate) async fn record_levels<F: std::future::Future>(
+    future: F,
+) -> (F::Output, Option<AccessLevel>) {
+    ACCEPTED_LEVEL
+        .scope(std::cell::Cell::new(None), async {
+            let output = future.await;
+            (output, ACCEPTED_LEVEL.with(std::cell::Cell::get))
+        })
+        .await
 }
 
 pub(crate) fn denial(role: Option<BookRole>, level: AccessLevel) -> ApiError {
@@ -127,8 +182,36 @@ pub(crate) async fn authenticate_book(
 ) -> Result<AuthenticatedBook, ApiError> {
     let user_id = session_user(state, headers, failure_message).await?;
     let book_id = database_integer(parse_book_id(raw_book_id)?, failure_message)?;
-    authenticate_book_membership(state, user_id, book_id, level, failure_message).await
+    let book =
+        authenticate_book_membership(state, user_id, book_id, level, failure_message).await?;
+    check_credential_limits(state, headers, book_id, level, failure_message).await?;
+    Ok(book)
 }
+
+/// Refuses a book that the request's API key or MCP connection may not
+/// reach, and a write with one that may only read (credential_limits.rs).
+/// Every route that checks a book's membership with the user's ID calls it.
+pub(crate) async fn check_credential_limits(
+    state: &AppState,
+    headers: &HeaderMap,
+    book_id: i32,
+    level: AccessLevel,
+    failure_message: &'static str,
+) -> Result<(), ApiError> {
+    let limits = crate::credential_limits::limits_of(state, headers)
+        .await
+        .map_err(|cause| internal_error(cause, failure_message))?;
+    if !limits.allows_book(book_id) {
+        return Err(denial(None, level));
+    }
+    if limits.read_only() && level != AccessLevel::Read {
+        return Err(error(StatusCode::FORBIDDEN, READ_ONLY_CREDENTIAL));
+    }
+    Ok(())
+}
+
+/// The refusal of a write with a read-only API key or MCP connection.
+pub(crate) const READ_ONLY_CREDENTIAL: &str = "This key or connection can only read";
 
 pub(crate) async fn authenticate_book_membership(
     state: &AppState,
@@ -153,11 +236,14 @@ pub(crate) async fn authenticate_book_membership(
         ),
     };
     match role {
-        Some(role) if role.satisfies(level) => Ok(AuthenticatedBook {
-            book_id,
-            user_id,
-            role,
-        }),
+        Some(role) if role.satisfies(level) => {
+            note_accepted(level);
+            Ok(AuthenticatedBook {
+                book_id,
+                user_id,
+                role,
+            })
+        }
         _ => Err(denial(role, level)),
     }
 }

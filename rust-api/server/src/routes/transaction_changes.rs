@@ -33,10 +33,11 @@ const MAX_LIMIT: i64 = 5000;
 /// A delta with more changed transactions than this is refused. The client
 /// then downloads the full book, which costs less.
 const MAX_DELTA: usize = 5000;
-const FUTURE_CURSOR: &str =
+pub(super) const FUTURE_CURSOR: &str =
     "The sync cursor is newer than the change log. Download all transactions again.";
-const RESTORED: &str =
+pub(super) const RESTORED: &str =
     "The database was restored after the sync cursor. Download all transactions again.";
+pub(super) const RESYNC: &str = crate::error::codes::RESYNC_REQUIRED;
 const TOO_MANY_CHANGES: &str =
     "Too many transactions changed since the sync cursor. Download all transactions again.";
 
@@ -49,7 +50,7 @@ enum Mode {
 /// A query value as a non-negative integer: decimal digits only, in the
 /// range of `i64`. A cursor has 16 digits or more, because the log starts at
 /// the time of migration 0003 in microseconds.
-fn non_negative(value: &str, message: &'static str) -> Result<i64, ApiError> {
+pub(super) fn non_negative(value: &str, message: &'static str) -> Result<i64, ApiError> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(error(StatusCode::BAD_REQUEST, message));
     }
@@ -124,7 +125,7 @@ pub(crate) async fn list_transaction_changes(
             Mode::Delta { since } => {
                 // A cursor from a newer log, for example from before a restore.
                 if since > cursor {
-                    return Err(error(StatusCode::GONE, FUTURE_CURSOR));
+                    return Err(error(StatusCode::GONE, FUTURE_CURSOR).with_code(RESYNC));
                 }
                 let floor: i64 = tx
                     .query_row(
@@ -133,17 +134,18 @@ pub(crate) async fn list_transaction_changes(
                     )
                     .map_err(db_error)?;
                 if since < floor {
-                    return Err(error(StatusCode::GONE, RESTORED));
+                    return Err(error(StatusCode::GONE, RESTORED).with_code(RESYNC));
                 }
                 let ids: Vec<i32> = tx
                     .query(
                         "SELECT DISTINCT transaction_id FROM transaction_changes
-                 WHERE book_id = ?1 AND seq > ?2 ORDER BY transaction_id LIMIT ?3",
+                 WHERE book_id = ?1 AND seq > ?2 AND kind = 'transaction'
+                 ORDER BY transaction_id LIMIT ?3",
                         &params![book.book_id(), since, MAX_DELTA as i64 + 1],
                     )
                     .map_err(db_error)?;
                 if ids.len() > MAX_DELTA {
-                    return Err(error(StatusCode::GONE, TOO_MANY_CHANGES));
+                    return Err(error(StatusCode::GONE, TOO_MANY_CHANGES).with_code(RESYNC));
                 }
                 let transactions = load_transactions(tx, book.book_id(), &ids).map_err(db_error)?;
                 // A logged ID that is not a transaction of this book is deleted.

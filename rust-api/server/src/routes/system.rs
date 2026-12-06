@@ -34,6 +34,13 @@ pub(crate) fn validate_version_metadata() {
     LazyLock::force(&VERSION_INFO);
 }
 
+/// The lowest `API_CONTRACT` that a native client may have. A request whose
+/// `X-Counterpoise-Contract` header names a lower number gets 426
+/// (`security::require_client_contract`). Raise it when a breaking change
+/// must stop the installed clients that do not know it, after their update
+/// has shipped.
+pub(crate) const MIN_CLIENT_CONTRACT: i64 = 1;
+
 /// The package version and `API_CONTRACT`.
 pub(crate) fn version_info() -> (String, i32) {
     (VERSION_INFO.0.clone(), VERSION_INFO.1)
@@ -43,7 +50,11 @@ pub(crate) fn version_info() -> (String, i32) {
 /// it: commits between releases share a version, and an open page compares
 /// the commit with its own build (`client/version-check.ts`).
 pub(crate) async fn version() -> Json<Value> {
-    let mut body = json!({ "version": VERSION_INFO.0.as_str(), "apiContract": VERSION_INFO.1 });
+    let mut body = json!({
+        "version": VERSION_INFO.0.as_str(),
+        "apiContract": VERSION_INFO.1,
+        "minClientContract": MIN_CLIENT_CONTRACT,
+    });
     if let Some(commit) = ledger_db::env::var("BUILD_COMMIT")
         .ok()
         .filter(|commit| !commit.is_empty())
@@ -101,7 +112,7 @@ const DAY: i64 = 24 * HOUR;
 /// The native server's jobs: hourly backups into the backup folder, their
 /// pruning, and the monthly reindex.
 #[cfg(feature = "native")]
-const JOBS: [JobConfig; 8] = [
+const JOBS: [JobConfig; 9] = [
     JobConfig {
         name: "backup",
         label: "Database backup",
@@ -133,6 +144,12 @@ const JOBS: [JobConfig; 8] = [
         stale_after_ms: 2 * DAY,
     },
     JobConfig {
+        name: "ledger-audit",
+        label: "Ledger audit",
+        schedule: "Daily 4:30am",
+        stale_after_ms: 2 * DAY,
+    },
+    JobConfig {
         name: "reindex",
         label: "Reindex",
         schedule: "Monthly, 1st 3am",
@@ -154,7 +171,7 @@ const JOBS: [JobConfig; 8] = [
 /// A Durable Object's jobs: the daily export to the bucket (whose lifecycle
 /// rule deletes old dumps), the rate limits' pruning, and no reindex.
 #[cfg(not(feature = "native"))]
-const JOBS: [JobConfig; 7] = [
+const JOBS: [JobConfig; 8] = [
     JobConfig {
         name: "backup",
         label: "Database export",
@@ -183,6 +200,12 @@ const JOBS: [JobConfig; 7] = [
         name: "prune",
         label: "Rate limit pruning",
         schedule: "Daily 4am",
+        stale_after_ms: 2 * DAY,
+    },
+    JobConfig {
+        name: "ledger-audit",
+        label: "Ledger audit",
+        schedule: "Daily 4:30am",
         stale_after_ms: 2 * DAY,
     },
     JobConfig {
@@ -449,6 +472,7 @@ mod tests {
             "backup",
             "recurring",
             "prune",
+            "ledger-audit",
             "reindex",
             "price-sync",
             "weekly-review",

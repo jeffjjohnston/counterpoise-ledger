@@ -93,10 +93,10 @@ describe("transaction write HTTP parity", () => {
     return response.json();
   }
 
-  async function expectError(path: string, init: RequestInit, status: number, message: string) {
+  async function expectError(path: string, init: RequestInit, status: number, message: string, code?: string) {
     const response = await client.request(path, init);
     expect(response.status, `${init.method ?? "GET"} ${path} ${String(init.body)}`).toBe(status);
-    expect(await response.json(), String(init.body)).toEqual({ error: message });
+    expect(await response.json(), String(init.body)).toEqual(code ? { error: message, code } : { error: message });
   }
 
   async function create(body: Record<string, unknown>) {
@@ -150,22 +150,27 @@ describe("transaction write HTTP parity", () => {
     expect(await lotRows()).toMatchSnapshot();
   });
 
-  it("refuses invalid creates with the Node bodies and writes nothing", async () => {
+  it("refuses invalid creates with a 400 that names the field and writes nothing", async () => {
     const buy = { securityId: a.vti, action: "buy", sharesMicros: 1_000_000, priceMicros: 10_000_000 };
     const brokerageSplits = [{ accountId: a.brokerage, amount: 1_000 }, { accountId: a.checking, amount: -1_000 }];
     const cases: Array<[unknown, number, string]> = [
-      [null, 400, "Date and at least 2 splits are required, even for stock splits"],
-      [[], 400, "Date and at least 2 splits are required, even for stock splits"],
-      [{}, 400, "Date must be in YYYY-MM-DD format"],
-      [{ date: "2025-02-30", splits: spend() }, 400, "Date must be in YYYY-MM-DD format"],
-      // Zod accepts year 0099; isValidDateString does not.
+      [null, 400, "The request body must be a JSON object"],
+      [[], 400, "The request body must be a JSON object"],
+      [{}, 400, "missing field `date`"],
+      [{ date: "2025-01-01" }, 400, "missing field `splits`"],
+      [{ date: "2025-02-30", splits: spend() }, 400, "date: must be a date as YYYY-MM-DD"],
+      // The body takes year 0099; isValidDateString does not.
       [{ date: "0099-01-01", splits: spend() }, 400, "Date must be in YYYY-MM-DD format"],
-      [{ date: "2025-01-01", splits: [spend()[0]] }, 400, "Date and at least 2 splits are required, even for stock splits"],
-      [{ date: "2025-01-01", splits: [{ accountId: "1", amount: 1 }] }, 400, "Invalid input: expected number, received string"],
-      [{ date: "2025-01-01", splits: spend(), description: 5 }, 400, "Invalid input: expected string, received number"],
-      [{ date: "2025-01-01", splits: spend(), checkNumber: 7 }, 400, "checkNumber must be a string when provided"],
-      [{ date: "2025-01-01", splits: spend(), investmentSplits: {} }, 400, "investmentSplits must be an array when provided"],
-      [{ date: "2025-01-01", splits: spend(), investmentSplits: [{ ...buy, action: "hold" }] }, 400, 'Invalid option: expected one of "buy"|"sell"|"dividend"|"capGain"|"fee"|"split"'],
+      [{ date: "2025-01-01", splits: [spend()[0]] }, 400, "splits: must have at least 2 items"],
+      [{ date: "2025-01-01", splits: [{ accountId: "1", amount: 1 }] }, 400, "splits: accountId: must be a positive integer"],
+      [{ date: "2025-01-01", splits: [{ accountId: 1, amount: 1.5 }, spend()[0]] }, 400, "splits: amount: must be an integer"],
+      [{ date: "2025-01-01", splits: [{ accountId: 1 }, spend()[0]] }, 400, "splits: missing field `amount`"],
+      [{ date: "2025-01-01", splits: spend(), description: 5 }, 400, "description: invalid type: number, expected a string"],
+      [{ date: "2025-01-01", splits: spend(), checkNumber: 7 }, 400, "checkNumber: invalid type: number, expected a string"],
+      [{ date: "2025-01-01", splits: spend(), investmentSplits: {} }, 400, "investmentSplits: invalid type: map, expected a sequence"],
+      [{ date: "2025-01-01", splits: spend(), investmentSplits: [{ ...buy, action: "hold" }] }, 400, "investmentSplits: action: must be one of: buy, sell, dividend, capGain, fee, split"],
+      [{ date: "2025-01-01", splits: spend(), investmentSplits: [{ ...buy, feesCents: -1 }] }, 400, "investmentSplits: feesCents: must be an integer of 0 or more"],
+      [{ date: "2025-01-01", splits: spend(), recurringRuleId: 0 }, 400, "recurringRuleId: must be a positive integer"],
       [{ date: "2025-01-01", splits: [{ accountId: a.checking, amount: 5 }, { accountId: a.groceries, amount: -4 }] }, 400, "Transaction splits must sum to zero (debits = credits)"],
       [{ date: "2025-01-01", splits: spend(3_000_000_000) }, 400, "Transaction splits must sum to zero (debits = credits)"],
       [{ date: "2025-01-01", splits: spend(500, () => a.otherAccount) }, 400, "One or more split accounts do not belong to this book"],
@@ -310,7 +315,7 @@ describe("transaction write HTTP parity", () => {
     await expectError(`/api/b/1/transactions/${reinvested.id}`, json("PUT", {
       splits: [{ accountId: other.id, amount: 10_000 }, { accountId: a.dividends, amount: -10_000 }],
       expectedUpdatedAt: reinvested.updatedAt,
-    }), 409, "Another user changed this transaction. Showing the latest version.");
+    }), 409, "Another user changed this transaction. Showing the latest version.", "stale_write");
   });
 
   // A dividend or a capital gain stores the brokerage on its investment
@@ -343,13 +348,15 @@ describe("transaction write HTTP parity", () => {
     const path = `/api/b/1/transactions/${created.id}`;
     const dividend = { securityId: a.vti, action: "dividend", sharesMicros: 0, priceMicros: 0 };
     const cases: Array<[string, unknown, number, string]> = [
-      [path, null, 400, "Invalid input: expected object, received null"],
-      [path, { splits: [] }, 400, "At least 2 splits are required, even for stock splits"],
-      [path, { date: "2025-13-01" }, 400, "Date must be in YYYY-MM-DD format"],
+      [path, null, 400, "The request body must be a JSON object"],
+      [path, { splits: [] }, 400, "splits: must have at least 2 items"],
+      [path, { splits: null }, 400, "splits: invalid type: null, expected a sequence"],
+      [path, { date: "2025-13-01" }, 400, "date: must be a date as YYYY-MM-DD"],
       [path, { date: "0001-01-01" }, 400, "Date must be in YYYY-MM-DD format"],
-      [path, { notes: 5 }, 400, "Invalid input: expected string, received number"],
-      [path, { checkNumber: null }, 400, "checkNumber must be a string when provided"],
-      [path, { expectedUpdatedAt: "2025-01-01" }, 400, "expectedUpdatedAt must be an ISO timestamp"],
+      [path, { notes: 5 }, 400, "notes: must be a string or null"],
+      [path, { checkNumber: null }, 400, "checkNumber: invalid type: null, expected a string"],
+      [path, { expectedUpdatedAt: "2025-01-01" }, 400, "expectedUpdatedAt: must be an ISO timestamp"],
+      [path, { investmentSplits: [{ ...dividend, sharesMicros: null }] }, 400, "investmentSplits: sharesMicros: must be an integer of 0 or more"],
       [path, { splits: spend(4, () => a.checking).map((split, index) => ({ ...split, amount: split.amount + index })) }, 400, "Transaction splits must sum to zero (debits = credits)"],
       [path, { checkNumber: "12" }, 400, "Check number can only be set for transactions involving bank accounts"],
       [path, { splits: spend(500, () => a.otherAccount) }, 400, "One or more split accounts do not belong to this book"],
@@ -367,7 +374,7 @@ describe("transaction write HTTP parity", () => {
       [`/api/b/1/transactions/${a.otherTransaction}`, { description: "x" }, 404, "Transaction not found"],
       [`/api/b/1/transactions/${a.otherTransaction}`, { splits: spend() }, 500, "Failed to update transaction"],
       // The body is validated before an unusable ID fails at the database.
-      ["/api/b/1/transactions/abc", { date: "x" }, 400, "Date must be in YYYY-MM-DD format"],
+      ["/api/b/1/transactions/abc", { date: "x" }, 400, "date: must be a date as YYYY-MM-DD"],
       ["/api/b/1/transactions/abc", { description: "x" }, 500, "Failed to update transaction"],
       ["/api/b/1/transactions/99999999999", {}, 500, "Failed to update transaction"],
     ];
@@ -385,9 +392,9 @@ describe("transaction write HTTP parity", () => {
     const loaded = await ok(path, json("PUT", { expectedUpdatedAt: created.updatedAt, description: "First" }));
     expect(loaded.description).toBe("First");
     await expectError(path, json("PUT", { expectedUpdatedAt: created.updatedAt, description: "Stale" }), 409,
-      "Another user changed this transaction. Showing the latest version.");
+      "Another user changed this transaction. Showing the latest version.", "stale_write");
     await expectError(`${path}?expectedUpdatedAt=${encodeURIComponent(created.updatedAt)}`, { method: "DELETE" }, 409,
-      "Another user changed this transaction. Showing the latest version.");
+      "Another user changed this transaction. Showing the latest version.", "stale_write");
     for (const value of ["", "2025-01-01", "2025-01-01T00:00:00+00:00"]) {
       await expectError(`${path}?expectedUpdatedAt=${encodeURIComponent(value)}`, { method: "DELETE" }, 400,
         "expectedUpdatedAt must be an ISO timestamp");

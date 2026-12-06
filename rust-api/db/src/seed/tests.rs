@@ -7,7 +7,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 /// The hash of the household rows at 2025-12-31, before the dates became
 /// relative. Tasks that only move code must not change it.
-const HOUSEHOLD_2025_12_31: &str = "cb8b0b074ca4eb6b";
+const HOUSEHOLD_2025_12_31: &str = "68b898737a791cf7";
 
 #[test]
 fn mulberry32_matches_javascript() {
@@ -140,7 +140,7 @@ fn the_household_rows_at_2025_12_31_do_not_change() {
 }
 
 /// The hash of the household rows at 2026-09-15.
-const HOUSEHOLD_2026_09_15: &str = "2e8ec5f012b1b59e";
+const HOUSEHOLD_2026_09_15: &str = "f082edb9a1f48f8a";
 
 #[test]
 fn the_household_rows_at_2026_09_15_do_not_change() {
@@ -329,7 +329,7 @@ fn the_household_keeps_the_invariants_on_every_today() {
 }
 
 /// The hash of the single dataset at 2026-09-15.
-const SINGLE_2026_09_15: &str = "009a982d4b966c29";
+const SINGLE_2026_09_15: &str = "8db97ec1ef66c37d";
 
 #[test]
 fn the_single_rows_at_2026_09_15_do_not_change() {

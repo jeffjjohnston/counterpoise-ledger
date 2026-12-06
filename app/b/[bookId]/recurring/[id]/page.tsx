@@ -21,19 +21,15 @@ import { useLiveReload } from "@/components/BookChangesProvider";
 import { useLatestRequest, useReloadsInFlight } from "@/hooks/useLatestRequest";
 import { ApiError, apiDelete, apiGet, apiPost, apiPut, toMessage } from "@/lib/api-client";
 import {
-  putTransaction,
-  deleteTransactionRequest,
-  isTransactionConflict,
 } from "@/lib/transaction-requests";
-import { useEditConflict } from "@/hooks/useEditConflict";
 import { useToast } from "@/components/ui/ToastProvider";
 import type {
   AccountWithBalance,
-  InvestmentSplitInput,
   RecurringRuleWithSplits,
-  SplitInput,
   TransactionWithSplits,
 } from "@/types";
+import { useConfirm } from "@/components/ui/ConfirmProvider";
+import { useTransactionEditor } from "@/hooks/useTransactionEditor";
 
 /**
  * Twelve, with a Load more rather than an infinite scroll. A rule's history is
@@ -112,6 +108,7 @@ export default function RecurringRuleDetailPage() {
   const bookId = useBookId();
   const { canWrite } = useBookRole();
   const toast = useToast();
+  const confirm = useConfirm();
   const router = useRouter();
   const params = useParams<{ id: string }>();
   const ruleId = Number(params.id);
@@ -126,7 +123,6 @@ export default function RecurringRuleDetailPage() {
   const [editing, setEditing] = useState(false);
   const [editingTransaction, setEditingTransaction] =
     useState<TransactionWithSplits | null>(null);
-  const editConflict = useEditConflict(bookId, editingTransaction, setEditingTransaction);
   const [deleting, setDeleting] = useState(false);
 
   // A live update can start a reload while another is in flight, and the
@@ -289,57 +285,17 @@ export default function RecurringRuleDetailPage() {
     }
   };
 
-  const handleUpdateTransaction = async (data: {
-    date: string;
-    description: string;
-    notes?: string;
-    checkNumber?: string;
-    payeeName?: string;
-    splits: SplitInput[];
-    investmentSplits?: InvestmentSplitInput[];
-  }) => {
-    if (!editingTransaction) return false;
+  const {
+    editConflict,
+    handleUpdate: handleUpdateTransaction,
+    handleDelete: handleDeleteTransaction,
+  } = useTransactionEditor({
+    bookId,
+    editing: editingTransaction,
+    setEditing: setEditingTransaction,
+    refresh: () => refreshData(false),
+  });
 
-    // Caught here rather than left to TransactionForm: its onSubmit prop is
-    // called with no await and no catch of its own, so an uncaught rejection
-    // would be an unhandled promise rejection.
-    try {
-      await putTransaction(bookId, editingTransaction, data);
-      setEditingTransaction(null);
-      await refreshData(false);
-      return true;
-    } catch (e) {
-      if (isTransactionConflict(e)) {
-        // Keep the editor open with the user's edits. The list shows the
-        // latest rows.
-        editConflict.flagConflict();
-        await refreshData(false);
-        return false;
-      }
-      toast.error(toMessage(e, "Failed to update transaction"));
-      return false;
-    }
-  };
-
-  const handleDeleteTransaction = async () => {
-    if (!editingTransaction) return;
-    if (!confirm("Are you sure you want to delete this transaction?")) return;
-
-    try {
-      await deleteTransactionRequest(bookId, editingTransaction);
-      setEditingTransaction(null);
-      await refreshData(false);
-    } catch (e) {
-      if (isTransactionConflict(e)) {
-        // Keep the editor open with the user's edits. The list shows the
-        // latest rows.
-        editConflict.flagConflict();
-        await refreshData(false);
-        return;
-      }
-      toast.error(toMessage(e, "Failed to delete transaction"));
-    }
-  };
 
   const handleProcess = async () => {
     try {
@@ -360,11 +316,12 @@ export default function RecurringRuleDetailPage() {
 
   const handleDelete = async () => {
     if (deleting) return;
-    if (!confirm("Are you sure you want to delete this recurring rule?")) return;
+    if (!(await confirm({ title: "Delete recurring rule?", body: "The rule is deleted. The transactions that it made stay.", confirmLabel: "Delete" }))) return;
 
     setDeleting(true);
     try {
       await apiDelete(`/api/b/${bookId}/recurring/${ruleId}`);
+      toast.success("Recurring rule deleted");
       // The rule is gone, so this page is about nothing. Its transactions
       // survive with a null link and stay reachable from the register.
       router.push(`/b/${bookId}/recurring`);

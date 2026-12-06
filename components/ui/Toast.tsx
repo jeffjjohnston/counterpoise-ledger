@@ -5,8 +5,15 @@ import { cn } from "@/lib/utils";
 
 export type ToastVariant = "error" | "success";
 
+/** A button in a toast, such as Undo. A click runs it and closes the toast. */
+export interface ToastAction {
+  label: string;
+  onAction: () => void;
+}
+
 interface ToastProps {
   message: string;
+  action?: ToastAction;
   isVisible: boolean;
   onDismiss: () => void;
   duration?: number;
@@ -15,6 +22,7 @@ interface ToastProps {
 
 export function Toast({
   message,
+  action,
   isVisible,
   onDismiss,
   duration = 2000,
@@ -47,7 +55,23 @@ export function Toast({
             : "bg-fg text-surface"
         )}
       >
-        {message}
+        {action ? (
+          <span className="flex items-center gap-3">
+            <span>{message}</span>
+            <button
+              type="button"
+              className="font-semibold underline underline-offset-2 hover:no-underline"
+              onClick={() => {
+                onDismiss();
+                action.onAction();
+              }}
+            >
+              {action.label}
+            </button>
+          </span>
+        ) : (
+          message
+        )}
       </div>
     </div>
   );

@@ -175,7 +175,7 @@ problem that squash-merging a long-running branch produces:
   and to dev** — lint, type-check, the tests (each on its own SQLite files),
   and a `static-checks` job whose build step runs `npm run build` (the Vite
   client build) with **no database service**, as `docker build` does. That
-  job also runs lint, the type check and the vacuity pass, each as its own
+  job also runs lint, the workflow check and the type check, each as its own
   step, so the short checks share one machine and one setup. The build step was
   added when a page that queried the database at build time passed E2E (which
   has one) and failed `docker build` (which does not). The back-merge PR targets `dev`, so it is
@@ -258,33 +258,10 @@ problem that squash-merging a long-running branch produces:
   request gets 503. A migration that failed rolled back its own transaction,
   so a rollback to the build before it is safe (see
   [database-management.md](database-management.md#making-schema-changes)).
-- **The move to SQLite is not undone by a revert.** After an install converts,
-  its data is in `counterpoise_data`. A release of the PostgreSQL code would
-  start on the old `counterpoise_pgdata` volume, without the changes made
-  since. Fix forward instead. The owner of an install can still go back by
-  hand, as [upgrade-to-sqlite.md](upgrade-to-sqlite.md) says.
 - **A bad release is undone by a new release, not by a redeploy.**
   `scripts/deploy.sh` only fast-forwards production's `main`, so it refuses
   an older commit. Revert the release's changes on `dev` with `git revert`
   (never a reset or a force-push), and ship the revert as the next release.
-  The move of the client from Next to Vite is such a change. Reverting it
-  restores the Next app, `proxy.ts` and the `app` service. Revert it before
-  any older change below, because the older trees need the Next app.
-  The retirement of the Node API handlers is such a change too. Reverting the
-  retirement commits, the health gate below and the later edits of this text,
-  newest first, restores the pre-retirement
-  routing: the Next handlers exist again, and the proxy retries a safe read on
-  Node only after a transport error or a 502, 503 or 504. Login and writes get
-  no automatic fallback. To send routes to Node, remove their entries from
-  `rust-api/routes.json` in the same release; that works for login and
-  writes too, and for a Rust handler that answers wrongly (for example an
-  incorrect 200). Follow the manifest rules in the reverted tree's
-  `guides/architecture.md`: a `[param]` entry also captures its static
-  siblings, so overlapping entries leave together, and the manifest and
-  contract checks (`every_operation_is_a_rust_route` among them) change in
-  the same release. With every entry removed, the whole API except
-  `/api/mcp` and WebMCP, which have no Next handler, runs on Node, and the
-  reverted health gate lets the app start while Rust is down.
 - **The deploy fails unless the migrations succeed and the server comes up
   healthy.** `deploy.sh` runs `docker compose up -d --wait --wait-timeout 300
   --build --force-recreate --remove-orphans rust-api`. The image has no
@@ -385,6 +362,16 @@ deploys it:
   unset); a manual run and a call from `worker-release.yml` never read it,
   so a staging check cannot land on production by accident. The job fails
   on any other value.
+- **The object takes a new deploy at once.** Both targets set
+  `code_update_strategy` to `immediate` in `wrangler.toml`. Cloudflare's
+  default is `deferred` with a 300-second limit: an active object keeps its
+  old code until it hibernates or the limit ends. The probe asks `/health`
+  every 5 seconds for 2 minutes, so the object stays active and stays old,
+  and the probe fails (the front Worker runs the new version, the object the
+  old one). During that
+  time a new client also talks to an old object. An immediate reset fails
+  the requests that are in flight at the deploy; each write is one storage
+  transaction, so none is half done, and an interrupted alarm runs again.
 - **It is off until the repository turns it on.** The job runs only when the
   repository variable `WORKER_DEPLOY` is `true`. Until then a tag or a
   release merge deploys nothing and fails nothing.

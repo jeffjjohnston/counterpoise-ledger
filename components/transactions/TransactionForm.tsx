@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, useEffect, useCallback, useId, useMemo, useRef, useImperativeHandle, forwardRef } from "react";
+import { useState, useEffect, useCallback, useId, useMemo, useReducer, useRef, useImperativeHandle, forwardRef } from "react";
 import { useBookId } from "@/hooks/useBookId";
 import { useSubmitGuard } from "@/hooks/useSubmitGuard";
-import { apiGet, apiPost } from "@/lib/api-client";
+import { apiGet } from "@/lib/api-client";
 import { useToast } from "@/components/ui/ToastProvider";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -17,7 +17,6 @@ import {
   toDateString,
   resolveAmountOnBlur,
   getAccountShortName,
-  parseStrictCurrency,
 } from "@/lib/wasm-client";
 import { validateSplits } from "@/lib/wasm-client";
 import { TRANSACTION_EDIT_CONFLICT_MESSAGE } from "@/lib/transaction-requests";
@@ -34,9 +33,7 @@ import { InvestmentEntrySection } from "./InvestmentEntrySection";
 import { NewExpenseSubflow } from "./NewExpenseSubflow";
 import { TransactionAuthorship } from "./TransactionAuthorship";
 import { EntryPatternChip } from "./EntryPatternChip";
-import { useEntrySuggestion } from "@/hooks/useEntrySuggestion";
-import { fillFromPattern, outcomeOf, rangeHint, type PatternFill } from "@/lib/entry-patterns";
-import type { EntryPattern } from "@/lib/typesafe/types";
+import { useEntryFill } from "./useEntryFill";
 import {
   buildSimpleEntry,
   buildSubmitPayload,
@@ -47,6 +44,13 @@ import {
   type TransactionFormSubmitData,
   type TransactionMode,
 } from "./transaction-form-fields";
+import { useConfirm } from "@/components/ui/ConfirmProvider";
+import { usePayeeSuggestions } from "@/hooks/usePayeeSuggestions";
+import {
+  initialTransactionFormState,
+  transactionFormReducer,
+  type TransactionFormAction,
+} from "./transaction-form-state";
 
 interface TransactionFormProps {
   accounts: AccountWithBalance[];
@@ -79,7 +83,7 @@ interface TransactionFormProps {
 }
 
 /** The wait after the last keystroke in the payee field before the payee search. */
-export const PAYEE_SEARCH_DELAY_MS = 150;
+export { PAYEE_SEARCH_DELAY_MS } from "@/hooks/usePayeeSuggestions";
 
 export interface TransactionFormHandle {
   focus: () => void;
@@ -105,19 +109,36 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
 }, ref) {
   const bookId = useBookId();
   const toast = useToast();
-  const [date, setDate] = useState(toDateString(new Date()));
-  const [description, setDescription] = useState("");
-  const [checkNumber, setCheckNumber] = useState("");
-  const [notes, setNotes] = useState("");
-  const [payeeName, setPayeeName] = useState("");
-  const [payeeSuggestions, setPayeeSuggestions] = useState<
-    Array<{ id: number; name: string }>
-  >([]);
-  const [mode, setMode] = useState<TransactionMode>("simple");
-  const [simpleAmount, setSimpleAmount] = useState("");
-  const [fromAccountId, setFromAccountId] = useState<number | null>(null);
-  const [toAccountId, setToAccountId] = useState<number | null>(null);
-  const [splits, setSplits] = useState<SplitInput[]>([]);
+  const confirm = useConfirm();
+  // The entry and the state of its fill, in one reducer
+  // (transaction-form-state.ts). Each user action is one dispatch, which
+  // changes the fields and marks them as the user's together.
+  const [form, dispatch] = useReducer(transactionFormReducer, undefined, () =>
+    initialTransactionFormState(toDateString(new Date()))
+  );
+  const {
+    date,
+    description,
+    checkNumber,
+    notes,
+    payeeName,
+    mode,
+    simpleAmount,
+    fromAccountId,
+    toAccountId,
+    splits,
+    isReconciled,
+    isFloating,
+    appliedFill,
+  } = form;
+  const setField = (field: Extract<TransactionFormAction, { type: "fieldChanged" }>["field"]) =>
+    (value: string) => dispatch({ type: "fieldChanged", field, value });
+  const setDate = setField("date");
+  const setDescription = setField("description");
+  const setCheckNumber = setField("checkNumber");
+  const setNotes = setField("notes");
+  const setPayeeName = setField("payeeName");
+  const payeeSuggestions = usePayeeSuggestions(bookId, payeeName);
   const [hasPendingExpression, setHasPendingExpression] = useState(false);
   const [showNewExpense, setShowNewExpense] = useState(false);
   // Lifted from NewExpenseSubflow so the draft and the in-flight guard
@@ -135,8 +156,6 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
   // useState setters are referentially stable, so naming them directly keeps the
   // deps honest without re-running on every render the way `investment` would.
   const { setInvestmentAccountId, setPendingNewAccountId } = investment;
-  const [isReconciled, setIsReconciled] = useState(false);
-  const [isFloating, setIsFloating] = useState(false);
   const [secondaryExpanded, setSecondaryExpanded] = useState(() => {
     if (typeof window !== "undefined") {
       try {
@@ -163,37 +182,13 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
   const payeeRef = useRef<HTMLInputElement>(null);
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const journalAddButtonRef = useRef<HTMLButtonElement>(null);
+  // The payee whose last account the form filled in, so that it asks once.
   const autoFilledPayeeId = useRef<number | null>(null);
-  // The entry fill (guides/typesafe-experiment.md, "Entry suggestions"). The
-  // fill changes only the fields that the user has not set since the reset;
-  // a TypeSafe answer changes nothing after any edit since the last fill.
-  const accountsTouched = useRef(false);
-  const amountTouched = useRef(false);
-  const editedSinceFill = useRef(false);
-  // The amount in cents that the user typed in simple mode. It stays when a
-  // journal fill switches the mode, so a later fill keeps it too.
-  const typedCents = useRef<number | null>(null);
-  const chipShown = useRef(false);
-  // The fill that the form shows. It, not the hook's pick, names the chip's
-  // pattern and the source of the outcome: a dropped TypeSafe answer changes
-  // nothing in the form.
-  const [appliedFill, setAppliedFill] = useState<{
-    pattern: EntryPattern;
-    fill: PatternFill;
-    amountFilled: boolean;
-    picked: boolean;
-    index: number;
-    /** The automatic fill that the user saw first: history or TypeSafe. */
-    source: "history" | "typesafe";
-  } | null>(null);
 
   // One save at a time. The entry stays in the form until the save handler
   // reports the result.
   const submitGuard = useSubmitGuard();
   const saving = submitGuard.saving;
-  // The fill of the entry whose last save failed. Its outcome is not
-  // `abandoned`: the user tried to save it.
-  const failedFill = useRef<typeof appliedFill>(null);
 
   const compact = !fullLayout && !editingTransaction;
 
@@ -260,63 +255,29 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
     [resolveSimpleAccountId, selectedAccountId]
   );
 
+  const handleSplitsChange = (next: SplitInput[]) => dispatch({ type: "splitsChanged", splits: next });
+  // The blur resolves an expression ("50+5" becomes "55.00"); the kept cents
+  // follow it.
+  const handleAmountBlur = () => dispatch({ type: "amountBlurred" });
+  const handleAmountChange = (value: string) => dispatch({ type: "amountChanged", value });
+
   // Keep the currently-selected account present in either the From or To
   // dropdown: when the user picks an account that displaces it on one side,
   // move it to the other side. Skipped while editing so existing transactions
   // can have their accounts changed freely.
-  const markAccountsTouched = () => {
-    accountsTouched.current = true;
-    editedSinceFill.current = true;
-  };
-  const markAmountTouched = () => {
-    amountTouched.current = true;
-    editedSinceFill.current = true;
-  };
-  const handleSplitsChange = (next: SplitInput[]) => {
-    markAccountsTouched();
-    markAmountTouched();
-    // The split amounts are now the user's; a typed simple amount no longer applies.
-    typedCents.current = null;
-    setSplits(next);
-  };
-  // The blur resolves an expression ("50+5" becomes "55.00"); the kept cents
-  // follow it.
-  const handleAmountBlur = () => {
-    const resolved = resolveAmountOnBlur(simpleAmount);
-    setSimpleAmount(resolved);
-    if (amountTouched.current) typedCents.current = parseStrictCurrency(resolved);
-  };
-  const handleAmountChange = (value: string) => {
-    markAmountTouched();
-    typedCents.current = parseStrictCurrency(value);
-    setSimpleAmount(value);
-  };
-
-  const handleFromAccountChange = (id: number | null) => {
-    markAccountsTouched();
-    setFromAccountId(id);
-    if (editingTransaction) return;
-    if (
-      resolvedSelectedAccountId !== null &&
-      id !== resolvedSelectedAccountId &&
-      toAccountId !== resolvedSelectedAccountId
-    ) {
-      setToAccountId(resolvedSelectedAccountId);
-    }
-  };
-
-  const handleToAccountChange = (id: number | null) => {
-    markAccountsTouched();
-    setToAccountId(id);
-    if (editingTransaction) return;
-    if (
-      resolvedSelectedAccountId !== null &&
-      id !== resolvedSelectedAccountId &&
-      fromAccountId !== resolvedSelectedAccountId
-    ) {
-      setFromAccountId(resolvedSelectedAccountId);
-    }
-  };
+  const keepAccountId = editingTransaction ? null : resolvedSelectedAccountId;
+  const handleFromAccountChange = (id: number | null) =>
+    dispatch({ type: "fromAccountChanged", id, keepAccountId });
+  const handleToAccountChange = (id: number | null) =>
+    dispatch({ type: "toAccountChanged", id, keepAccountId });
+  const handleSwapAccounts = () => dispatch({ type: "accountsSwapped" });
+  const handleFloatingChange = (checked: boolean) => dispatch({ type: "floatingChanged", checked });
+  const handleReconciledChange = (checked: boolean) =>
+    dispatch({
+      type: "reconciledChanged",
+      checked,
+      clearedDate: editingTransaction ? toDateString(new Date()) : null,
+    });
 
   // Surface-only warning: true when a NEW simple-mode entry would involve
   // neither the From nor the To = the account being viewed. The From/To
@@ -365,31 +326,18 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
   };
 
   const resetForm = useCallback(() => {
-    // Keep the date field value so users can enter multiple transactions on the same day
-    setDescription("");
-    setCheckNumber("");
-    setNotes("");
-    setPayeeName("");
-    setPayeeSuggestions([]);
-    setSimpleAmount("");
-    setFromAccountId(resolveSimpleAccountId(selectedAccountId));
-    setToAccountId(null);
-    autoFilledPayeeId.current = null;
-    accountsTouched.current = false;
-    amountTouched.current = false;
-    editedSinceFill.current = false;
-    chipShown.current = false;
-    typedCents.current = null;
-    failedFill.current = null;
-    setAppliedFill(null);
+    // The reducer keeps the date, so that more entries of one day are fast.
     const defaultAccount = accounts.find((a) => a.type === "expense") || accounts[0];
-    setSplits([
-      { accountId: defaultAccount?.id || 0, amount: 0 },
-      { accountId: accounts[0]?.id || 0, amount: 0 },
-    ]);
-    setMode(isInvestmentAccountSelected ? "investment" : "simple");
-    setIsReconciled(false);
-    setIsFloating(false);
+    dispatch({
+      type: "reset",
+      fromAccountId: resolveSimpleAccountId(selectedAccountId),
+      splits: [
+        { accountId: defaultAccount?.id || 0, amount: 0 },
+        { accountId: accounts[0]?.id || 0, amount: 0 },
+      ],
+      mode: isInvestmentAccountSelected ? "investment" : "simple",
+    });
+    autoFilledPayeeId.current = null;
     investment.reset();
   }, [accounts, resolveSimpleAccountId, selectedAccountId, isInvestmentAccountSelected, investment]);
 
@@ -402,39 +350,23 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
 
   const isEditing = Boolean(editingTransaction);
 
+  // An edit can go from Simple to Journal, which holds any Simple entry, so
+  // that a split added later needs no delete and new entry. No other change
+  // is allowed in an edit: it could drop splits.
+  const canChangeMode = (nextMode: TransactionMode) =>
+    !isEditing || (mode === "simple" && nextMode === "journal");
+
   const handleModeChange = (nextMode: TransactionMode) => {
-    if (isEditing) return;
-    // A mode change is the user's choice: a later fill must not undo it.
-    markAccountsTouched();
-    markAmountTouched();
-    setMode(nextMode);
-    if (nextMode === "journal") {
-      setSplits([
-        { accountId: selectedAccountId || 0, amount: 0 },
-        { accountId: 0, amount: 0 },
-      ]);
-    }
+    if (!canChangeMode(nextMode) || nextMode === mode) return;
+    dispatch({ type: "modeChanged", mode: nextMode, editing: isEditing, selectedAccountId });
   };
 
   // Fill the form from a saved transaction. resetForm() is the other way
   // to initialize the form, for a new entry.
   const loadTransaction = (transaction: TransactionWithSplits) => {
     const fields = editFieldsFromTransaction(transaction);
-    setDate(fields.date);
-    setDescription(fields.description);
-    setCheckNumber(fields.checkNumber);
-    setNotes(fields.notes);
-    setPayeeName(fields.payeeName);
-    setIsReconciled(fields.isReconciled);
-    setIsFloating(fields.isFloating);
+    dispatch({ type: "loaded", fields });
     setSecondaryExpanded(true);
-    setSplits(fields.splits);
-    setMode(fields.mode);
-    if (fields.simple) {
-      setSimpleAmount(fields.simple.amount);
-      setToAccountId(fields.simple.toAccountId);
-      setFromAccountId(fields.simple.fromAccountId);
-    }
     if (fields.investment) {
       investment.restore(fields.investment);
     }
@@ -449,45 +381,6 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editingTransaction]);
 
-  useEffect(() => {
-    const query = payeeName.trim();
-    if (!query) {
-      setPayeeSuggestions([]);
-      return;
-    }
-
-    const controller = new AbortController();
-    const fetchSuggestions = async () => {
-      try {
-        const data = await apiGet<Array<{ id: number; name: string }>>(
-          `/api/b/${bookId}/payees?search=${encodeURIComponent(query)}&limit=8`,
-          { signal: controller.signal }
-        );
-        setPayeeSuggestions(Array.isArray(data) ? data : []);
-      } catch (error) {
-        // The controller's own signal is the authoritative answer to "was this
-        // cancelled?". Name matching alone misses a Firefox abort and a body
-        // truncated mid-stream, both of which reject with TypeError.
-        if (controller.signal.aborted) {
-          return;
-        }
-        if (error instanceof DOMException && error.name === "AbortError") {
-          return;
-        }
-        console.error("Failed to fetch payee suggestions", error);
-      }
-    };
-    // setTimeout expects a void-returning callback; fetchSuggestions
-    // already catches its own errors, so this cannot reject.
-    const timeout = setTimeout(() => {
-      void fetchSuggestions();
-    }, PAYEE_SEARCH_DELAY_MS);
-
-    return () => {
-      clearTimeout(timeout);
-      controller.abort();
-    };
-  }, [bookId, payeeName]);
 
   // The payee that the field names, by the server's rule
   // (find_payee_by_name): the exact spelling, else the oldest payee whose name
@@ -510,183 +403,22 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
     !readOnly &&
     (mode === "simple" || mode === "journal") &&
     resolvedSelectedAccountId !== null;
-  // The amount that the user typed before the payee, with its direction on
-  // the register's account: negative when money leaves it.
-  const typedAmount = useCallback(() => {
-    const cents = typedCents.current;
-    if (!amountTouched.current || cents === null) return null;
-    return mode === "simple" && toAccountId !== null && toAccountId === resolvedSelectedAccountId
-      ? cents
-      : -cents;
-  }, [mode, toAccountId, resolvedSelectedAccountId]);
-  const entryFill = useEntrySuggestion({
+  const entryFill = useEntryFill({
     bookId,
+    form,
+    dispatch,
     accountId: resolvedSelectedAccountId,
     payeeId: matchedPayeeId,
-    date,
-    typedAmount,
     active: entryActive,
+    saving,
   });
-
-  // A fill belongs to one payee. When the payee changes, the fields that the
-  // fill set and the user did not touch go back to the empty entry.
-  const appliedFillRef = useRef(appliedFill);
-  useEffect(() => {
-    appliedFillRef.current = appliedFill;
-  });
-  useEffect(() => {
-    const previous = appliedFillRef.current;
-    if (previous) {
-      if (!accountsTouched.current) {
-        if (previous.fill.mode === "journal") setMode("simple");
-        setFromAccountId(resolvedSelectedAccountId);
-        setToAccountId(null);
-      }
-      if (!amountTouched.current) setSimpleAmount("");
-    }
-    setAppliedFill(null);
-    chipShown.current = false;
-    // Only a change of the payee clears the fill.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [matchedPayeeId]);
-
-  /**
-   * Fills the form from a pattern. `force` (a pick from the chip) sets every
-   * field; otherwise only the fields that the user has not set.
-   */
-  const applyFill = (
-    pattern: EntryPattern,
-    options: { force: boolean; picked: boolean; index: number; source: "history" | "typesafe" }
-  ) => {
-    if (resolvedSelectedAccountId === null) return;
-    const fill = fillFromPattern(pattern, resolvedSelectedAccountId);
-    const setAccounts = options.force || !accountsTouched.current;
-    // A pick keeps an amount that the user typed when the pattern has none.
-    const setAmount = options.force
-      ? pattern.stable || !amountTouched.current
-      : !amountTouched.current;
-    if (fill.mode === "simple" && mode === "simple") {
-      if (setAccounts) {
-        setFromAccountId(fill.fromAccountId);
-        setToAccountId(fill.toAccountId);
-      }
-      if (setAmount) setSimpleAmount(fill.amount);
-    } else {
-      // A journal fill sets the accounts. The amounts are the pattern's when
-      // they repeat; else this account's line gets the typed amount, or the
-      // total when it repeats, and the other lines stay empty.
-      if (!setAccounts) return;
-      const accountId = resolvedSelectedAccountId;
-      const net = pattern.splits
-        .filter((split) => split.accountId === accountId)
-        .reduce((sum, split) => sum + split.amount, 0);
-      // The amount that the user set: typed in simple mode, or the net of this
-      // account's lines edited in journal mode.
-      const edited =
-        mode === "journal"
-          ? Math.abs(splits.filter((split) => split.accountId === accountId).reduce((sum, split) => sum + split.amount, 0))
-          : 0;
-      const typed = !setAmount ? (typedCents.current ?? (edited > 0 ? edited : null)) : null;
-      const total =
-        setAmount && !pattern.stable && pattern.range.min === pattern.range.max ? pattern.range.max : null;
-      const own = typed ?? total;
-      // The amount goes on the first line of this account only, as one net
-      // amount; other lines of the account stay empty.
-      const firstOwn = pattern.splits.findIndex((split) => split.accountId === accountId);
-      setMode("journal");
-      setSplits(
-        pattern.splits.map((split, index) => {
-          if (setAmount && pattern.stable) return { accountId: split.accountId, amount: split.amount };
-          const mine = own !== null && index === firstOwn;
-          return { accountId: split.accountId, amount: mine ? (net <= 0 ? -own : own) : 0 };
-        })
-      );
-    }
-    editedSinceFill.current = false;
-    setAppliedFill({
-      pattern,
-      fill,
-      amountFilled: pattern.stable && setAmount,
-      picked: options.picked,
-      index: options.index,
-      source: options.source,
-    });
-  };
-
-  // The newest pattern at once; the TypeSafe pick when it arrives, only while
-  // the user has not edited the form since the last fill.
-  useEffect(() => {
-    if (!entryFill.patterns || !entryFill.pick) return;
-    const index = entryFill.patterns.findIndex((pattern) => pattern.key === entryFill.pick?.key);
-    if (index < 0) return;
-    if (entryFill.pick.source === "typesafe" && editedSinceFill.current) return;
-    if (appliedFill?.picked) return;
-    applyFill(entryFill.patterns[index], { force: false, picked: false, index, source: entryFill.pick.source });
-    // applyFill reads the current form state; the pick is the trigger.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entryFill.patterns, entryFill.pick]);
-
-  const chipVisible =
-    entryFill.patterns !== null &&
-    entryFill.patterns.length > 0 &&
-    entryFill.pick !== null &&
-    appliedFill !== null &&
-    resolvedSelectedAccountId !== null;
-  useEffect(() => {
-    if (chipVisible) chipShown.current = true;
-  }, [chipVisible]);
-
-  /**
-   * The record of what the user did with the fill, or null without one. It is
-   * built before a save resets the form, and sent after.
-   */
-  const entryOutcome = (outcome: string) => {
-    if (!entryFill.entryEnabled || !appliedFill) return null;
-    return {
-      evaluationId: entryFill.evaluationId,
-      outcome,
-      source: appliedFill.source,
-      chipVisible: chipShown.current,
-      pickedIndex: appliedFill.picked ? appliedFill.index : null,
-      transactionId: null as number | null,
-    };
-  };
-  /** Sends an outcome. It never blocks or undoes a save. */
-  const sendEntryOutcome = (body: ReturnType<typeof entryOutcome>) => {
-    if (!body) return;
-    apiPost(`/api/b/${bookId}/entry-suggestion/outcome`, body).catch(() => undefined);
-  };
-  const postEntryOutcome = (outcome: string) => sendEntryOutcome(entryOutcome(outcome));
-
-  // Closing the form with a fill and no save (the sheet's X, its backdrop,
-  // leaving the page) records `abandoned`, as Cancel does. A close during a
-  // save, or after a save that failed, records nothing: the user did not
-  // abandon that entry. A save that is in flight sends its own outcome when
-  // it succeeds.
-  const abandoned = appliedFill !== null && !saving && appliedFill !== failedFill.current;
-  const abandonOnUnmount = useRef<(() => void) | null>(null);
-  useEffect(() => {
-    abandonOnUnmount.current = abandoned ? () => postEntryOutcome("abandoned") : null;
-  });
-  useEffect(() => () => abandonOnUnmount.current?.(), []);
+  const { amountHint, journalHint } = entryFill;
 
   const handleCancel = () => {
-    if (abandoned) postEntryOutcome("abandoned");
-    abandonOnUnmount.current = null;
+    entryFill.cancel();
     onCancel?.();
   };
 
-  // The "usually $x–$y" hint of a pattern whose amount varies. In simple mode
-  // it sits directly below the empty Amount field it is about, and describes
-  // that field. Journal mode has no single amount field, so the hint stays
-  // beside the chip there. The chip leaves the range out: in simple mode it
-  // belongs under the Amount field only, and in journal mode the hint has it.
-  const amountHint =
-    chipVisible && appliedFill && mode === "simple" && simpleAmount === "" ? rangeHint(appliedFill.pattern) : null;
-  const journalHint =
-    chipVisible && appliedFill && mode === "journal" && appliedFill.fill.mode === "journal"
-      ? rangeHint(appliedFill.pattern)
-      : null;
   // Unique per form: the register can mount the desktop and mobile forms at
   // once. With fixed ids the second form's labels would name the first form's
   // fields, and its Amount field would point at the first form's hint.
@@ -694,40 +426,7 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
   const fieldId = (name: string) => `${fieldIdPrefix}-${name}`;
   const amountHintId = fieldId("amount-hint");
 
-  const renderEntryChip = () => {
-    if (!chipVisible || !entryFill.patterns || !appliedFill || resolvedSelectedAccountId === null) return null;
-    return (
-      <EntryPatternChip
-        patterns={entryFill.patterns}
-        accounts={accounts}
-        accountId={resolvedSelectedAccountId}
-        chosen={appliedFill.pattern}
-        source={
-          appliedFill.picked
-            ? "your pick"
-            : appliedFill.source === "typesafe"
-              ? "Clef"
-              : entryFill.unsure
-                ? "Clef was not sure"
-                : "history"
-        }
-        hideAmount={mode === "simple" ? !appliedFill.pattern.stable : journalHint !== null}
-        onPick={(pattern, index) =>
-          pattern.key === appliedFill.pattern.key
-            ? // The pattern already shown: an acceptance, not another pick.
-              applyFill(pattern, {
-                force: true,
-                picked: appliedFill.picked,
-                index: appliedFill.index,
-                source: appliedFill.source,
-              })
-            : applyFill(pattern, { force: true, picked: true, index, source: appliedFill.source })
-        }
-      />
-    );
-  };
-
-  const entryChip = renderEntryChip();
+  const entryChip = entryFill.chip ? <EntryPatternChip {...entryFill.chip} accounts={accounts} /> : null;
 
   const renderEntryHelp = () => {
     if (!entryChip) return null;
@@ -763,7 +462,7 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
       .then((data) => {
         if (data?.accountId != null) {
           autoFilledPayeeId.current = matched.id;
-          setToAccountId(data.accountId);
+          dispatch({ type: "toAccountSet", id: data.accountId });
         }
       })
       .catch((err) => {
@@ -780,14 +479,7 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
   useEffect(() => {
     // Don't resolve account IDs when editing - preserve the original accounts even if inactive
     if (mode !== "simple" || editingTransaction) return;
-    setFromAccountId((current) => {
-      const next = resolveSimpleAccountId(current);
-      return next === current ? current : next;
-    });
-    setToAccountId((current) => {
-      const next = resolveSimpleAccountId(current);
-      return next === current ? current : next;
-    });
+    dispatch({ type: "accountsResolved", resolve: resolveSimpleAccountId });
   }, [mode, resolveSimpleAccountId, editingTransaction]);
 
   // From goes to the register's account when the mode or the account changes.
@@ -804,13 +496,13 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
     const key = `${mode}|${selectedAccountId}`;
     if (fromResetFor.current === key) return;
     fromResetFor.current = key;
-    setFromAccountId(resolvedSelectedId);
+    dispatch({ type: "fromAccountSet", id: resolvedSelectedId });
   }, [mode, editingTransaction, selectedAccountId, resolveSimpleAccountId]);
 
   // Reset investment mode when navigating away from an investment account
   useEffect(() => {
     if (!isInvestmentAccountSelected && mode === "investment" && !editingTransaction) {
-      setMode("simple");
+      dispatch({ type: "modeReset", mode: "simple" });
       setInvestmentAccountId(null);
     }
   }, [isInvestmentAccountSelected, mode, editingTransaction, setInvestmentAccountId]);
@@ -822,8 +514,7 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
       const accountExists = accounts.some((account) => account.id === investment.pendingNewAccountId);
       if (accountExists) {
         // The user made this account: a later fill must not replace it.
-        markAccountsTouched();
-        setToAccountId(investment.pendingNewAccountId);
+        dispatch({ type: "createdAccountSelected", id: investment.pendingNewAccountId });
         setPendingNewAccountId(null);
       }
     }
@@ -855,7 +546,7 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
 
   useEffect(() => {
     if (!hasBankAccountInvolved && checkNumber) {
-      setCheckNumber("");
+      dispatch({ type: "fieldChanged", field: "checkNumber", value: "" });
     }
   }, [hasBankAccountInvolved, checkNumber]);
 
@@ -877,7 +568,7 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
   const buildModeEntry = (): EntryResult => {
     if (mode === "simple") {
       const resolvedAmount = resolveAmountOnBlur(simpleAmount);
-      setSimpleAmount(resolvedAmount);
+      dispatch({ type: "fieldChanged", field: "simpleAmount", value: resolvedAmount });
       return buildSimpleEntry(resolvedAmount, fromAccountId, toAccountId);
     }
     if (mode === "investment") {
@@ -917,12 +608,19 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
 
     // Warn if editing a reconciled transaction with material changes
     const changes = reconciledEditChanges(editingTransaction, date, entry.splits);
-    if (changes.length > 0 && !confirm(reconciledEditPrompt(changes))) return;
+    if (
+      changes.length > 0 &&
+      !(await confirm({
+        title: "Change a reconciled transaction?",
+        body: <p className="whitespace-pre-line">{reconciledEditPrompt(changes)}</p>,
+        confirmLabel: "Save anyway",
+        variant: "primary",
+      }))
+    )
+      return;
 
     // Recorded only when the save handler reports success.
-    const outcome = appliedFill
-      ? entryOutcome(outcomeOf(appliedFill.fill, entry.splits, appliedFill.amountFilled, appliedFill.picked))
-      : null;
+    const outcome = entryFill.outcomeForSave(entry.splits);
     const saved = onSubmit(
       buildSubmitPayload(
         {
@@ -934,6 +632,7 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
           isReconciled,
           isFloating,
           hasBankAccountInvolved,
+          isEdit: isEditing,
         },
         entry
       )
@@ -955,12 +654,12 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
     if (result === false) {
       // The entry stays in the form, so the user can correct it or send it
       // again.
-      failedFill.current = fill;
+      dispatch({ type: "saveFailed", fill });
       return;
     }
     if (result === true || typeof result === "number") {
       // The saved id lets the report see which pattern was saved.
-      if (outcome) sendEntryOutcome({ ...outcome, transactionId: typeof result === "number" ? result : null });
+      entryFill.sendSaved(outcome, typeof result === "number" ? result : null);
       playChord?.();
     }
     if (!editingTransaction) {
@@ -1011,7 +710,7 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
           type="button"
           onClick={() => handleModeChange(tab.id)}
           aria-pressed={mode === tab.id}
-          disabled={isEditing}
+          disabled={!canChangeMode(tab.id) && mode !== tab.id}
           className={`${
             isCompact ? "px-3 py-1.5 text-xs" : "px-4 py-2.5 text-sm"
           } font-medium transition-colors border-b-2 ${
@@ -1134,11 +833,7 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
             />
             <button
               type="button"
-              onClick={() => {
-                markAccountsTouched();
-                setFromAccountId(toAccountId);
-                setToAccountId(fromAccountId);
-              }}
+              onClick={handleSwapAccounts}
               className="mb-0.5 p-1 rounded-md text-fg-tertiary hover:text-fg-secondary hover:bg-surface-tertiary transition-colors shrink-0"
               title="Swap accounts"
               aria-label="Swap From and To accounts"
@@ -1331,12 +1026,7 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
                 <input
                   type="checkbox"
                   checked={isFloating}
-                  onChange={(e) => {
-                    setIsFloating(e.target.checked);
-                    if (e.target.checked && isReconciled) {
-                      setIsReconciled(false);
-                    }
-                  }}
+                  onChange={(e) => handleFloatingChange(e.target.checked)}
                   className="rounded text-fg-accent focus:ring-fg-accent"
                 />
                 Float (date advances to today until reconciled)
@@ -1345,12 +1035,7 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
                 <input
                   type="checkbox"
                   checked={isReconciled}
-                  onChange={(e) => {
-                    setIsReconciled(e.target.checked);
-                    if (e.target.checked && isFloating) {
-                      setIsFloating(false);
-                    }
-                  }}
+                  onChange={(e) => handleReconciledChange(e.target.checked)}
                   className="rounded text-fg-success focus:ring-fg-success"
                 />
                 Reconciled
@@ -1418,12 +1103,7 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
             <input
               type="checkbox"
               checked={isFloating}
-              onChange={(e) => {
-                setIsFloating(e.target.checked);
-                if (e.target.checked && isReconciled) {
-                  setIsReconciled(false);
-                }
-              }}
+              onChange={(e) => handleFloatingChange(e.target.checked)}
               className="rounded text-fg-accent focus:ring-fg-accent"
             />
             Float (date advances to today until reconciled)
@@ -1501,15 +1181,7 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
           <input
             type="checkbox"
             checked={isReconciled}
-            onChange={(e) => {
-              setIsReconciled(e.target.checked);
-              if (e.target.checked && isFloating) {
-                setIsFloating(false);
-                if (editingTransaction) {
-                  setDate(toDateString(new Date()));
-                }
-              }
-            }}
+            onChange={(e) => handleReconciledChange(e.target.checked)}
             className="rounded text-fg-success focus:ring-fg-success"
           />
           Reconciled
@@ -1543,11 +1215,7 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
             />
             <button
               type="button"
-              onClick={() => {
-                markAccountsTouched();
-                setFromAccountId(toAccountId);
-                setToAccountId(fromAccountId);
-              }}
+              onClick={handleSwapAccounts}
               className="mb-0.5 p-1.5 rounded-md text-fg-tertiary hover:text-fg-secondary hover:bg-surface-tertiary transition-colors"
               title="Swap accounts"
               aria-label="Swap From and To accounts"

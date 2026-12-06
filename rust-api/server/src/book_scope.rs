@@ -125,6 +125,7 @@ impl AuthenticatedBook {
 
     fn at_level<L>(&self, level: AccessLevel) -> Result<BookAccess<'_, L>, ApiError> {
         if self.role().satisfies(level) {
+            crate::book_auth::note_accepted(level);
             Ok(BookAccess::new(self.book_id(), Some(self.user_id())))
         } else {
             Err(denial(Some(self.role()), level))
@@ -490,7 +491,6 @@ mod tests {
     use crate::book_auth::BookRole;
     use axum::{body::to_bytes, http::StatusCode, response::IntoResponse};
     use ledger_core::accounting::InvestmentAction;
-    use serde_json::json;
 
     const NOW: &str = "2025-01-01T00:00:00.000Z";
 
@@ -753,7 +753,6 @@ mod tests {
         let book = AuthenticatedBook::unchecked(1, 1, BookRole::Owner);
         let access = book.write().unwrap();
         let split = |security_id: i32| InvestmentSplitInput {
-            raw: json!({}),
             security_id: i64::from(security_id),
             action: InvestmentAction::Buy,
             shares_micros: 1_000_000,

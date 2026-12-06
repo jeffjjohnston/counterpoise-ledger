@@ -28,6 +28,8 @@ interface AccountListProps {
   onToggleType?: (type: string) => void;
   onToggleSubtype?: (subtype: string) => void;
   onAccountClick?: () => void;
+  /** Query parameters that each link keeps, such as the register filters. */
+  keepQuery?: string;
 }
 
 export const DEFAULT_EXPANDED_TYPES = new Set(["asset", "liability"]);
@@ -52,6 +54,7 @@ export function AccountList({
   onToggleType,
   onToggleSubtype,
   onAccountClick,
+  keepQuery = "",
 }: AccountListProps) {
   const [internalExpandedTypes, setInternalExpandedTypes] =
     useState<Set<string>>(DEFAULT_EXPANDED_TYPES);
@@ -161,7 +164,7 @@ export function AccountList({
             return (
               <Link
                 key={`favorite-${account.id}`}
-                href={`${basePath}?accountId=${account.id}`}
+                href={`${basePath}?accountId=${account.id}${keepQuery ? `&${keepQuery}` : ""}`}
                 onClick={onAccountClick}
                 className={cn(
                   "w-full px-3 py-1.5 flex items-center justify-between text-sm rounded-lg transition-colors",
@@ -205,7 +208,7 @@ export function AccountList({
         </div>
       )}
       <Link
-        href={basePath}
+        href={keepQuery ? `${basePath}?${keepQuery}` : basePath}
         onClick={onAccountClick}
         className={cn(
           "block w-full px-3 py-2 text-left text-sm font-medium rounded-lg transition-colors",
@@ -293,7 +296,7 @@ export function AccountList({
                 return (
                   <Link
                     key={account.id}
-                    href={`${basePath}?accountId=${account.id}`}
+                    href={`${basePath}?accountId=${account.id}${keepQuery ? `&${keepQuery}` : ""}`}
                     onClick={onAccountClick}
                     className={cn(
                       "w-full px-3 py-1.5 flex items-center justify-between text-sm rounded-lg transition-colors",

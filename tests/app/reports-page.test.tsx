@@ -6,13 +6,14 @@ import { BookChangesProvider } from "@/components/BookChangesProvider";
 import type { ReportConfig } from "@/components/reports/ReportConfigPanel";
 import { FakeWebSocket } from "@/tests/helpers/web-socket";
 
-vi.mock("@/lib/navigation", async () =>
-  (await import("@/tests/helpers/navigation")).mockNavigation({
-    useParams: () => ({ bookId: "1" }),
-    useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
-    usePathname: () => "/b/1/reports",
-  })
-);
+// The page keeps its config in the URL, so the mock keeps one location.
+const location = vi.hoisted(() => ({ reset: (() => {}) as (href: string) => void }));
+vi.mock("@/lib/navigation", async () => {
+  const nav = await import("@/tests/helpers/navigation");
+  const memory = nav.memoryLocation("/b/1/reports");
+  location.reset = memory.reset;
+  return nav.mockNavigation({ ...memory, useParams: () => ({ bookId: "1" }) });
+});
 
 vi.mock("@/components/reports/ReportConfigPanel", () => ({
   ReportConfigPanel: ({
@@ -50,6 +51,7 @@ vi.mock("@/components/reports/ReportChart", () => ({
 describe("ReportsPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    location.reset("/b/1/reports");
 
     global.fetch = vi.fn().mockImplementation((url: string) => {
       if (url.includes("/accounts")) {
@@ -216,6 +218,38 @@ describe("ReportsPage", () => {
       await waitFor(() => expect(error).toHaveBeenCalled());
       expect(screen.getByTestId("report-table")).toHaveTextContent("1000");
       error.mockRestore();
+    });
+  });
+
+  describe("the config in the URL", () => {
+    /** The query of each report request, in order. */
+    const reportQueries = () =>
+      vi
+        .mocked(global.fetch)
+        .mock.calls.map(([url]) => String(url))
+        .filter((url) => url.includes("/reports/data"))
+        .map((url) => new URLSearchParams(url.split("?")[1]));
+
+    it("keeps a choice that the user emptied, apart from the default", async () => {
+      location.reset("/b/1/reports?types=none&from=none&to=2026-01-31");
+      render(<BookChangesProvider><ReportsPage /></BookChangesProvider>);
+      await waitFor(() => expect(reportQueries()).toHaveLength(1));
+      const [query] = reportQueries();
+      expect(query.get("accountTypes")).toBeNull();
+      expect(query.get("startDate")).toBeNull();
+      expect(query.get("endDate")).toBe("2026-01-31");
+    });
+
+    it("follows a navigation that changes only the query", async () => {
+      location.reset("/b/1/reports?from=2020-01-01&to=2020-12-31");
+      render(<BookChangesProvider><ReportsPage /></BookChangesProvider>);
+      await waitFor(() => expect(reportQueries()).toHaveLength(1));
+      expect(reportQueries()[0].get("startDate")).toBe("2020-01-01");
+
+      // The navbar's Custom Report link: the same page, no query.
+      act(() => location.reset("/b/1/reports"));
+      await waitFor(() => expect(reportQueries()).toHaveLength(2));
+      expect(reportQueries()[1].get("startDate")).toBe(`${new Date().getFullYear()}-01-01`);
     });
   });
 });

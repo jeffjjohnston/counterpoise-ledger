@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { TransactionList, computeRowMenuPosition } from "@/components/transactions/TransactionList";
+import { TransactionList } from "@/components/transactions/TransactionList";
+import { computeRowMenuPosition } from "@/components/transactions/RowMenu";
 import type { TransactionWithSplits, AccountWithBalance, DisplayTransaction } from "@/types";
 import { toDateString } from "@/lib/formatters";
 
@@ -2057,6 +2058,11 @@ describe("TransactionList", () => {
     const trigger = screen.getByLabelText("Transaction actions");
     expect(trigger).toHaveClass("opacity-0", "pointer-events-none");
     expect(trigger).toHaveClass("group-hover/row:opacity-100", "focus-visible:opacity-100");
+    // A touch screen has no hover, so there the trigger is always shown.
+    expect(trigger).toHaveClass(
+      "[@media(hover:none)]:opacity-100",
+      "[@media(hover:none)]:pointer-events-auto"
+    );
     // The row owns the named group the trigger keys off.
     expect(container.querySelector("tbody tr")).toHaveClass("group/row");
   });
@@ -2431,6 +2437,68 @@ describe("TransactionList", () => {
       const reconcileItem = screen.getByRole("menuitem", { name: "Reconciled" });
       fireEvent.click(reconcileItem);
       expect(onToggleReconciled).toHaveBeenCalledWith(500, true);
+    });
+
+    it("moves between rows with the arrows, edits with Enter, and reconciles with R", () => {
+      const onEdit = vi.fn();
+      const onToggleReconciled = vi.fn();
+      render(
+        <TransactionList
+          transactions={[simpleExpense(), simpleExpense({ id: 501, date: "2024-06-01" })]}
+          accounts={mockAccounts}
+          selectedAccountId={1}
+          onEdit={onEdit}
+          onToggleReconciled={onToggleReconciled}
+        />
+      );
+      const rows = Array.from(document.querySelectorAll<HTMLElement>("tbody tr[data-row-id]"));
+      expect(rows).toHaveLength(2);
+      // One tab stop for the register.
+      expect(rows.map((row) => row.tabIndex)).toEqual([0, -1]);
+
+      rows[0].focus();
+      fireEvent.keyDown(rows[0], { key: "ArrowDown" });
+      expect(document.activeElement).toBe(rows[1]);
+      expect(rows.map((row) => row.tabIndex)).toEqual([-1, 0]);
+      fireEvent.keyDown(rows[1], { key: "Home" });
+      expect(document.activeElement).toBe(rows[0]);
+
+      fireEvent.keyDown(rows[0], { key: "Enter" });
+      expect(onEdit).toHaveBeenCalledTimes(1);
+      fireEvent.keyDown(rows[0], { key: "r" });
+      expect(onToggleReconciled).toHaveBeenCalledTimes(1);
+      // A modified key is a browser or page shortcut, not ours.
+      fireEvent.keyDown(rows[0], { key: "r", metaKey: true });
+      expect(onToggleReconciled).toHaveBeenCalledTimes(1);
+    });
+
+    it("opens the row menu from the keyboard, moves in it, and gives the focus back", () => {
+      const onToggleReconciled = vi.fn();
+      render(
+        <TransactionList
+          transactions={[simpleExpense()]}
+          accounts={mockAccounts}
+          selectedAccountId={1}
+          onEdit={vi.fn()}
+          onToggleReconciled={onToggleReconciled}
+          onNavigateToAccount={vi.fn()}
+        />
+      );
+      const row = document.querySelector<HTMLElement>("tbody tr[data-row-id]")!;
+      row.focus();
+      fireEvent.keyDown(row, { key: "F10", shiftKey: true });
+      const menu = screen.getByRole("menu", { name: "Transaction actions" });
+      const items = screen.getAllByRole("menuitem");
+      expect(items.length).toBeGreaterThan(1);
+      expect(document.activeElement).toBe(items[0]);
+      fireEvent.keyDown(menu, { key: "ArrowUp" });
+      expect(document.activeElement).toBe(items[items.length - 1]);
+      fireEvent.keyDown(menu, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(items[0]);
+
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(row);
     });
 
     it("renders the reconciled indicator as a toggle that does not trigger row edit", () => {

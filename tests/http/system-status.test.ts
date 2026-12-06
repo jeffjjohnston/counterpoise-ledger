@@ -6,7 +6,7 @@ import { exec } from "../helpers/sql";
 type Client = Awaited<ReturnType<typeof sessionHttpClient>>;
 
 // A Durable Object has no file to reindex, so the Worker lists no reindex job.
-const NAMES = ["backup", "recurring", "plaid-sync", "price-sync", "prune", "reindex", "weekly-review", "issue-sync"]
+const NAMES = ["backup", "recurring", "plaid-sync", "price-sync", "prune", "ledger-audit", "reindex", "weekly-review", "issue-sync"]
   .filter((name) => !onWorker || name !== "reindex");
 
 /** Records a run of `job` in `job_runs`, as the scheduler does. */

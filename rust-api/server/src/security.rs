@@ -63,10 +63,14 @@ pub const SECURITY_HEADERS: [(&str, &str); 5] = [
     ("content-security-policy", CONTENT_SECURITY_POLICY),
 ];
 
+/// `img-src` and `font-src` allow only this origin (and `data:` images), so
+/// no text in the page, such as a note, can make the browser load a remote
+/// file. There is no `default-src`: it would also govern `style-src`.
+///
 /// The `sha256-` source is the hash of the inline theme script in
 /// `index.html`. A change to one character of that script needs the new
 /// value here: a test below computes it from the file and names it.
-const CONTENT_SECURITY_POLICY: &str = "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; script-src 'self' 'sha256-jxtKqttDRtcScKTqB1x/g7RPLO4Ed82ESVjBlkUrs3w=' 'wasm-unsafe-eval'; connect-src 'self'";
+const CONTENT_SECURITY_POLICY: &str = "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; img-src 'self' data:; font-src 'self'; script-src 'self' 'sha256-jxtKqttDRtcScKTqB1x/g7RPLO4Ed82ESVjBlkUrs3w=' 'wasm-unsafe-eval'; connect-src 'self'";
 
 /// Sent only when `ENABLE_HSTS=true`.
 pub const HSTS: (&str, &str) = (
@@ -126,6 +130,7 @@ where
 {
     api.fallback_service(middleware::from_fn(gate_unrouted).layer(pages))
         .layer(middleware::from_fn(require_api_credentials))
+        .layer(middleware::from_fn(require_client_contract))
         .layer(middleware::from_fn(reject_cross_origin_write))
         .layer(middleware::map_response(
             move |response: Response| async move { with_security_headers(response, hsts) },
@@ -145,6 +150,43 @@ fn with_security_headers(mut response: Response, hsts: bool) -> Response {
         headers.insert(name, HeaderValue::from_static(value));
     }
     response
+}
+
+/// The header in which a native client names the `API_CONTRACT` it was
+/// built for.
+pub(crate) const CLIENT_CONTRACT_HEADER: &str = "x-counterpoise-contract";
+
+/// Answers 426 to an API request from a client built for a contract below
+/// `MIN_CLIENT_CONTRACT`, so that an old app says "update" rather than fail
+/// to decode. A request without the header (the web client, curl, an older
+/// app) passes, and so does `GET /api/version`, where a client reads the
+/// minimum. A header that is not a whole number counts as no header.
+async fn require_client_contract(request: Request, next: Next) -> Response {
+    if let Some(refused) = client_too_old(request.uri().path(), request.headers()) {
+        return refused;
+    }
+    next.run(request).await
+}
+
+/// The 426 for a request to `path` from a client below the minimum, or
+/// `None`. The Worker's socket admission, which does not go through the
+/// router, calls it too.
+pub(crate) fn client_too_old(path: &str, headers: &HeaderMap) -> Option<Response> {
+    if !path.starts_with("/api/") || path == "/api/version" {
+        return None;
+    }
+    let contract = headers
+        .get(CLIENT_CONTRACT_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<i64>().ok())?;
+    (contract < crate::routes::system::MIN_CLIENT_CONTRACT).then(|| {
+        crate::error::error(
+            StatusCode::UPGRADE_REQUIRED,
+            "This version of the app is too old for the server. Update the app.",
+        )
+        .with_code(crate::error::codes::CLIENT_TOO_OLD)
+        .into_response()
+    })
 }
 
 async fn reject_cross_origin_write(request: Request, next: Next) -> Response {

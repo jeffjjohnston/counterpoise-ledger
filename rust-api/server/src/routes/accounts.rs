@@ -1,4 +1,8 @@
 use crate::{
+    body::{
+        NonEmpty, Nullable, NullablePositiveInt, present, string_enum, string_or_null_schema,
+        typed_body,
+    },
     book_auth::{AccessLevel, authenticate_book},
     book_scope::{BookAccess, Write},
     db_scope::write_transaction,
@@ -6,8 +10,8 @@ use crate::{
     platform,
     state::AppState,
     validation::{
-        first_query_values, local_today, parse_int_auto_radix, parse_json_body,
-        require_account_parent, validate_account_create, validate_account_update,
+        first_query_values, is_js_whitespace, local_today, parse_int_auto_radix, parse_json_body,
+        require_account_parent,
     },
 };
 use axum::{
@@ -18,9 +22,14 @@ use axum::{
 };
 use chrono::{NaiveDate, NaiveDateTime, SecondsFormat};
 use ledger_db::store::{self, Builder, Sql, params};
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use unicode_segmentation::UnicodeSegmentation;
+use utoipa::{
+    PartialSchema, ToSchema,
+    openapi::{RefOr, schema::Schema},
+};
 
 /// The filter of `accounts_with_balances()`.
 #[derive(Default)]
@@ -151,6 +160,192 @@ fn account_path_id(raw: &str) -> Option<i32> {
     parse_int_auto_radix(raw)?.try_into().ok()
 }
 
+string_enum! {
+    /// The type of an account, as the body and the `type` column hold it.
+    pub(crate) enum AccountType {
+        Asset = "asset",
+        Liability = "liability",
+        Equity = "equity",
+        Income = "income",
+        Expense = "expense",
+    }
+}
+
+string_enum! {
+    /// The subtype of an account, as the body and the `subtype` column hold
+    /// it.
+    pub(crate) enum AccountSubtype {
+        Bank = "bank",
+        CreditCard = "credit_card",
+        Loan = "loan",
+        Investment = "investment",
+        Cash = "cash",
+        Other = "other",
+    }
+}
+
+/// See `crate::body::NullablePositiveInt`.
+pub(crate) type NullableAccountSubtype = Nullable<AccountSubtype>;
+
+/// The rule of an account icon. Text that is blank after a trim of
+/// JavaScript white space means "inherit the icon of the parent", so it is
+/// `Ok(None)`. Other text must be one character: one grapheme cluster, so
+/// that an emoji of more than one code point is one character.
+pub(crate) fn account_icon(text: &str) -> Result<Option<String>, &'static str> {
+    let text = text.trim_matches(is_js_whitespace);
+    if text.is_empty() {
+        Ok(None)
+    } else if text.graphemes(true).count() == 1 {
+        Ok(Some(text.to_owned()))
+    } else {
+        Err("must be a single character")
+    }
+}
+
+/// The icon field of an account body. `null` and blank text are `None`:
+/// the account then inherits the icon of its parent. In the schema: a
+/// string or null.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct AccountIcon(Option<String>);
+
+impl AccountIcon {
+    fn into_option(self) -> Option<String> {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for AccountIcon {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Read any value, then apply the rule: see `number` in `crate::body`.
+        match Value::deserialize(deserializer)? {
+            Value::Null => Ok(Self(None)),
+            Value::String(text) => account_icon(&text).map(Self).map_err(D::Error::custom),
+            _ => Err(D::Error::custom("must be a string or null")),
+        }
+    }
+}
+
+impl PartialSchema for AccountIcon {
+    fn schema() -> RefOr<Schema> {
+        string_or_null_schema()
+    }
+}
+
+impl ToSchema for AccountIcon {}
+
+// The body of `POST /api/b/{bookId}/accounts`. This struct is the validator
+// and the source of `CreateAccountBody` in the API contract: see
+// `crate::body`.
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CreateAccountBody {
+    /// Account name, as it will appear in the chart of accounts.
+    #[schema(inline)]
+    name: NonEmpty,
+    /// Account type: asset, liability, equity, income, or expense. You cannot change this after creation.
+    #[serde(rename = "type")]
+    #[schema(inline)]
+    account_type: AccountType,
+    /// Account subtype: bank, credit_card, loan, investment, cash, or other. Set to 'investment' to also create a paired cash sub-account automatically.
+    // No `present` on the fields of a create: `null` and a field that is not
+    // there both mean no value.
+    #[serde(default)]
+    #[schema(inline, nullable = false)]
+    subtype: Option<NullableAccountSubtype>,
+    /// ID of the parent account, to nest this account under it. Omit for a top-level account. Use get_account_tree to find a parentId.
+    #[serde(default)]
+    #[schema(inline, nullable = false)]
+    parent_id: Option<NullablePositiveInt>,
+    /// A single emoji to show for this account. Only income and expense accounts show an icon. Send null to inherit the icon from the parent account instead of setting one directly.
+    #[serde(default)]
+    #[schema(inline, nullable = false)]
+    icon: Option<AccountIcon>,
+}
+
+/// The values of a create. They are the only values that the insert binds.
+#[derive(Debug, PartialEq)]
+pub(crate) struct AccountCreate {
+    pub(crate) name: String,
+    pub(crate) account_type: AccountType,
+    pub(crate) subtype: Option<AccountSubtype>,
+    pub(crate) parent_id: Option<i64>,
+    pub(crate) icon: Option<String>,
+}
+
+impl CreateAccountBody {
+    pub(crate) fn read(body: &Value) -> Result<AccountCreate, ApiError> {
+        let body: Self = typed_body(body)?;
+        Ok(AccountCreate {
+            name: body.name.into_string(),
+            account_type: body.account_type,
+            subtype: body.subtype.and_then(Nullable::into_option),
+            parent_id: body
+                .parent_id
+                .and_then(Nullable::into_option)
+                .map(|id| id.get()),
+            icon: body.icon.and_then(AccountIcon::into_option),
+        })
+    }
+}
+
+// The body of `PUT /api/b/{bookId}/accounts/{id}`, and `UpdateAccountBody`
+// in the API contract.
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UpdateAccountBody {
+    /// New account name.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
+    name: Option<String>,
+    /// New account subtype: bank, credit_card, loan, investment, cash, or other.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(inline, nullable = false)]
+    subtype: Option<NullableAccountSubtype>,
+    /// New parent account ID, to move this account under it. Send null to make it a top-level account.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(inline, nullable = false)]
+    parent_id: Option<NullablePositiveInt>,
+    /// Set to false to deactivate the account, or true to reactivate it. For an investment account, this also updates its paired cash sub-account.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
+    is_active: Option<bool>,
+    /// Set to true to mark the account as a favorite.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
+    is_favorite: Option<bool>,
+    /// A single emoji to show for this account. Only income and expense accounts show an icon. Send null to inherit the icon from the parent account instead of setting one directly.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(inline, nullable = false)]
+    icon: Option<AccountIcon>,
+}
+
+/// The changes of an update. The outer `Option` is `None` when the field is
+/// not there, which leaves the column as it is. For a nullable field,
+/// `Some(None)` writes NULL.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct AccountUpdate {
+    name: Option<String>,
+    subtype: Option<Option<AccountSubtype>>,
+    parent_id: Option<Option<i64>>,
+    is_active: Option<bool>,
+    is_favorite: Option<bool>,
+    icon: Option<Option<String>>,
+}
+
+impl UpdateAccountBody {
+    fn read(body: &Value) -> Result<AccountUpdate, ApiError> {
+        let body: Self = typed_body(body)?;
+        Ok(AccountUpdate {
+            name: body.name,
+            subtype: body.subtype.map(Nullable::into_option),
+            parent_id: body.parent_id.map(|id| id.into_option().map(|id| id.get())),
+            is_active: body.is_active,
+            is_favorite: body.is_favorite,
+            icon: body.icon.map(AccountIcon::into_option),
+        })
+    }
+}
+
 fn is_investment_account(account_type: &str, subtype: Option<&str>) -> bool {
     account_type == "asset" && subtype == Some("investment")
 }
@@ -217,7 +412,7 @@ pub(crate) async fn create_account(
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
     let access = book.write()?;
-    let input = validate_account_create(&parse_json_body(&body, FAILURE)?)?;
+    let input = CreateAccountBody::read(&parse_json_body(&body, FAILURE)?)?;
     require_account_parent(&state.database, book.book_id(), input.parent_id, FAILURE)?;
     let parent_id = input.parent_id.map(|id| id as i32);
 
@@ -236,8 +431,8 @@ pub(crate) async fn create_account(
                 &query,
                 &params![
                     &input.name,
-                    &input.account_type,
-                    &input.subtype,
+                    input.account_type.as_str(),
+                    input.subtype.map(AccountSubtype::as_str),
                     parent_id,
                     &input.icon,
                     book.book_id(),
@@ -274,7 +469,7 @@ pub(crate) async fn update_account(
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
     let access = book.write()?;
-    let input = validate_account_update(&parse_json_body(&body, FAILURE)?)?;
+    let input = UpdateAccountBody::read(&parse_json_body(&body, FAILURE)?)?;
     require_account_parent(
         &state.database,
         book.book_id(),
@@ -302,8 +497,10 @@ pub(crate) async fn update_account(
                 .push(", name_fold = ")
                 .push_bind(ledger_db::folds::fold(name));
         }
-        if let Some(subtype) = &input.subtype {
-            update.push(", subtype = ").push_bind(subtype);
+        if let Some(subtype) = input.subtype {
+            update
+                .push(", subtype = ")
+                .push_bind(subtype.map(AccountSubtype::as_str));
         }
         if let Some(parent_id) = input.parent_id {
             update
@@ -331,8 +528,8 @@ pub(crate) async fn update_account(
         let name = input.name.as_deref().unwrap_or(&existing.name);
         let subtype = input
             .subtype
-            .as_ref()
-            .and_then(Option::as_deref)
+            .flatten()
+            .map(AccountSubtype::as_str)
             .or(existing.subtype.as_deref());
         if is_investment_account(&existing.account_type, subtype) {
             ensure_investment_cash_account(tx, &access, account_id, name).map_err(database)?;
@@ -366,40 +563,50 @@ pub(crate) async fn delete_account(
     let account_id = account_path_id(&raw_id)
         .ok_or_else(|| error(StatusCode::INTERNAL_SERVER_ERROR, FAILURE))?;
     // Node checks in this order: transactions, sub-accounts, then the delete.
-    let split_count: i32 = state
-        .database
-        .query_row(
-            "SELECT CAST(COUNT(*) AS integer) FROM transaction_splits
-         WHERE account_id = ?1 AND book_id = ?2",
-            &params![account_id, book.book_id()],
-        )
-        .map_err(|cause| internal_error(cause, FAILURE))?;
-    if split_count > 0 {
-        return Err(error(
-            StatusCode::BAD_REQUEST,
-            "Cannot delete account with transactions",
-        ));
-    }
-    let child_count: i32 = state
-        .database
-        .query_row(
-            "SELECT CAST(COUNT(*) AS integer) FROM accounts WHERE parent_id = ?1 AND book_id = ?2",
-            &params![account_id, book.book_id()],
-        )
-        .map_err(|cause| internal_error(cause, FAILURE))?;
-    if child_count > 0 {
-        return Err(error(
-            StatusCode::BAD_REQUEST,
-            "Cannot delete account with sub-accounts",
-        ));
-    }
-    let deleted = state
-        .database
-        .execute(
+    // The checks and the delete are one transaction, so no write comes
+    // between them.
+    let deleted = write_transaction(&state.database, FAILURE, |tx| {
+        let split_count: i32 = tx
+            .query_row(
+                "SELECT CAST(COUNT(*) AS integer) FROM transaction_splits
+             WHERE account_id = ?1 AND book_id = ?2",
+                &params![account_id, book.book_id()],
+            )
+            .map_err(|cause| internal_error(cause, FAILURE))?;
+        // An investment account can hold investment splits (a dividend) with
+        // no ledger split on it. investment_splits cascades from accounts,
+        // so a delete would erase them; migration 0022 refuses it too.
+        let investment_count: i32 = tx
+            .query_row(
+                "SELECT CAST(COUNT(*) AS integer) FROM investment_splits
+             WHERE account_id = ?1 AND book_id = ?2",
+                &params![account_id, book.book_id()],
+            )
+            .map_err(|cause| internal_error(cause, FAILURE))?;
+        if split_count > 0 || investment_count > 0 {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "Cannot delete account with transactions",
+            ));
+        }
+        let child_count: i32 = tx
+            .query_row(
+                "SELECT CAST(COUNT(*) AS integer) FROM accounts WHERE parent_id = ?1 AND book_id = ?2",
+                &params![account_id, book.book_id()],
+            )
+            .map_err(|cause| internal_error(cause, FAILURE))?;
+        if child_count > 0 {
+            return Err(error(
+                StatusCode::BAD_REQUEST,
+                "Cannot delete account with sub-accounts",
+            ));
+        }
+        tx.execute(
             "DELETE FROM accounts WHERE id = ?1 AND book_id = ?2",
             &params![account_id, book.book_id()],
         )
-        .map_err(|cause| internal_error(cause, FAILURE))?;
+        .map_err(|cause| internal_error(cause, FAILURE))
+    })?;
     if deleted == 0 {
         return Err(error(StatusCode::NOT_FOUND, "Account not found"));
     }
@@ -613,11 +820,156 @@ pub(crate) async fn list_accounts(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::parse_account_query;
+    use super::{
+        AccountCreate, AccountSubtype, AccountType, AccountUpdate, CreateAccountBody,
+        UpdateAccountBody, parse_account_query,
+    };
     use axum::{body::to_bytes, http::StatusCode, response::IntoResponse};
     use ledger_db::Database;
     use ledger_db::store::{Builder, Sql, params};
     use serde_json::{Value, json};
+
+    #[test]
+    fn a_create_reads_its_fields_and_ignores_the_others() {
+        let read = |body: Value| CreateAccountBody::read(&body).unwrap();
+        assert_eq!(
+            read(json!({
+                "name": " A ", "type": "asset", "subtype": "investment", "parentId": 1.0,
+                "icon": " 👨‍👩‍👧‍👦 ", "bookId": 999, "id": 888
+            })),
+            AccountCreate {
+                // The name is not trimmed.
+                name: " A ".to_owned(),
+                account_type: AccountType::Asset,
+                subtype: Some(AccountSubtype::Investment),
+                parent_id: Some(1),
+                icon: Some("👨‍👩‍👧‍👦".to_owned()),
+            }
+        );
+        // On a create, null is the same as a field that is not there, and a
+        // blank icon inherits.
+        for body in [
+            json!({"name": "A", "type": "expense"}),
+            json!({"name": "A", "type": "expense", "subtype": null, "parentId": null, "icon": null}),
+            json!({"name": "A", "type": "expense", "icon": " "}),
+        ] {
+            let create = read(body);
+            assert_eq!(
+                (create.subtype, create.parent_id, create.icon),
+                (None, None, None)
+            );
+        }
+    }
+
+    #[test]
+    fn a_create_refusal_names_the_field() {
+        let refusal = |body: Value| {
+            let error = CreateAccountBody::read(&body).unwrap_err();
+            assert_eq!(error.status(), StatusCode::BAD_REQUEST, "{body}");
+            error.message().to_owned()
+        };
+        for (body, message) in [
+            (json!([]), "The request body must be a JSON object"),
+            (json!({"type": "asset"}), "missing field `name`"),
+            (json!({"name": "A"}), "missing field `type`"),
+            (
+                json!({"name": "", "type": "asset"}),
+                "name: must not be empty",
+            ),
+            (
+                json!({"name": "A", "type": "banana"}),
+                "type: must be one of: asset, liability, equity, income, expense",
+            ),
+            (
+                json!({"name": "A", "type": "asset", "subtype": "bad"}),
+                "subtype: must be one of: bank, credit_card, loan, investment, cash, other",
+            ),
+            (
+                json!({"name": "A", "type": "asset", "parentId": 0}),
+                "parentId: must be a positive integer",
+            ),
+            (
+                json!({"name": "A", "type": "asset", "parentId": "1"}),
+                "parentId: must be a positive integer",
+            ),
+            (
+                json!({"name": "A", "type": "asset", "icon": "🚗🚙"}),
+                "icon: must be a single character",
+            ),
+            (
+                json!({"name": "A", "type": "asset", "icon": 5}),
+                "icon: must be a string or null",
+            ),
+        ] {
+            assert_eq!(refusal(body), message);
+        }
+    }
+
+    #[test]
+    fn an_update_keeps_absent_null_and_a_value_apart() {
+        let read = |body: Value| UpdateAccountBody::read(&body);
+        assert_eq!(
+            read(json!({"type": "expense", "bookId": 2})).unwrap(),
+            AccountUpdate::default()
+        );
+        assert_eq!(
+            read(json!({
+                "name": "", "subtype": null, "parentId": null, "icon": " ", "isActive": false
+            }))
+            .unwrap(),
+            AccountUpdate {
+                name: Some(String::new()),
+                subtype: Some(None),
+                parent_id: Some(None),
+                is_active: Some(false),
+                is_favorite: None,
+                icon: Some(None),
+            }
+        );
+        assert_eq!(
+            read(json!({"subtype": "loan", "parentId": 4, "icon": null, "isFavorite": true}))
+                .unwrap(),
+            AccountUpdate {
+                subtype: Some(Some(AccountSubtype::Loan)),
+                parent_id: Some(Some(4)),
+                is_favorite: Some(true),
+                icon: Some(None),
+                ..AccountUpdate::default()
+            }
+        );
+        for (body, message) in [
+            (json!(null), "The request body must be a JSON object"),
+            (
+                json!({"name": 5}),
+                "name: invalid type: number, expected a string",
+            ),
+            (
+                json!({"name": null}),
+                "name: invalid type: null, expected a string",
+            ),
+            (
+                json!({"subtype": 5}),
+                "subtype: must be one of: bank, credit_card, loan, investment, cash, other",
+            ),
+            (
+                json!({"parentId": {}}),
+                "parentId: must be a positive integer",
+            ),
+            (
+                json!({"isActive": null}),
+                "isActive: invalid type: null, expected a boolean",
+            ),
+            (
+                json!({"isFavorite": 1}),
+                "isFavorite: invalid type: number, expected a boolean",
+            ),
+            (json!({"icon": []}), "icon: must be a string or null"),
+        ] {
+            let error = read(body.clone()).unwrap_err();
+            assert_eq!(error.status(), StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!(error.message(), message, "{body}");
+        }
+    }
 
     #[tokio::test]
     async fn query_first_value_and_error_bodies_match_node() {

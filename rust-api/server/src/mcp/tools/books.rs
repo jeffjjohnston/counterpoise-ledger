@@ -12,6 +12,15 @@ use crate::mcp::call::{Caller, ToolResult, fail, integer, ok, thrown, without};
 /// "Book {id} not found", and a member below owner gets the owner message.
 /// Returns the book's name.
 async fn require_owner(caller: &Caller, user_id: i32, book_id: i64) -> ToolResult<String> {
+    // A book outside the key's or connection's list is not found, before
+    // its name is read: delete_book names the book in its refusal.
+    let limits = caller.limits().await?;
+    if i32::try_from(book_id).map_or(true, |id| !limits.allows_book(id)) {
+        return Err(fail(&format!("Book {book_id} not found")).into());
+    }
+    if limits.read_only() {
+        return Err(fail(crate::book_auth::READ_ONLY_CREDENTIAL).into());
+    }
     let row: Option<(String, String)> = match i32::try_from(book_id) {
         Ok(book_id) => caller
             .state()

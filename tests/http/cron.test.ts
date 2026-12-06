@@ -11,7 +11,7 @@ import {
   createSecurity, createSecurityPrice, createTransactionWithSplits, resetTestDatabase, setupTestDatabase,
 } from "../helpers/db-utils";
 import { onWorker, sessionHttpClient, startHttpTestServer } from "../helpers/http-parity";
-import { count, row, rows } from "../helpers/sql";
+import { count, exec, row, rows } from "../helpers/sql";
 import { ledgerCli } from "../helpers/test-database";
 
 type Client = Awaited<ReturnType<typeof sessionHttpClient>>;
@@ -357,7 +357,7 @@ describe("cron routes HTTP parity", () => {
     tiingo.reply("MM", { status: 200, body: [{ date: "2026-07-02", adjClose: 1 }] });
 
     expect(await cron(client, "/api/cron/price-sync")).toEqual({
-      success: true, securitiesFound: 4, pricesInserted: 2, pricesSkipped: 1,
+      success: true, securitiesFound: 4, symbolsRequested: 3, pricesInserted: 2, pricesSkipped: 1,
       errors: [{ symbol: "MISSING", error: "Failed to fetch price for MISSING: Not Found" }],
       fetchDisabled: ["MISSING"],
     });
@@ -376,7 +376,7 @@ describe("cron routes HTTP parity", () => {
     // Tiingo sends the same close again after a holiday.
     tiingo.requests.length = 0;
     expect(await cron(client, "/api/cron/price-sync")).toEqual({
-      success: true, securitiesFound: 3, pricesInserted: 0, pricesSkipped: 3,
+      success: true, securitiesFound: 3, symbolsRequested: 2, pricesInserted: 0, pricesSkipped: 3,
     });
     expect([...tiingo.requests].sort()).toEqual(["TEXT", "VTI"]);
   });
@@ -423,7 +423,7 @@ describe("cron routes HTTP parity", () => {
 
     const notFetched = "Not fetched: the Tiingo request limit was reached";
     expect(await cron(client, "/api/cron/price-sync")).toEqual({
-      success: true, securitiesFound: 4, pricesInserted: 1, pricesSkipped: 0, rateLimited: true,
+      success: true, securitiesFound: 4, symbolsRequested: 4, pricesInserted: 1, pricesSkipped: 0, rateLimited: true,
       errors: [
         { symbol: "LIMITED", error: "Failed to fetch price for LIMITED: Too Many Requests" },
         { symbol: "LATER", error: notFetched },
@@ -456,7 +456,7 @@ describe("cron routes HTTP parity", () => {
     tiingo.reply("VTI", { status: 200, body: [{ date: "2026-07-02", adjClose: 300 }] });
 
     expect(await cron(client, "/api/cron/price-sync")).toEqual({
-      success: true, securitiesFound: 1, pricesInserted: 1, pricesSkipped: 0,
+      success: true, securitiesFound: 1, symbolsRequested: 1, pricesInserted: 1, pricesSkipped: 0,
     });
     expect(tiingo.requests).toEqual(["VTI"]);
     expect(await rows("SELECT security_id, book_id FROM security_prices")).toEqual([
@@ -514,15 +514,43 @@ describe("cron routes HTTP parity", () => {
       { id: created[1].id, bookId: other.id, date: today, recurringRuleId: rules[1].id },
     ]);
     expect(body).toEqual({
-      success: true, booksProcessed: 2, transactionsCreated: 2, transactionIds: created.map((txn) => txn.id),
+      success: true, booksProcessed: 2, failedBookIds: [], transactionsCreated: 2,
+      transactionIds: created.map((txn) => txn.id), skipped: [],
     });
     const advanced = await row<RecurringRule>("SELECT * FROM recurring_rules WHERE id = $1", [rules[0].id]);
     expect(advanced.nextDate > today).toBe(true);
 
     // Nothing is due on the second run.
     expect(await cron(client, "/api/cron/recurring")).toEqual({
-      success: true, booksProcessed: 2, transactionsCreated: 0, transactionIds: [],
+      success: true, booksProcessed: 2, failedBookIds: [], transactionsCreated: 0, transactionIds: [], skipped: [],
     });
+  });
+
+  it("reports a rule that fails and still processes the rules after it", async () => {
+    const today = toDateString(new Date());
+    const checking = await createAccount({ name: "Checking", type: "asset" });
+    const rent = await createAccount({ name: "Rent", type: "expense" });
+    const splits = [{ accountId: rent.id, amount: 100 }, { accountId: checking.id, amount: -100 }];
+    const broken = await createRecurringRule({ name: "Broken", frequency: "monthly", startDate: today, nextDate: today, templateSplits: splits });
+    // A stored day list that is not JSON: the schedule of this rule cannot be read.
+    await exec("UPDATE recurring_rules SET days_of_month = 'not json' WHERE id = $1", [broken.id]);
+    const single = await createRecurringRule({ name: "Single", frequency: "monthly", startDate: today, nextDate: today, templateSplits: splits.slice(0, 1) });
+    const good = await createRecurringRule({ name: "Rent", frequency: "monthly", startDate: today, nextDate: today, templateSplits: splits });
+
+    const body = await cron(client, "/api/cron/recurring");
+    const created = await rows<{ id: number; recurringRuleId: number | null }>(
+      "SELECT id, recurring_rule_id FROM transactions ORDER BY id",
+    );
+    expect(created).toEqual([{ id: created[0].id, recurringRuleId: good.id }]);
+    expect(body).toEqual({
+      success: true, booksProcessed: 1, failedBookIds: [], transactionsCreated: 1, transactionIds: [created[0].id],
+      skipped: [
+        { bookId: 1, ruleId: broken.id, reason: "the rule could not be processed: see the server log" },
+        { bookId: 1, ruleId: single.id, reason: "fewer than 2 template splits" },
+      ],
+    });
+    // The failed rule stays due.
+    expect((await row<RecurringRule>("SELECT * FROM recurring_rules WHERE id = $1", [broken.id])).nextDate).toBe(today);
   });
 });
 

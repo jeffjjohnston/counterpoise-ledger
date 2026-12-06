@@ -4,13 +4,14 @@ import IncomeStatementPage from "@/app/b/[bookId]/reports/income-statement/page"
 import { BookChangesProvider } from "@/components/BookChangesProvider";
 import { FakeWebSocket } from "@/tests/helpers/web-socket";
 
-vi.mock("@/lib/navigation", async () =>
-  (await import("@/tests/helpers/navigation")).mockNavigation({
-    useParams: () => ({ bookId: "1" }),
-    useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
-    usePathname: () => "/b/1/reports/income-statement",
-  })
-);
+// The page keeps its period in the URL, so the mock keeps one location.
+const location = vi.hoisted(() => ({ reset: (() => {}) as (href: string) => void }));
+vi.mock("@/lib/navigation", async () => {
+  const nav = await import("@/tests/helpers/navigation");
+  const memory = nav.memoryLocation("/b/1/reports/income-statement");
+  location.reset = memory.reset;
+  return nav.mockNavigation({ ...memory, useParams: () => ({ bookId: "1" }) });
+});
 
 // The charts get their own data. These tests are about the page.
 vi.mock("@/components/reports/IncomeStatementCharts", () => ({
@@ -49,6 +50,7 @@ describe("IncomeStatementPage live updates", () => {
   }
 
   beforeEach(() => {
+    location.reset("/b/1/reports/income-statement");
     // The default period ends today. Freeze the clock so that the dates of
     // each period are the same on every day.
     vi.useFakeTimers({ toFake: ["Date"] });

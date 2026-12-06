@@ -259,6 +259,85 @@ describe("UpdatePricesModal", () => {
     expect(row.querySelector("input")).toBeNull();
   });
 
+  // The route takes at most 50 symbols in one request.
+  it("asks Tiingo in batches of 50 symbols and merges the answers", async () => {
+    const many = Array.from({ length: 51 }, (_, index) => ({
+      ...securities[1],
+      id: 100 + index,
+      name: `Security ${index}`,
+      symbol: `S${index}`,
+    }));
+    // One answer per batch: the first 50 symbols, then the last one.
+    const answer = (symbols: string[]) => ({
+      ok: true,
+      json: async () => ({
+        prices: symbols.map((symbol) => ({ symbol, price: 10, date: "2026-11-20" })),
+        errors: [],
+      }),
+    });
+    fetchMock
+      .mockResolvedValueOnce(answer(many.slice(0, 50).map((security) => security.symbol)))
+      .mockResolvedValueOnce(answer(["S50"]));
+    renderWithToast(<UpdatePricesModal isOpen onClose={vi.fn()} securities={many} onUpdate={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Retrieve Latest Prices/i }));
+
+    await waitFor(() => {
+      const calls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/security-prices/tiingo"));
+      expect(calls.map(([, init]) => JSON.parse((init as RequestInit).body as string).symbols.length)).toEqual([50, 1]);
+    });
+    // Both batches reach the table: the last security got its price too.
+    const last = (await screen.findByText("Security 50")).closest("tr")!;
+    await waitFor(() => expect(last.querySelector("input[value='10.00']")).not.toBeNull());
+  });
+
+  it("keeps the prices of the batches before one that fails", async () => {
+    const many = Array.from({ length: 51 }, (_, index) => ({
+      ...securities[1],
+      id: 200 + index,
+      name: `Kept ${index}`,
+      symbol: `K${index}`,
+    }));
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ prices: [{ symbol: "K0", price: 12, date: "2026-11-20" }], errors: [] }),
+      })
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    renderWithToast(<UpdatePricesModal isOpen onClose={vi.fn()} securities={many} onUpdate={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Retrieve Latest Prices/i }));
+
+    const first = (await screen.findByText("Kept 0")).closest("tr")!;
+    await waitFor(() => expect(first.querySelector("input[value='12.00']")).not.toBeNull());
+    expect(await screen.findByText(/Network error/)).toBeInTheDocument();
+  });
+
+  it("sends no more batches after Tiingo's request limit is reached", async () => {
+    const many = Array.from({ length: 101 }, (_, index) => ({
+      ...securities[1],
+      id: 300 + index,
+      name: `Limited ${index}`,
+      symbol: `L${index}`,
+    }));
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        prices: [{ symbol: "L0", price: 10, date: "2026-11-20" }],
+        errors: [{ symbol: "L1", error: "Failed to fetch price for L1: Too Many Requests" }],
+        rateLimited: true,
+      }),
+    });
+    renderWithToast(<UpdatePricesModal isOpen onClose={vi.fn()} securities={many} onUpdate={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Retrieve Latest Prices/i }));
+
+    const first = (await screen.findByText("Limited 0")).closest("tr")!;
+    await waitFor(() => expect(first.querySelector("input[value='10.00']")).not.toBeNull());
+    const calls = fetchMock.mock.calls.filter(([url]) => String(url).includes("/security-prices/tiingo"));
+    expect(calls).toHaveLength(1);
+  });
+
   it("does not ask Tiingo for a fixed-price security", async () => {
     renderWithToast(
       <UpdatePricesModal

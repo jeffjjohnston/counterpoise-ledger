@@ -1,9 +1,16 @@
-//! The request schemas of the transaction routes. They keep the rules and the
-//! messages of the zod schemas that the TypeScript routes used, which
-//! answered with the message of the first zod issue. Zod reports issues in schema key order, not in body
-//! order, so each function checks the keys in the order of the schema.
+//! The request bodies and the list query of the transaction routes.
+//!
+//! `CreateTransactionBody` and `UpdateTransactionBody` are typed bodies: each
+//! struct is the validator and the source of its schema in the API contract
+//! (see `crate::body`). The list query keeps the rules and messages of the
+//! zod schema that the TypeScript route used. `integer` and `Sign` serve the
+//! recurring-rule bodies, which are not in the contract.
 
 use crate::{
+    body::{
+        IsoDate, IsoTimestamp, MinItems, Nested, NonNegativeInt, PositiveInt, SafeInt, TextOrNull,
+        present, string_enum, typed_body,
+    },
     error::{ApiError, error, error_owned},
     validation::{
         is_js_whitespace, js_number, parse_int_prefix_number, parse_js_number, valid_iso_date,
@@ -13,18 +20,15 @@ use crate::{
 use axum::http::StatusCode;
 use chrono::{NaiveDate, NaiveTime};
 use ledger_core::accounting::InvestmentAction;
-use serde_json::{Map, Value};
+use serde::Deserialize;
+use serde_json::Value;
 use std::collections::HashMap;
+use utoipa::ToSchema;
 
-const INVALID_DATE: &str = "Date must be in YYYY-MM-DD format";
-const CREATE_SPLITS: &str = "Date and at least 2 splits are required, even for stock splits";
-pub(crate) const UPDATE_SPLITS: &str = "At least 2 splits are required, even for stock splits";
-const CHECK_NUMBER: &str = "checkNumber must be a string when provided";
-const INVESTMENT_SPLITS_ARRAY: &str = "investmentSplits must be an array when provided";
 const EXPECTED_UPDATED_AT: &str = "expectedUpdatedAt must be an ISO timestamp";
-const ACTIONS: &str =
-    "Invalid option: expected one of \"buy\"|\"sell\"|\"dividend\"|\"capGain\"|\"fee\"|\"split\"";
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+pub(crate) const UPDATE_SPLITS: &str = "At least 2 splits are required, even for stock splits";
+const INVALID_RECURRING_RULE: &str = "Invalid recurringRuleId";
 
 fn bad_request(message: &'static str) -> ApiError {
     error(StatusCode::BAD_REQUEST, message)
@@ -48,6 +52,7 @@ pub(crate) enum Sign {
 
 /// `z.number().int()`, then `.positive()` or `.nonnegative()`. The `int`
 /// check accepts safe integers only, and it runs before the sign check.
+/// The recurring-rule bodies use it.
 pub(crate) fn integer(value: Option<&Value>, sign: Sign) -> Result<i64, ApiError> {
     let Some(Value::Number(number)) = value else {
         return Err(expected("number", value));
@@ -79,86 +84,73 @@ pub(crate) fn integer(value: Option<&Value>, sign: Sign) -> Result<i64, ApiError
     }
 }
 
-fn optional_integer(value: Option<&Value>, sign: Sign) -> Result<Option<i64>, ApiError> {
-    value.map(|value| integer(Some(value), sign)).transpose()
-}
-
-fn optional_string(object: &Map<String, Value>, key: &str) -> Result<Option<String>, ApiError> {
-    match object.get(key) {
-        None => Ok(None),
-        Some(Value::String(value)) => Ok(Some(value.clone())),
-        Some(other) => Err(expected("string", Some(other))),
-    }
-}
-
-/// `z.string().nullish()`: absent is `None`, JSON null is `Some(None)`.
-fn nullish_string(
-    object: &Map<String, Value>,
-    key: &str,
-) -> Result<Option<Option<String>>, ApiError> {
-    match object.get(key) {
-        None => Ok(None),
-        Some(Value::Null) => Ok(Some(None)),
-        Some(Value::String(value)) => Ok(Some(Some(value.clone()))),
-        Some(other) => Err(expected("string", Some(other))),
-    }
-}
-
-fn optional_bool(object: &Map<String, Value>, key: &str) -> Result<Option<bool>, ApiError> {
-    match object.get(key) {
-        None => Ok(None),
-        Some(Value::Bool(value)) => Ok(Some(*value)),
-        Some(other) => Err(expected("boolean", Some(other))),
-    }
-}
-
-/// `z.string({ error: CHECK_NUMBER_MESSAGE })`: every failure, JSON null
-/// included, has the one message.
-fn check_number(object: &Map<String, Value>) -> Result<Option<String>, ApiError> {
-    match object.get("checkNumber") {
-        None => Ok(None),
-        Some(Value::String(value)) => Ok(Some(value.clone())),
-        Some(_) => Err(bad_request(CHECK_NUMBER)),
-    }
-}
-
-fn as_object(value: &Value) -> Result<&Map<String, Value>, ApiError> {
-    value
-        .as_object()
-        .ok_or_else(|| expected("object", Some(value)))
-}
-
+/// A ledger split of a body.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SplitInput {
     pub(crate) account_id: i64,
     pub(crate) amount: i64,
 }
 
-fn split(value: &Value) -> Result<SplitInput, ApiError> {
-    let object = as_object(value)?;
-    Ok(SplitInput {
-        account_id: integer(object.get("accountId"), Sign::Positive)?,
-        amount: integer(object.get("amount"), Sign::Any)?,
-    })
+// An item of `splits`. No doc comment here: see `crate::body`.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SplitBody {
+    /// The account ID for this split
+    #[schema(inline)]
+    account_id: PositiveInt,
+    /// Amount in cents. Positive = debit, negative = credit. All splits must sum to zero.
+    #[schema(inline)]
+    amount: SafeInt,
 }
 
-/// `z.array(splitSchema, { error }).min(2, error)`. Zod checks the elements
-/// before the length, so an element issue comes first.
-fn splits(value: Option<&Value>, message: &'static str) -> Result<Vec<SplitInput>, ApiError> {
-    let Some(Value::Array(items)) = value else {
-        return Err(bad_request(message));
-    };
-    let splits = items.iter().map(split).collect::<Result<Vec<_>, _>>()?;
-    if splits.len() < 2 {
-        return Err(bad_request(message));
+impl SplitBody {
+    fn input(&self) -> SplitInput {
+        SplitInput {
+            account_id: self.account_id.get(),
+            amount: self.amount.get(),
+        }
     }
-    Ok(splits)
 }
 
+/// The ledger splits of a body: two or more.
+pub(crate) type Splits = MinItems<Nested<SplitBody>, 2>;
+
+fn split_inputs(splits: Splits) -> Vec<SplitInput> {
+    splits
+        .into_vec()
+        .iter()
+        .map(|split| split.get().input())
+        .collect()
+}
+
+string_enum! {
+    /// The action of an investment split, as the body holds it.
+    pub(crate) enum ActionText {
+        Buy = "buy",
+        Sell = "sell",
+        Dividend = "dividend",
+        CapGain = "capGain",
+        Fee = "fee",
+        Split = "split",
+    }
+}
+
+impl ActionText {
+    fn action(self) -> InvestmentAction {
+        match self {
+            Self::Buy => InvestmentAction::Buy,
+            Self::Sell => InvestmentAction::Sell,
+            Self::Dividend => InvestmentAction::Dividend,
+            Self::CapGain => InvestmentAction::CapGain,
+            Self::Fee => InvestmentAction::Fee,
+            Self::Split => InvestmentAction::Split,
+        }
+    }
+}
+
+/// An investment split of a body.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct InvestmentSplitInput {
-    /// The element as sent. `validateInvestmentSplitPayload` reads it.
-    pub(crate) raw: Value,
     pub(crate) security_id: i64,
     pub(crate) action: InvestmentAction,
     pub(crate) shares_micros: i64,
@@ -168,44 +160,119 @@ pub(crate) struct InvestmentSplitInput {
     pub(crate) split_denominator: Option<i64>,
 }
 
-fn investment_action(value: Option<&Value>) -> Result<InvestmentAction, ApiError> {
-    value
-        .and_then(Value::as_str)
-        .and_then(|action| {
-            serde_json::from_value::<InvestmentAction>(Value::String(action.to_owned())).ok()
-        })
-        .ok_or_else(|| bad_request(ACTIONS))
-}
-
-fn investment_split(value: &Value) -> Result<InvestmentSplitInput, ApiError> {
-    let object = as_object(value)?;
-    Ok(InvestmentSplitInput {
-        raw: value.clone(),
-        security_id: integer(object.get("securityId"), Sign::Positive)?,
-        action: investment_action(object.get("action"))?,
-        shares_micros: integer(object.get("sharesMicros"), Sign::NonNegative)?,
-        price_micros: integer(object.get("priceMicros"), Sign::NonNegative)?,
-        fees_cents: optional_integer(object.get("feesCents"), Sign::NonNegative)?,
-        split_numerator: optional_integer(object.get("splitNumerator"), Sign::Positive)?,
-        split_denominator: optional_integer(object.get("splitDenominator"), Sign::Positive)?,
-    })
-}
-
-fn investment_splits(
-    object: &Map<String, Value>,
-) -> Result<Option<Vec<InvestmentSplitInput>>, ApiError> {
-    match object.get("investmentSplits") {
-        None => Ok(None),
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(investment_split)
-            .collect::<Result<Vec<_>, _>>()
-            .map(Some),
-        Some(_) => Err(bad_request(INVESTMENT_SPLITS_ARRAY)),
+impl InvestmentSplitInput {
+    /// A stock split has its ratio. The field types already refuse a ratio
+    /// part of zero or less.
+    pub(crate) fn has_its_values(&self) -> bool {
+        self.action != InvestmentAction::Split
+            || (self.split_numerator.is_some() && self.split_denominator.is_some())
     }
 }
 
-/// `createTransactionBodySchema`.
+// An item of `investmentSplits`.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InvestmentSplitBody {
+    /// The security ID
+    #[schema(inline)]
+    security_id: PositiveInt,
+    /// Investment action type
+    #[schema(inline)]
+    action: ActionText,
+    /// Number of shares in micros (1,000,000 = 1 share). Always positive.
+    #[schema(inline)]
+    shares_micros: NonNegativeInt,
+    /// Price per share in micros (1,000,000 = $1.00)
+    #[schema(inline)]
+    price_micros: NonNegativeInt,
+    /// Fees in cents
+    #[serde(default, deserialize_with = "present")]
+    #[schema(inline, nullable = false)]
+    fees_cents: Option<NonNegativeInt>,
+    /// For stock split: new share ratio numerator
+    #[serde(default, deserialize_with = "present")]
+    #[schema(inline, nullable = false)]
+    split_numerator: Option<PositiveInt>,
+    /// For stock split: old share ratio denominator
+    #[serde(default, deserialize_with = "present")]
+    #[schema(inline, nullable = false)]
+    split_denominator: Option<PositiveInt>,
+}
+
+impl InvestmentSplitBody {
+    fn input(&self) -> InvestmentSplitInput {
+        InvestmentSplitInput {
+            security_id: self.security_id.get(),
+            action: self.action.action(),
+            shares_micros: self.shares_micros.get(),
+            price_micros: self.price_micros.get(),
+            fees_cents: self.fees_cents.as_ref().map(NonNegativeInt::get),
+            split_numerator: self.split_numerator.as_ref().map(PositiveInt::get),
+            split_denominator: self.split_denominator.as_ref().map(PositiveInt::get),
+        }
+    }
+}
+
+/// The investment splits of a body. The list can be empty.
+pub(crate) type InvestmentSplits = MinItems<Nested<InvestmentSplitBody>, 0>;
+
+fn investment_inputs(splits: Option<InvestmentSplits>) -> Option<Vec<InvestmentSplitInput>> {
+    splits.map(|splits| {
+        splits
+            .into_vec()
+            .iter()
+            .map(|split| split.get().input())
+            .collect()
+    })
+}
+
+// The body of `POST /api/b/{bookId}/transactions`, and
+// `CreateTransactionBody` in the API contract.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CreateTransactionBody {
+    /// Transaction date in YYYY-MM-DD format
+    #[schema(inline)]
+    date: IsoDate,
+    /// Transaction description
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
+    description: Option<String>,
+    /// Additional notes
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
+    notes: Option<String>,
+    /// Payee name. Matched case-insensitively to an existing payee in this book; created if none matches.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
+    payee_name: Option<String>,
+    /// Check number (only for bank account transactions)
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
+    check_number: Option<String>,
+    /// If true, the transaction's effective date auto-advances to today until reconciled. Useful for checks or expected deposits where the clearing date is unknown.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
+    is_floating: Option<bool>,
+    /// The recurring rule that the transaction belongs to, which must be a rule of this book. The app sends it to restore a deleted transaction of a rule.
+    // No `present`: `null` and a field that is not there both mean no rule.
+    #[serde(default)]
+    #[schema(inline, nullable = false)]
+    recurring_rule_id: Option<PositiveInt>,
+    /// If true, the transaction is recorded as already reconciled. If the transaction is floating (isFloating is true), also set isFloating to false and give the cleared date in the same call. If you set only isReconciled, the transaction stays floating, and its effective date keeps moving to today even though it is marked reconciled.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
+    is_reconciled: Option<bool>,
+    /// Transaction splits (must sum to zero)
+    #[schema(inline)]
+    splits: Splits,
+    /// Investment splits (required if transaction involves investment accounts). A reinvested dividend (DRIP) is one transaction with two investment splits of the same security: a dividend split with sharesMicros 0 and priceMicros 0, and a buy split with the shares, the price and the fee. Its ledger splits are the investment account +G (G = shares x price, in cents), the fee expense account +F when there is a fee, the income account -D (the dividend), and the investment cash account +R (R = D - G - F) only when R is not 0. R must not be negative. Do not add a cash leg in and a cash leg out for the same money.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(inline, nullable = false)]
+    investment_splits: Option<InvestmentSplits>,
+}
+
+/// The values of a create.
 #[derive(Debug, PartialEq)]
 pub(crate) struct CreateTransaction {
     pub(crate) date: String,
@@ -217,32 +284,83 @@ pub(crate) struct CreateTransaction {
     pub(crate) is_reconciled: Option<bool>,
     pub(crate) splits: Vec<SplitInput>,
     pub(crate) investment_splits: Option<Vec<InvestmentSplitInput>>,
+    /// The recurring rule that the transaction belongs to: the Undo of a
+    /// delete gives it back. The route proves that the rule is in the book.
+    pub(crate) recurring_rule_id: Option<i32>,
 }
 
-pub(crate) fn validate_create(body: &Value) -> Result<CreateTransaction, ApiError> {
-    // The object schema carries the splits message, so a body that is not an
-    // object gets it, as the original route's first guard did.
-    let object = body.as_object().ok_or_else(|| bad_request(CREATE_SPLITS))?;
-    let date = object
-        .get("date")
-        .and_then(Value::as_str)
-        .filter(|date| valid_iso_date(date))
-        .ok_or_else(|| bad_request(INVALID_DATE))?
-        .to_owned();
-    Ok(CreateTransaction {
-        date,
-        description: optional_string(object, "description")?,
-        notes: optional_string(object, "notes")?,
-        payee_name: optional_string(object, "payeeName")?,
-        check_number: check_number(object)?,
-        is_floating: optional_bool(object, "isFloating")?,
-        is_reconciled: optional_bool(object, "isReconciled")?,
-        splits: splits(object.get("splits"), CREATE_SPLITS)?,
-        investment_splits: investment_splits(object)?,
-    })
+impl CreateTransactionBody {
+    pub(crate) fn read(body: &Value) -> Result<CreateTransaction, ApiError> {
+        let body: Self = typed_body(body)?;
+        // An ID above the int4 range is no rule of this book: the route
+        // gives the same message for a rule of another book.
+        let recurring_rule_id = body
+            .recurring_rule_id
+            .map(|id| i32::try_from(id.get()).map_err(|_| bad_request(INVALID_RECURRING_RULE)))
+            .transpose()?;
+        Ok(CreateTransaction {
+            date: body.date.into_string(),
+            description: body.description,
+            notes: body.notes,
+            payee_name: body.payee_name,
+            check_number: body.check_number,
+            is_floating: body.is_floating,
+            is_reconciled: body.is_reconciled,
+            splits: split_inputs(body.splits),
+            investment_splits: investment_inputs(body.investment_splits),
+            recurring_rule_id,
+        })
+    }
 }
 
-/// `updateTransactionBodySchema`. Every field is optional. For `notes` and
+// The body of `PUT /api/b/{bookId}/transactions/{id}`, and
+// `UpdateTransactionBody` in the API contract.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UpdateTransactionBody {
+    /// New date in YYYY-MM-DD format
+    #[serde(default, deserialize_with = "present")]
+    #[schema(inline, nullable = false)]
+    date: Option<IsoDate>,
+    /// New description
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
+    description: Option<String>,
+    /// New notes
+    #[serde(default, deserialize_with = "present")]
+    #[schema(inline, nullable = false)]
+    notes: Option<TextOrNull>,
+    /// New payee name
+    #[serde(default, deserialize_with = "present")]
+    #[schema(inline, nullable = false)]
+    payee_name: Option<TextOrNull>,
+    /// New check number
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
+    check_number: Option<String>,
+    /// Set to true to make the transaction float (effective date = today). Set to false to stop floating.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
+    is_floating: Option<bool>,
+    /// Set to true to mark the transaction reconciled. If the transaction is floating (isFloating is true), also set isFloating to false and set date to the cleared date in the same call. If you set only isReconciled, the transaction stays floating, and its effective date keeps moving to today even though it is marked reconciled.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
+    is_reconciled: Option<bool>,
+    /// New splits (replaces all existing, must sum to zero)
+    #[serde(default, deserialize_with = "present")]
+    #[schema(inline, nullable = false)]
+    splits: Option<Splits>,
+    /// New investment splits (replaces all existing). A reinvested dividend (DRIP) is one transaction with two investment splits of the same security: a dividend split with sharesMicros 0 and priceMicros 0, and a buy split with the shares, the price and the fee. Its ledger splits are the investment account +G (G = shares x price, in cents), the fee expense account +F when there is a fee, the income account -D (the dividend), and the investment cash account +R (R = D - G - F) only when R is not 0. R must not be negative. Do not add a cash leg in and a cash leg out for the same money.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(inline, nullable = false)]
+    investment_splits: Option<InvestmentSplits>,
+    /// The updatedAt value you loaded. When you send it and the transaction changed since, the update is refused (HTTP 409) and nothing changes. Omit it to skip the check.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(inline, nullable = false)]
+    expected_updated_at: Option<IsoTimestamp>,
+}
+
+/// The values of an update. Every field is optional. For `notes` and
 /// `payeeName`, `Some(None)` is JSON null, which clears the field.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct UpdateTransaction {
@@ -259,36 +377,22 @@ pub(crate) struct UpdateTransaction {
     pub(crate) expected_updated_at: Option<i64>,
 }
 
-pub(crate) fn validate_update(body: &Value) -> Result<UpdateTransaction, ApiError> {
-    let object = as_object(body)?;
-    let date = match object.get("date") {
-        None => None,
-        Some(value) => Some(
-            value
-                .as_str()
-                .filter(|date| valid_iso_date(date))
-                .ok_or_else(|| bad_request(INVALID_DATE))?
-                .to_owned(),
-        ),
-    };
-    Ok(UpdateTransaction {
-        date,
-        description: optional_string(object, "description")?,
-        notes: nullish_string(object, "notes")?,
-        payee_name: nullish_string(object, "payeeName")?,
-        check_number: check_number(object)?,
-        is_floating: optional_bool(object, "isFloating")?,
-        is_reconciled: optional_bool(object, "isReconciled")?,
-        splits: object
-            .contains_key("splits")
-            .then(|| splits(object.get("splits"), UPDATE_SPLITS))
-            .transpose()?,
-        investment_splits: investment_splits(object)?,
-        expected_updated_at: object
-            .get("expectedUpdatedAt")
-            .map(|value| expected_updated_at(value.as_str()))
-            .transpose()?,
-    })
+impl UpdateTransactionBody {
+    pub(crate) fn read(body: &Value) -> Result<UpdateTransaction, ApiError> {
+        let body: Self = typed_body(body)?;
+        Ok(UpdateTransaction {
+            date: body.date.map(IsoDate::into_string),
+            description: body.description,
+            notes: body.notes.map(TextOrNull::into_option),
+            payee_name: body.payee_name.map(TextOrNull::into_option),
+            check_number: body.check_number,
+            is_floating: body.is_floating,
+            is_reconciled: body.is_reconciled,
+            splits: body.splits.map(split_inputs),
+            investment_splits: investment_inputs(body.investment_splits),
+            expected_updated_at: body.expected_updated_at.as_ref().map(IsoTimestamp::millis),
+        })
+    }
 }
 
 /// `z.iso.datetime()` with its defaults: a calendar date, `T`, hours,
@@ -447,119 +551,247 @@ mod tests {
         json!([{"accountId": 1, "amount": -5}, {"accountId": 2, "amount": 5}])
     }
 
+    fn with_splits(fields: Value) -> Value {
+        let mut body = json!({"date": "2025-01-01", "splits": two_splits()});
+        body.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        body
+    }
+
+    fn buy(fields: Value) -> Value {
+        let mut split =
+            json!({"securityId": 1, "action": "buy", "sharesMicros": 1, "priceMicros": 0});
+        split
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        with_splits(json!({ "investmentSplits": [split] }))
+    }
+
     #[tokio::test]
-    async fn create_reports_the_first_zod_issue_in_schema_order() {
+    async fn a_create_refusal_names_the_field() {
+        let actions = "must be one of: buy, sell, dividend, capGain, fee, split";
         for (body, expected) in [
-            (json!(null), CREATE_SPLITS),
-            (json!([]), CREATE_SPLITS),
-            (json!({}), INVALID_DATE),
-            (json!({"date": "2025-01-01"}), CREATE_SPLITS),
+            (
+                json!(null),
+                "The request body must be a JSON object".to_owned(),
+            ),
+            (
+                json!([]),
+                "The request body must be a JSON object".to_owned(),
+            ),
+            (json!({}), "missing field `date`".to_owned()),
+            (
+                json!({"date": "2025-01-01"}),
+                "missing field `splits`".to_owned(),
+            ),
             (
                 json!({"date": "2023-02-29", "splits": two_splits()}),
-                INVALID_DATE,
+                "date: must be a date as YYYY-MM-DD".to_owned(),
             ),
-            (json!({"date": 5, "splits": two_splits()}), INVALID_DATE),
+            (
+                json!({"date": 5, "splits": two_splits()}),
+                "date: must be a date as YYYY-MM-DD".to_owned(),
+            ),
             (
                 json!({"date": "2025-01-01", "splits": [{"accountId": "x", "amount": 1}]}),
-                "Invalid input: expected number, received string",
+                "splits: accountId: must be a positive integer".to_owned(),
             ),
             (
                 json!({"date": "2025-01-01", "splits": [{"accountId": 0, "amount": 1}]}),
-                "Too small: expected number to be >0",
-            ),
-            (
-                json!({"date": "2025-01-01", "splits": [{"accountId": 1.5, "amount": 1}, {}]}),
-                "Invalid input: expected int, received number",
+                "splits: accountId: must be a positive integer".to_owned(),
             ),
             (
                 json!({"date": "2025-01-01", "splits": [{"accountId": 1e17, "amount": 1}, {"accountId": 1, "amount": 1}]}),
-                "Too big: expected int to be <=9007199254740991",
+                "splits: accountId: must be a positive integer".to_owned(),
             ),
             (
                 json!({"date": "2025-01-01", "splits": [{"accountId": 1, "amount": -1e17}, {"accountId": 1, "amount": 1}]}),
-                "Too small: expected int to be >=-9007199254740991",
+                "splits: amount: must be an integer".to_owned(),
+            ),
+            (
+                json!({"date": "2025-01-01", "splits": [{"accountId": 1, "amount": 1.5}, {"accountId": 1, "amount": 1}]}),
+                "splits: amount: must be an integer".to_owned(),
             ),
             (
                 json!({"date": "2025-01-01", "splits": [{"accountId": 1}]}),
-                "Invalid input: expected number, received undefined",
+                "splits: missing field `amount`".to_owned(),
             ),
             (
                 json!({"date": "2025-01-01", "splits": [null, null]}),
-                "Invalid input: expected object, received null",
-            ),
-            (json!({"date": "2025-01-01", "splits": "x"}), CREATE_SPLITS),
-            (
-                json!({"date": "2025-01-01", "splits": two_splits(), "checkNumber": null}),
-                CHECK_NUMBER,
+                "splits: must be an object".to_owned(),
             ),
             (
-                json!({"date": "2025-01-01", "splits": two_splits(), "notes": null}),
-                "Invalid input: expected string, received null",
+                json!({"date": "2025-01-01", "splits": [{"accountId": 1, "amount": 1}]}),
+                "splits: must have at least 2 items".to_owned(),
             ),
             (
-                json!({"date": "2025-01-01", "splits": two_splits(), "isFloating": "true"}),
-                "Invalid input: expected boolean, received string",
+                json!({"date": "2025-01-01", "splits": "x"}),
+                "splits: invalid type: string \"x\", expected a sequence".to_owned(),
             ),
             (
-                json!({"date": "2025-01-01", "splits": two_splits(), "investmentSplits": {}}),
-                INVESTMENT_SPLITS_ARRAY,
+                with_splits(json!({"checkNumber": null})),
+                "checkNumber: invalid type: null, expected a string".to_owned(),
             ),
             (
-                json!({"date": "2025-01-01", "splits": two_splits(), "investmentSplits": [{}]}),
-                "Invalid input: expected number, received undefined",
+                with_splits(json!({"notes": null})),
+                "notes: invalid type: null, expected a string".to_owned(),
             ),
             (
-                json!({"date": "2025-01-01", "splits": two_splits(), "investmentSplits": [{"securityId": 1, "action": 5, "sharesMicros": 0, "priceMicros": 0}]}),
-                ACTIONS,
+                with_splits(json!({"isFloating": "true"})),
+                "isFloating: invalid type: string \"true\", expected a boolean".to_owned(),
             ),
             (
-                json!({"date": "2025-01-01", "splits": two_splits(), "investmentSplits": [{"securityId": 1, "action": "buy", "sharesMicros": -1, "priceMicros": 0}]}),
-                "Too small: expected number to be >=0",
+                with_splits(json!({"investmentSplits": {}})),
+                "investmentSplits: invalid type: map, expected a sequence".to_owned(),
             ),
             (
-                json!({"date": "2025-01-01", "splits": two_splits(), "investmentSplits": [{"securityId": 1, "action": "buy", "sharesMicros": 1, "priceMicros": 0, "feesCents": null}]}),
-                "Invalid input: expected number, received null",
+                with_splits(json!({"investmentSplits": null})),
+                "investmentSplits: invalid type: null, expected a sequence".to_owned(),
             ),
             (
-                json!({"date": "2025-01-01", "splits": [{"accountId": -1, "amount": 1}], "description": 5}),
-                "Invalid input: expected string, received number",
+                with_splits(json!({"investmentSplits": [{}]})),
+                "investmentSplits: missing field `securityId`".to_owned(),
+            ),
+            (
+                buy(json!({"action": 5})),
+                format!("investmentSplits: action: {actions}"),
+            ),
+            (
+                buy(json!({"sharesMicros": -1})),
+                "investmentSplits: sharesMicros: must be an integer of 0 or more".to_owned(),
+            ),
+            (
+                buy(json!({"feesCents": null})),
+                "investmentSplits: feesCents: must be an integer of 0 or more".to_owned(),
+            ),
+            (
+                buy(json!({"splitNumerator": 0})),
+                "investmentSplits: splitNumerator: must be a positive integer".to_owned(),
+            ),
+            (
+                with_splits(json!({"recurringRuleId": 0})),
+                "recurringRuleId: must be a positive integer".to_owned(),
+            ),
+            (
+                with_splits(json!({"recurringRuleId": 3_000_000_000_i64})),
+                INVALID_RECURRING_RULE.to_owned(),
             ),
         ] {
-            assert_eq!(message(validate_create(&body)).await, expected, "{body}");
+            assert_eq!(
+                message(CreateTransactionBody::read(&body)).await,
+                expected,
+                "{body}"
+            );
         }
-        let valid = validate_create(&json!({
-            "date": "0000-01-01", "splits": two_splits(), "bookId": 9,
+    }
+
+    #[test]
+    fn a_create_reads_its_fields_and_ignores_the_others() {
+        let valid = CreateTransactionBody::read(&json!({
+            "date": "0000-01-01", "splits": two_splits(), "bookId": 9, "recurringRuleId": null,
             "investmentSplits": [{"securityId": 1, "action": "split", "sharesMicros": 0, "priceMicros": 0, "splitNumerator": 2.0, "splitDenominator": 1}],
         }))
         .unwrap();
         assert_eq!(valid.date, "0000-01-01");
-        assert_eq!(valid.investment_splits.unwrap()[0].split_numerator, Some(2));
+        assert_eq!(
+            valid.splits,
+            [
+                SplitInput {
+                    account_id: 1,
+                    amount: -5
+                },
+                SplitInput {
+                    account_id: 2,
+                    amount: 5
+                }
+            ]
+        );
+        assert_eq!(valid.recurring_rule_id, None);
+        let split = &valid.investment_splits.unwrap()[0];
+        assert_eq!(split.action, InvestmentAction::Split);
+        assert_eq!(split.split_numerator, Some(2));
+        assert!(split.has_its_values());
+        let ruled =
+            CreateTransactionBody::read(&with_splits(json!({"recurringRuleId": 7}))).unwrap();
+        assert_eq!(ruled.recurring_rule_id, Some(7));
+    }
+
+    #[test]
+    fn a_stock_split_needs_its_ratio() {
+        let split = |numerator: Option<i64>, denominator: Option<i64>| InvestmentSplitInput {
+            security_id: 1,
+            action: InvestmentAction::Split,
+            shares_micros: 0,
+            price_micros: 0,
+            fees_cents: None,
+            split_numerator: numerator,
+            split_denominator: denominator,
+        };
+        assert!(split(Some(2), Some(1)).has_its_values());
+        assert!(!split(Some(2), None).has_its_values());
+        assert!(!split(None, Some(1)).has_its_values());
+        let buy = InvestmentSplitInput {
+            action: InvestmentAction::Buy,
+            ..split(None, None)
+        };
+        assert!(buy.has_its_values());
     }
 
     #[tokio::test]
-    async fn update_accepts_partial_bodies_and_nullable_fields() {
+    async fn an_update_accepts_partial_bodies_and_nullable_fields() {
         assert_eq!(
-            validate_update(&json!({})).unwrap(),
+            UpdateTransactionBody::read(&json!({})).unwrap(),
             UpdateTransaction::default()
         );
-        let cleared = validate_update(&json!({"notes": null, "payeeName": null})).unwrap();
+        let cleared =
+            UpdateTransactionBody::read(&json!({"notes": null, "payeeName": null})).unwrap();
         assert_eq!(cleared.notes, Some(None));
         assert_eq!(cleared.payee_name, Some(None));
+        let stamped = UpdateTransactionBody::read(&json!({
+            "expectedUpdatedAt": "2025-01-01T00:00:00.123Z", "notes": "n", "splits": two_splits()
+        }))
+        .unwrap();
+        assert_eq!(stamped.expected_updated_at, Some(1_735_689_600_123));
+        assert_eq!(stamped.notes, Some(Some("n".to_owned())));
+        assert_eq!(stamped.splits.map(|splits| splits.len()), Some(2));
         for (body, expected) in [
-            (json!(null), "Invalid input: expected object, received null"),
-            (json!([]), "Invalid input: expected object, received array"),
-            (json!({"splits": []}), UPDATE_SPLITS),
-            (json!({"splits": null}), UPDATE_SPLITS),
-            (json!({"date": null}), INVALID_DATE),
+            (json!(null), "The request body must be a JSON object"),
+            (json!([]), "The request body must be a JSON object"),
+            (json!({"splits": []}), "splits: must have at least 2 items"),
+            (
+                json!({"splits": null}),
+                "splits: invalid type: null, expected a sequence",
+            ),
+            (json!({"date": null}), "date: must be a date as YYYY-MM-DD"),
             (
                 json!({"description": null}),
-                "Invalid input: expected string, received null",
+                "description: invalid type: null, expected a string",
             ),
-            (json!({"checkNumber": null}), CHECK_NUMBER),
-            (json!({"investmentSplits": null}), INVESTMENT_SPLITS_ARRAY),
-            (json!({"expectedUpdatedAt": 5}), EXPECTED_UPDATED_AT),
+            (
+                json!({"checkNumber": null}),
+                "checkNumber: invalid type: null, expected a string",
+            ),
+            (json!({"notes": 5}), "notes: must be a string or null"),
+            (
+                json!({"investmentSplits": null}),
+                "investmentSplits: invalid type: null, expected a sequence",
+            ),
+            (
+                json!({"expectedUpdatedAt": 5}),
+                "expectedUpdatedAt: must be an ISO timestamp",
+            ),
+            (
+                json!({"expectedUpdatedAt": null}),
+                "expectedUpdatedAt: must be an ISO timestamp",
+            ),
         ] {
-            assert_eq!(message(validate_update(&body)).await, expected, "{body}");
+            assert_eq!(
+                message(UpdateTransactionBody::read(&body)).await,
+                expected,
+                "{body}"
+            );
         }
     }
 

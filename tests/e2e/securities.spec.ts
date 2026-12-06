@@ -100,11 +100,10 @@ test.describe("securities", () => {
 
     await page.goto(`/b/${bookId}/securities`);
 
-    page.on("dialog", (dialog) => dialog.accept());
-
     const row = securityRow(page, securityName);
     await expect(row).toBeVisible();
     await row.getByRole("button", { name: "Delete" }).click();
+    await page.getByRole("dialog", { name: "Delete security?" }).getByRole("button", { name: "Delete" }).click();
 
     await expect(page.getByText(securityName)).toHaveCount(0);
   });

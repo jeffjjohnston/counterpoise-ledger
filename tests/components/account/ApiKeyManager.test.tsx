@@ -9,6 +9,9 @@ const mockKeys = [
     keyPrefix: "cpk_abcd",
     lastUsedAt: null,
     createdAt: "2024-01-15T00:00:00.000Z",
+    bookIds: null,
+    readOnly: false,
+    expiresAt: null,
   },
   {
     id: 2,
@@ -16,17 +19,31 @@ const mockKeys = [
     keyPrefix: "cpk_efgh",
     lastUsedAt: "2024-02-01T00:00:00.000Z",
     createdAt: "2024-01-20T00:00:00.000Z",
+    bookIds: null,
+    readOnly: false,
+    expiresAt: null,
   },
+];
+
+const BOOKS = [
+  { id: 1, name: "Household", role: "owner" },
+  { id: 2, name: "LLC", role: "owner" },
 ];
 
 describe("ApiKeyManager", () => {
   let originalFetch: typeof global.fetch | undefined;
+  // The calls of the key routes. The book list, which the form loads at
+  // the same time, is answered apart, so the order of these stays fixed.
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     originalFetch = global.fetch;
     fetchMock = vi.fn();
-    global.fetch = fetchMock as typeof global.fetch;
+    global.fetch = vi.fn((url: RequestInfo | URL, init?: RequestInit) =>
+      url === "/api/books"
+        ? Promise.resolve({ ok: true, json: async () => BOOKS } as Response)
+        : (fetchMock as unknown as typeof fetch)(url, init)
+    ) as typeof global.fetch;
   });
 
   afterEach(() => {
@@ -136,6 +153,9 @@ describe("ApiKeyManager", () => {
           keyPrefix: "cpk_newk",
           lastUsedAt: null,
           createdAt: new Date().toISOString(),
+          bookIds: null,
+          readOnly: false,
+          expiresAt: null,
         },
       ],
     });
@@ -170,7 +190,58 @@ describe("ApiKeyManager", () => {
     // it, since Headers stores entries in an internal slot rather than as
     // own enumerable properties.
     expect((postCall[1].headers as Headers).get("Content-Type")).toBe("application/json");
-    expect(JSON.parse(postCall[1].body as string)).toEqual({ name: "New Key" });
+    expect(JSON.parse(postCall[1].body as string)).toEqual({
+      name: "New Key",
+      bookIds: null,
+      readOnly: false,
+      expiresInDays: null,
+    });
+  });
+
+  it("sends the chosen books, read-only and expiry, and lists the limits", async () => {
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => [] });
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ key: "cpk_limited" }) });
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => [
+        {
+          id: 3,
+          name: "iPhone",
+          keyPrefix: "cpk_limi",
+          lastUsedAt: null,
+          createdAt: "2026-11-24T00:00:00.000Z",
+          bookIds: [1],
+          readOnly: true,
+          expiresAt: "2099-02-22T00:00:00.000Z",
+        },
+      ],
+    });
+
+    render(<ApiKeyManager />);
+    await screen.findByText("No API keys yet. Create one to use with the MCP server.");
+
+    fireEvent.change(screen.getByPlaceholderText("e.g., Claude Desktop"), {
+      target: { value: "iPhone" },
+    });
+    fireEvent.click(screen.getByLabelText("Only these books"));
+    // No book chosen yet: the form refuses before it sends.
+    fireEvent.click(screen.getByRole("button", { name: "Create key" }));
+    expect(await screen.findByText("Choose at least one book")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(await screen.findByLabelText("Household"));
+    fireEvent.click(screen.getByLabelText("Read only (cannot change data)"));
+    fireEvent.change(screen.getByLabelText("Expires"), { target: { value: "90" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create key" }));
+
+    expect(await screen.findByText("Household, read only")).toBeInTheDocument();
+    expect(screen.getByText(/Expires/, { selector: "p" })).toBeInTheDocument();
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body as string)).toEqual({
+      name: "iPhone",
+      bookIds: [1],
+      readOnly: true,
+      expiresInDays: 90,
+    });
   });
 
   it("shows error when key name is empty", async () => {

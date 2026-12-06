@@ -266,7 +266,7 @@
   {
     "name": "create_payee",
     "title": "Create Payee",
-    "description": "Create a payee in the book. A payee name matches without letter case: if the book already has the name, also in another case ('IKEA' after 'Ikea'), the call fails and names the existing payee rather than inserting a second row. It does not search for a similar existing payee — use list_payees first to check for one.",
+    "description": "Create a payee. A case-insensitive duplicate fails with the existing name. Use list_payees to check for similar names.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -279,7 +279,7 @@
         "name": {
           "type": "string",
           "minLength": 1,
-          "description": "The payee's name. Normalized on save: whitespace runs collapse to one space and curly quotes straighten to '. The case is kept as typed, but \"IKEA\" and \"Ikea\" are the same payee."
+          "description": "Display name. Keeps case, collapses whitespace, and straightens quotes."
         }
       },
       "required": [
@@ -741,7 +741,7 @@
   {
     "name": "delete_payee",
     "title": "Delete Payee",
-    "description": "Delete a payee. Refuses when the payee still has transactions — reassign or delete those first. This cannot be undone. Use list_payees to find a payeeId.",
+    "description": "Permanently delete an unused payee. Reassign or delete its transactions first.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -755,7 +755,7 @@
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991,
-          "description": "The payee ID to delete"
+          "description": "Payee ID from list_payees."
         }
       },
       "required": [
@@ -984,7 +984,7 @@
           "minItems": 1,
           "type": "array",
           "items": {},
-          "description": "Ticker symbols to fetch the latest end-of-day price for (e.g. [\"VTI\", \"BND\"])"
+          "description": "Ticker symbols to fetch the latest end-of-day price for (e.g. [\"VTI\", \"BND\"]). At most 50. A ticker has 1 to 20 letters, digits, '.', '-' or '_'; any other symbol gets an error and is not sent to Tiingo."
         }
       },
       "required": [
@@ -1169,7 +1169,7 @@
   {
     "name": "get_payee",
     "title": "Get Payee",
-    "description": "Get one payee by ID, with its transaction count and lastAccountId — the account on the largest debit split of its most recent transaction (null when the payee has no transactions). Use list_payees to find a payeeId.",
+    "description": "Get a payee, its transaction count and lastAccountId (largest debit split of its latest transaction, null if unused).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1183,7 +1183,7 @@
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991,
-          "description": "The payee ID to fetch"
+          "description": "Payee ID from list_payees."
         }
       },
       "required": [
@@ -1680,7 +1680,7 @@
   {
     "name": "list_payees",
     "title": "List Payees",
-    "description": "List payees in the book. Each row carries its transaction count and the date of its most recent transaction (null when unused). Sorted by name. A book imported from another app can hold thousands of payees, so pass search or limit rather than listing them all when you are looking for a particular one.",
+    "description": "List payees by name with transaction counts and latest transaction dates (null if unused). A search ranks closer matches first. Use search or limit for large books.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1691,11 +1691,11 @@
           "description": "The book ID to query"
         },
         "search": {
-          "description": "Case-insensitive substring match on the payee name. Omit to list every payee.",
+          "description": "Case-insensitive name substring.",
           "type": "string"
         },
         "limit": {
-          "description": "Maximum payees to return, applied after sorting by name. Omit for all.",
+          "description": "Maximum rows after sorting. Omit for all.",
           "type": "integer",
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991
@@ -2581,6 +2581,48 @@
     }
   },
   {
+    "name": "update_payee",
+    "title": "Rename Payee",
+    "description": "Rename a payee in place. Case-only edits are allowed. Another payee with the same name blocks the change.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "bookId": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "The book ID"
+        },
+        "payeeId": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "Payee ID from list_payees."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "New display name. Keeps case, collapses whitespace, and straightens quotes."
+        }
+      },
+      "required": [
+        "bookId",
+        "payeeId",
+        "name"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
     "name": "update_plaid_token",
     "title": "Update Plaid Token",
     "description": "Replace a bank connection's institution name and item id. This is a full replace, not a patch: financialInstitution and itemId are both required on every call. A new itemId resets the sync cursor. Refused while a sync of the connection runs. Rotating the connection's access token is not available through this interface — that credential can only be re-obtained through the Plaid Link browser flow, and this tool does not accept one.",
@@ -2877,7 +2919,11 @@
           "description": "Price in micros (1,000,000 = $1.00)"
         },
         "source": {
-          "description": "Where the price came from, such as \"manual\""
+          "description": "The price source, such as \"manual\"",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

@@ -160,12 +160,12 @@ describe("TransactionForm investment mode", () => {
 
     // Wait for the dropdown to appear and click the security option
     await waitFor(() => {
-      const buttons = screen.queryAllByRole("button");
+      const buttons = screen.queryAllByRole("option");
       const securityButton = buttons.find(btn => btn.textContent?.includes("ACME"));
       expect(securityButton).toBeInTheDocument();
     });
 
-    const buttons = screen.getAllByRole("button");
+    const buttons = screen.getAllByRole("option");
     const securityButton = buttons.find(btn => btn.textContent?.includes("ACME"));
     fireEvent.click(securityButton!);
   };
@@ -238,12 +238,12 @@ describe("TransactionForm investment mode", () => {
     fireEvent.change(investmentAccountInput, { target: { value: "Retirement" } });
 
     await waitFor(() => {
-      const buttons = screen.queryAllByRole("button");
+      const buttons = screen.queryAllByRole("option");
       const retirementButton = buttons.find(btn => btn.textContent?.includes("Retirement"));
       expect(retirementButton).toBeInTheDocument();
     });
 
-    const buttons = screen.getAllByRole("button");
+    const buttons = screen.getAllByRole("option");
     const retirementButton = buttons.find(btn => btn.textContent?.includes("Retirement"));
     fireEvent.click(retirementButton!);
 
@@ -459,8 +459,9 @@ describe("TransactionForm investment mode", () => {
               securityId: 10,
               accountId: 1,
               action: "dividend" as const,
-              sharesMicros: 1_000_000,
-              priceMicros: 1_000_000,
+              // A dividend records no shares (investment mode saves 0).
+              sharesMicros: 0,
+              priceMicros: 0,
               feesCents: 0,
               splitNumerator: null,
               splitDenominator: null,
@@ -701,11 +702,11 @@ describe("TransactionForm investment mode", () => {
     fireEvent.focus(screen.getByLabelText("Security"));
     await waitFor(() => {
       expect(
-        screen.getAllByRole("button").find((b) => b.textContent?.includes("VMFXX"))
+        screen.getAllByRole("option").find((b) => b.textContent?.includes("VMFXX"))
       ).toBeInTheDocument();
     });
     fireEvent.click(
-      screen.getAllByRole("button").find((b) => b.textContent?.includes("VMFXX"))!
+      screen.getAllByRole("option").find((b) => b.textContent?.includes("VMFXX"))!
     );
 
     expect(screen.getByLabelText("Price (fixed)")).toHaveValue("1.00");
@@ -754,7 +755,8 @@ describe("TransactionForm investment mode", () => {
               bookId: 1,
               transactionId: 124,
               accountId: 1,
-              amount: 9900,
+              // 10 shares at $0.99.
+              amount: 990,
               account: mockAccounts[0],
             },
             {
@@ -762,7 +764,7 @@ describe("TransactionForm investment mode", () => {
               bookId: 1,
               transactionId: 124,
               accountId: 2,
-              amount: -9900,
+              amount: -990,
               account: mockAccounts[1],
             },
           ],
@@ -820,22 +822,22 @@ describe("TransactionForm investment mode", () => {
     fireEvent.focus(screen.getByLabelText("Security"));
     await waitFor(() => {
       expect(
-        screen.getAllByRole("button").find((b) => b.textContent?.includes("ACME"))
+        screen.getAllByRole("option").find((b) => b.textContent?.includes("ACME"))
       ).toBeInTheDocument();
     });
     fireEvent.click(
-      screen.getAllByRole("button").find((b) => b.textContent?.includes("ACME"))!
+      screen.getAllByRole("option").find((b) => b.textContent?.includes("ACME"))!
     );
     expect(screen.getByLabelText("Price")).toBeInTheDocument();
 
     fireEvent.focus(screen.getByLabelText("Security"));
     await waitFor(() => {
       expect(
-        screen.getAllByRole("button").find((b) => b.textContent?.includes("VMFXX"))
+        screen.getAllByRole("option").find((b) => b.textContent?.includes("VMFXX"))
       ).toBeInTheDocument();
     });
     fireEvent.click(
-      screen.getAllByRole("button").find((b) => b.textContent?.includes("VMFXX"))!
+      screen.getAllByRole("option").find((b) => b.textContent?.includes("VMFXX"))!
     );
 
     expect(screen.getByLabelText("Price (fixed)")).toBeInTheDocument();
@@ -856,11 +858,11 @@ describe("TransactionForm investment mode", () => {
     fireEvent.focus(screen.getByLabelText("Security"));
     await waitFor(() => {
       expect(
-        screen.getAllByRole("button").find((b) => b.textContent?.includes(symbol))
+        screen.getAllByRole("option").find((b) => b.textContent?.includes(symbol))
       ).toBeInTheDocument();
     });
     fireEvent.click(
-      screen.getAllByRole("button").find((b) => b.textContent?.includes(symbol))!
+      screen.getAllByRole("option").find((b) => b.textContent?.includes(symbol))!
     );
   };
 
@@ -973,7 +975,7 @@ describe("TransactionForm investment mode, held securities", () => {
 
   const optionSymbols = () =>
     screen
-      .getAllByRole("button")
+      .getAllByRole("option")
       .filter((button) => securities.some((s) => button.textContent?.startsWith(s.symbol)))
       .map((button) => button.textContent?.slice(0, 4));
 
@@ -1017,7 +1019,7 @@ describe("TransactionForm investment mode, held securities", () => {
     const account = screen.getByLabelText(/^Inv(\.|estment) Account$/);
     fireEvent.focus(account);
     fireEvent.change(account, { target: { value: "Retirement" } });
-    fireEvent.click(await screen.findByRole("button", { name: /^Retirement/ }));
+    fireEvent.click(await screen.findByRole("option", { name: /^Retirement/ }));
 
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(

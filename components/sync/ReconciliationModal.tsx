@@ -19,12 +19,13 @@ import { cn } from "@/lib/utils";
 import { useRegisterShortcuts } from "@/hooks/useRegisterShortcuts";
 import type { ShortcutDef } from "@/components/KeyboardShortcutProvider";
 import type {
-  AccountWithBalance,
   AssignedSyncAccount,
   SyncReconciliationItem,
   SyncReviewChange,
   TransactionWithSplits,
 } from "@/types";
+import { usePayeeSuggestions } from "@/hooks/usePayeeSuggestions";
+import { useBookAccounts } from "@/components/BookAccountsProvider";
 
 type ReconciliationResponse = {
   items: SyncReconciliationItem[];
@@ -161,14 +162,17 @@ export function ReconciliationModal({
   const [submitting, setSubmitting] = useState(false);
   const [matchingAction, setMatchingAction] = useState<MatchAction | null>(null);
 
-  const [accounts, setAccounts] = useState<AccountWithBalance[]>([]);
+  // The book's shared list, sorted by name for the pickers.
+  const { accounts: bookAccounts } = useBookAccounts();
+  const accounts = useMemo(
+    () => flattenAccounts(bookAccounts).sort((a, b) => a.name.localeCompare(b.name)),
+    [bookAccounts]
+  );
   const [selectedCounterAccountId, setSelectedCounterAccountId] = useState<number | null>(
     null
   );
   const [payeeName, setPayeeName] = useState("");
-  const [payeeSuggestions, setPayeeSuggestions] = useState<
-    Array<{ id: number; name: string }>
-  >([]);
+  const payeeSuggestions = usePayeeSuggestions(bookId, payeeName);
 
   // The top-ranked candidate gets its own decision block; everything else
   // folds into a disclosure. Both are recomputed straight from the selected
@@ -264,15 +268,6 @@ export function ReconciliationModal({
     [accounts, selectedLink?.counterpoiseAccountId]
   );
 
-  const loadAccounts = useCallback(async () => {
-    try {
-      const payload = await apiGet<unknown>(`/api/b/${bookId}/accounts?includeInactive=true`);
-      const flat = flattenAccounts(Array.isArray(payload) ? payload : []);
-      setAccounts(flat.sort((a, b) => a.name.localeCompare(b.name)));
-    } catch {
-      setAccounts([]);
-    }
-  }, [bookId]);
 
   const fetchQueue = useCallback(
     async (targetOffset: number, reset: boolean) => {
@@ -313,11 +308,6 @@ export function ReconciliationModal({
     [bookId, filterLinkId, setSelectedId]
   );
 
-  // The account list does not change with the filter, so it loads once for
-  // each time the modal opens.
-  useEffect(() => {
-    if (isOpen) void loadAccounts();
-  }, [isOpen, loadAccounts]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -362,41 +352,6 @@ export function ReconciliationModal({
     setShowCreate((selectedItem?.candidates.length ?? 0) === 0);
   }
 
-  useEffect(() => {
-    const query = payeeName.trim();
-    if (!query) {
-      setPayeeSuggestions([]);
-      return;
-    }
-
-    const controller = new AbortController();
-    const fetchSuggestions = async () => {
-      try {
-        const data = await apiGet<unknown>(
-          `/api/b/${bookId}/payees?search=${encodeURIComponent(query)}&limit=8`,
-          { signal: controller.signal }
-        );
-        setPayeeSuggestions(Array.isArray(data) ? data : []);
-      } catch (error) {
-        // The controller's own signal is the authoritative answer to "was this
-        // cancelled?". Name matching alone misses a Firefox abort and a body
-        // truncated mid-stream, both of which reject with TypeError.
-        if (controller.signal.aborted) return;
-        if (error instanceof DOMException && error.name === "AbortError") return;
-        console.error("Failed to fetch payee suggestions", error);
-      }
-    };
-    // setTimeout expects a void-returning callback; fetchSuggestions
-    // already catches its own errors, so this cannot reject.
-    const timeout = setTimeout(() => {
-      void fetchSuggestions();
-    }, 150);
-
-    return () => {
-      clearTimeout(timeout);
-      controller.abort();
-    };
-  }, [bookId, payeeName]);
 
   const resolveSelected = useCallback(
     async (
@@ -494,6 +449,7 @@ export function ReconciliationModal({
         keys: ["ArrowDown"],
         description: "Next transaction",
         category: "Sync",
+        inModal: true,
         action: () => moveSelection(1),
       },
       {
@@ -501,6 +457,7 @@ export function ReconciliationModal({
         keys: ["ArrowUp"],
         description: "Previous transaction",
         category: "Sync",
+        inModal: true,
         action: () => moveSelection(-1),
       },
       {
@@ -508,6 +465,7 @@ export function ReconciliationModal({
         keys: ["Enter"],
         description: "Match the best candidate",
         category: "Sync",
+        inModal: true,
         action: () => {
           if (!bestMatch || bestMatch.alreadyLinked || submitting) return;
           // On the linked transaction, Enter does its main action (Keep or Update).
@@ -527,6 +485,7 @@ export function ReconciliationModal({
         keys: ["i"],
         description: "Ignore this transaction",
         category: "Sync",
+        inModal: true,
         action: () => {
           if (!submitting) void resolveSelected({ action: "ignore" });
         },
@@ -536,6 +495,7 @@ export function ReconciliationModal({
         keys: ["k"],
         description: "Keep the local transaction",
         category: "Sync",
+        inModal: true,
         action: () => {
           if (canKeep && !submitting) void resolveSelected({ action: "keep_local" });
         },
@@ -545,6 +505,7 @@ export function ReconciliationModal({
         keys: ["u"],
         description: "Unlink this transaction",
         category: "Sync",
+        inModal: true,
         action: () => {
           if (canUnlink && !submitting) void resolveSelected({ action: "unlink" });
         },
@@ -554,6 +515,7 @@ export function ReconciliationModal({
         keys: ["c"],
         description: "Create a transaction",
         category: "Sync",
+        inModal: true,
         action: () => setShowCreate(true),
       },
     ];
@@ -584,6 +546,9 @@ export function ReconciliationModal({
         onClose={onClose}
         title={filterLink ? `Reconcile ${linkLabel(filterLink)}` : "Reconcile all accounts"}
         size="xl"
+        // The queue works by its own keys (arrows, Enter), which a focused
+        // field would take.
+        initialFocus="dialog"
       >
         <div className="mb-4">
           <div className="flex flex-wrap items-center justify-between gap-3">

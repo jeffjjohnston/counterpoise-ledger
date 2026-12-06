@@ -114,9 +114,12 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
+      # wasm-bindgen and wasm-opt come from pinned, checked release archives;
+      # only worker-build, which has no release binary, is compiled. No cache:
+      # see scripts/install-wasm-bindgen.sh.
       - name: Install the WASM tools
         run: |
-          cargo install wasm-bindgen-cli --version 0.2.130 --locked
+          bash scripts/install-wasm-bindgen.sh
           bash scripts/install-worker-build.sh
           bash scripts/install-wasm-opt.sh
 

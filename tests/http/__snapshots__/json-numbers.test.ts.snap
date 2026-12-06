@@ -1,10 +1,10 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`JSON numbers outside the double range > get the zod issue for Infinity, not the route's 500 message 1`] = `
+exports[`JSON numbers outside the double range > get a 400 that names the field, not the route's 500 message 1`] = `
 {
   "account parent": {
     "body": {
-      "error": "Invalid input: expected number, received Infinity",
+      "error": "parentId: must be a positive integer",
     },
     "status": 400,
   },
@@ -22,7 +22,7 @@ exports[`JSON numbers outside the double range > get the zod issue for Infinity,
   },
   "long integer amount": {
     "body": {
-      "error": "Invalid input: expected number, received Infinity",
+      "error": "splits: amount: must be an integer",
     },
     "status": 400,
   },
@@ -34,7 +34,7 @@ exports[`JSON numbers outside the double range > get the zod issue for Infinity,
   },
   "negative split amount": {
     "body": {
-      "error": "Invalid input: expected number, received -Infinity",
+      "error": "splits: amount: must be an integer",
     },
     "status": 400,
   },
@@ -46,7 +46,7 @@ exports[`JSON numbers outside the double range > get the zod issue for Infinity,
   },
   "price micros": {
     "body": {
-      "error": "Invalid priceMicros",
+      "error": "priceMicros: must be a positive integer",
     },
     "status": 400,
   },
@@ -58,7 +58,7 @@ exports[`JSON numbers outside the double range > get the zod issue for Infinity,
   },
   "split amount": {
     "body": {
-      "error": "Invalid input: expected number, received Infinity",
+      "error": "splits: amount: must be an integer",
     },
     "status": 400,
   },

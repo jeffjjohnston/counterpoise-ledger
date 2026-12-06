@@ -10,6 +10,7 @@
 //! a close of that issue (or a removed label) before the next run, gives a
 //! second issue for the report.
 
+mod alerts;
 #[cfg(test)]
 mod fake_github;
 pub(crate) mod format;
@@ -21,7 +22,7 @@ use crate::{
 };
 use axum::{Json, http::StatusCode};
 use chrono::{NaiveDateTime, SecondsFormat};
-use format::LABEL;
+use format::{ASSISTANT_LABEL, LABEL, NEEDS_OWNER_LABEL};
 use github::{GitHub, NewIssue};
 use ledger_db::{
     Database, Sql,
@@ -40,6 +41,8 @@ struct Counts {
     resolved: u64,
     wontfix: u64,
     missing: u64,
+    alerts_opened: u64,
+    alerts_closed: u64,
 }
 
 pub(crate) async fn run_issue_sync(state: &AppState) -> ApiResult {
@@ -57,6 +60,8 @@ pub(crate) async fn run_issue_sync(state: &AppState) -> ApiResult {
             "resolved": counts.resolved,
             "wontfix": counts.wontfix,
             "missing": counts.missing,
+            "alertsOpened": counts.alerts_opened,
+            "alertsClosed": counts.alerts_closed,
         }))),
         Err(failure) => {
             tracing::error!(error = %failure, "Issue sync failed");
@@ -75,6 +80,11 @@ async fn sync(database: &Database, github: &GitHub) -> Result<Counts, String> {
     recover(database, github, &mut counts).await?;
     post(database, github, &mut counts).await?;
     sync_back(database, github, &mut counts).await?;
+    // Last: a failure to post an alert leaves the reports synced.
+    let alerts =
+        alerts::sync_alerts(github, &crate::routes::system::evaluate_now(database)).await?;
+    counts.alerts_opened = alerts.opened;
+    counts.alerts_closed = alerts.closed;
     Ok(counts)
 }
 
@@ -103,17 +113,19 @@ struct Pending {
     r#type: String,
     page: String,
     created_at: NaiveDateTime,
+    origin: String,
 }
 
 async fn post(database: &Database, github: &GitHub, counts: &mut Counts) -> Result<(), String> {
     let pending: Vec<Pending> = database
         .query(
-            "SELECT id, description, type, page, created_at FROM issue_reports \
+            "SELECT id, description, type, page, created_at, origin FROM issue_reports \
              WHERE status = 'new' AND github_issue_number IS NULL \
              ORDER BY created_at, id LIMIT ?1",
             &params![MAX_POSTS],
         )
         .map_err(self::database)?;
+    let mut labels_checked = false;
     for row in pending {
         let filed = row
             .created_at
@@ -125,12 +137,27 @@ async fn post(database: &Database, github: &GitHub, counts: &mut Counts) -> Resu
             page: &row.page,
             description: &row.description,
             filed: &filed,
+            assistant: row.origin == "mcp",
         };
+        let mut labels = vec![LABEL.to_owned(), row.r#type.clone()];
+        if report.assistant && !labels_checked {
+            // Without these labels on the new issue, the issue-fix workflow
+            // would start on it. GitHub drops a label that does not exist,
+            // so the job checks first and posts nothing without them.
+            github.require_label(ASSISTANT_LABEL).await?;
+            github.require_label(NEEDS_OWNER_LABEL).await?;
+            labels_checked = true;
+        }
+        if report.assistant {
+            // needs-owner: the issue-fix workflow runs on such an issue only
+            // after the owner replies to it.
+            labels.extend([ASSISTANT_LABEL.to_owned(), NEEDS_OWNER_LABEL.to_owned()]);
+        }
         let issue = github
             .create_issue(&NewIssue {
                 title: format::title(&report),
                 body: format::body(&report),
-                labels: vec![LABEL.to_owned(), row.r#type.clone()],
+                labels,
             })
             .await?;
         database
@@ -140,6 +167,19 @@ async fn post(database: &Database, github: &GitHub, counts: &mut Counts) -> Resu
             )
             .map_err(self::database)?;
         counts.posted += 1;
+        if report.assistant
+            && !issue
+                .labels
+                .iter()
+                .any(|label| label.name == ASSISTANT_LABEL)
+        {
+            return Err(format!(
+                "GitHub did not set the label {ASSISTANT_LABEL} on issue {}. Close the issue \
+                 before the issue-fix workflow acts on it, and give the token permission to set \
+                 the label",
+                issue.number
+            ));
+        }
         if !issue.labels.iter().any(|label| label.name == LABEL) {
             return Err(format!(
                 "GitHub did not set the label {LABEL} on issue {}. Create the label in the repo, \
@@ -286,6 +326,59 @@ mod tests {
         assert_eq!(body["posted"], 1);
         assert_eq!(report(&state, 5).await.1, Some(4));
         assert_eq!(posts(&fake), 4);
+    }
+
+    #[tokio::test]
+    async fn a_report_from_an_mcp_tool_waits_for_the_owner() {
+        let fake = FakeGitHub::start(true).await;
+        let state = state_with(&fake).await;
+        add_report(&state, 1, "2026-10-01 09:00:00", "new", None).await;
+        state
+            .database
+            .execute("UPDATE issue_reports SET origin = 'mcp' WHERE id = 1", &[])
+            .unwrap();
+
+        let body = run_issue_sync(&state).await.unwrap().0;
+        assert_eq!(body["posted"], 1);
+        let issue = fake.world.lock().unwrap().issues[0].clone();
+        assert_eq!(
+            issue["labels"],
+            serde_json::json!([
+                {"name": "from-app"},
+                {"name": "bug"},
+                {"name": "from-assistant"},
+                {"name": "needs-owner"}
+            ])
+        );
+        assert!(
+            issue["body"]
+                .as_str()
+                .unwrap()
+                .contains("**Filed by:** an assistant")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_report_from_an_mcp_tool_is_not_posted_without_its_labels() {
+        let fake = FakeGitHub::start(true).await;
+        fake.world.lock().unwrap().missing_labels = vec!["from-assistant".into()];
+        let state = state_with(&fake).await;
+        add_report(&state, 1, "2026-10-01 09:00:00", "new", None).await;
+        state
+            .database
+            .execute("UPDATE issue_reports SET origin = 'mcp' WHERE id = 1", &[])
+            .unwrap();
+
+        let failure = run_issue_sync(&state).await.unwrap_err();
+        assert!(
+            failure
+                .message()
+                .contains("The repo has no label from-assistant"),
+            "{}",
+            failure.message()
+        );
+        assert_eq!(posts(&fake), 0);
+        assert_eq!(report(&state, 1).await.1, None);
     }
 
     #[tokio::test]

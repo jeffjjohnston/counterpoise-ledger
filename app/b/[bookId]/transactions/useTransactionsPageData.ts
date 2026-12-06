@@ -23,6 +23,38 @@ import type {
 } from "@/types";
 
 const PAGE_SIZE = 50;
+/** A restored register loads at most this many rows in its first request. */
+const MAX_RESTORED_ROWS = 500;
+
+/**
+ * Where the user was in one register view (book, account, filters): the
+ * rows loaded and the scroll offset. It is kept in sessionStorage when the
+ * view goes (another account, another page, a reload), and the next mount of
+ * the same view loads that many rows and scrolls back. The inner scroll
+ * container is not one that the router's ScrollRestoration restores.
+ */
+type SavedView = { count: number; scrollTop: number };
+const viewStorageKey = (contextKey: string) => `registerView:${contextKey}`;
+
+function readView(contextKey: string): SavedView | null {
+  try {
+    const value: unknown = JSON.parse(sessionStorage.getItem(viewStorageKey(contextKey)) ?? "null");
+    if (!value || typeof value !== "object") return null;
+    const { count, scrollTop } = value as Record<string, unknown>;
+    if (typeof count !== "number" || typeof scrollTop !== "number" || count < 1 || scrollTop < 0) return null;
+    return { count: Math.min(Math.ceil(count), MAX_RESTORED_ROWS), scrollTop };
+  } catch {
+    return null;
+  }
+}
+
+function writeView(contextKey: string, view: SavedView) {
+  try {
+    sessionStorage.setItem(viewStorageKey(contextKey), JSON.stringify(view));
+  } catch {
+    // Storage may be unavailable; the view then starts at the top.
+  }
+}
 // Covers the usual 250 ms server + 100 ms browser notification windows.
 const REFRESH_COALESCE_MS = 400;
 
@@ -34,6 +66,12 @@ export interface UseTransactionsPageDataArgs {
   selectedPayeeId: number | null;
   showUpcoming: boolean;
   scrollTransactionsToTop: () => void;
+  /**
+   * The scroll offset of the register, for the saved view: `read` gives the
+   * last offset (from a ref, so it works while the page unmounts), and
+   * `restore` scrolls to one after the rows render.
+   */
+  scrollPosition?: { read: () => number; restore: (top: number) => void };
   ensureIdRef: RefObject<number | null>;
   deferBackgroundRefresh?: boolean;
 }
@@ -75,12 +113,18 @@ export interface UseTransactionsPageDataResult {
 
 type PageContext = Parameters<UseTransactionsPageDataResult["fetchTransactionsPage"]>[2];
 type PageResponse = { transactions?: TransactionWithSplits[]; startingBalance?: number; totalCount?: number };
-type RefreshRequest = { showLoading: boolean; ensureId?: number | null; background: boolean; immediate?: boolean };
+type RefreshRequest = {
+  showLoading: boolean; ensureId?: number | null; background: boolean; immediate?: boolean;
+  /** A restored view: the rows to load and the offset to scroll back to. */
+  restore?: SavedView;
+};
 type RefreshContext = Pick<UseTransactionsPageDataArgs,
   "bookId" | "accountId" | "startDate" | "endDate" | "selectedPayeeId" | "showUpcoming">;
 type RefreshScope = {
   key: string; active: boolean; paused: boolean; running: boolean; loadingPage: boolean;
   loadedCount: number; pending: RefreshRequest | null; controller: AbortController;
+  /** True once a snapshot is on the screen: only then is the view worth saving. */
+  shown?: boolean;
   promise: Promise<void>; frame?: number;
   wait?: { timer: ReturnType<typeof setTimeout>; resume: () => void };
 };
@@ -131,7 +175,10 @@ async function fetchRefreshSnapshot(context: RefreshContext, request: RefreshReq
   const selected = accounts.find((a) => a.id === accountId);
   const investment = selected?.type === "asset" && selected.subtype === "investment";
   const cashId = investment ? accounts.find((a) => a.parentId === accountId && a.isInvestmentCash)?.id ?? null : null;
-  const params = pageParams(0, request.background ? Math.max(PAGE_SIZE, loadedCount) : PAGE_SIZE, {
+  const limit = request.background
+    ? Math.max(PAGE_SIZE, loadedCount)
+    : Math.max(PAGE_SIZE, request.restore?.count ?? PAGE_SIZE);
+  const params = pageParams(0, limit, {
     selectedAccountId: accountId, isInvestmentAccount: investment,
     investmentCashAccountId: cashId, startDate, endDate, selectedPayeeId, ensureId: request.ensureId,
   });
@@ -164,7 +211,7 @@ function preferredAccountId(accounts: AccountWithBalance[], bookId: string): num
 
 export function useTransactionsPageData(args: UseTransactionsPageDataArgs): UseTransactionsPageDataResult {
   const { bookId, accountId, startDate, endDate, selectedPayeeId, showUpcoming,
-    scrollTransactionsToTop, ensureIdRef, deferBackgroundRefresh = false } = args;
+    scrollTransactionsToTop, scrollPosition, ensureIdRef, deferBackgroundRefresh = false } = args;
   const toast = useToast();
   const router = useRouter();
   // Refs hold the callbacks, because a caller can pass a new identity on each
@@ -173,11 +220,13 @@ export function useTransactionsPageData(args: UseTransactionsPageDataArgs): UseT
   const routerRef = useRef(router);
   const toastRef = useRef(toast);
   const scrollRef = useRef(scrollTransactionsToTop);
+  const positionRef = useRef(scrollPosition);
   useEffect(() => {
     routerRef.current = router;
     toastRef.current = toast;
     scrollRef.current = scrollTransactionsToTop;
-  }, [router, toast, scrollTransactionsToTop]);
+    positionRef.current = scrollPosition;
+  }, [router, toast, scrollTransactionsToTop, scrollPosition]);
   const [accounts, setAccounts] = useState<AccountWithBalance[]>([]);
   const [payees, setPayees] = useState<Array<{ id: number; name: string }>>([]);
   const [transactions, setTransactions] = useState<TransactionWithSplits[]>([]);
@@ -255,8 +304,14 @@ export function useTransactionsPageData(args: UseTransactionsPageDataArgs): UseT
             }
             applySnapshot(snapshot);
             scope.loadedCount = snapshot.transactions.length;
+            scope.shown = true;
             if (!request.background) {
-              scope.frame = requestAnimationFrame(() => { if (scope.active) scrollRef.current(); });
+              const restore = request.restore;
+              scope.frame = requestAnimationFrame(() => {
+                if (!scope.active) return;
+                if (restore) positionRef.current?.restore(restore.scrollTop);
+                else scrollRef.current();
+              });
             }
           } catch {
             if (scope.active) {
@@ -285,6 +340,7 @@ export function useTransactionsPageData(args: UseTransactionsPageDataArgs): UseT
       ensureId: request.ensureId ?? previous?.ensureId,
       background: request.background && (previous?.background ?? true),
       immediate: request.immediate || previous?.immediate,
+      restore: request.restore ?? previous?.restore,
     };
     return drain();
   }, [contextKey, drain]);
@@ -301,11 +357,25 @@ export function useTransactionsPageData(args: UseTransactionsPageDataArgs): UseT
     const showLoading = initialLoad.current;
     const ensureId = ensureIdRef.current;
     ensureIdRef.current = null;
+    // A link to one transaction (a highlight) scrolls to it, not back; a
+    // caller without a scroll position has nothing to restore.
+    const restore = ensureId || !positionRef.current ? undefined : readView(contextKey) ?? undefined;
     setTransactionsLoading(true);
     setTransactions([]); setProjectedTransactions([]); setPlaidPendingTransactions([]);
     setStartingBalance(0); setTotalCount(0);
-    void enqueue({ showLoading, ensureId, background: false, immediate: true });
+    void enqueue({ showLoading, ensureId, background: false, immediate: true, restore });
+    const save = () => {
+      // Only a view that showed a snapshot. A scope that ends before its
+      // first answer (a StrictMode replay, a leave or reload during the
+      // load) keeps the view that is stored.
+      if (positionRef.current && scope.shown && scope.loadedCount > 0) {
+        writeView(contextKey, { count: scope.loadedCount, scrollTop: positionRef.current?.read() ?? 0 });
+      }
+    };
+    window.addEventListener("pagehide", save);
     return () => {
+      window.removeEventListener("pagehide", save);
+      save();
       scope.active = false; scope.pending = null;
       scope.controller.abort();
       if (scope.wait) {

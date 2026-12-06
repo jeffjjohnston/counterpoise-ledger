@@ -1,14 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useLiveReload } from "@/components/BookChangesProvider";
+import { useCallback, useState } from "react";
 import { AreaChart } from "@/components/charts/AreaChart";
 import { ChartCard } from "@/components/charts/ChartCard";
 import { ChartLegend } from "@/components/charts/ChartLegend";
 import { LineChart } from "@/components/charts/LineChart";
 import { RangeGroup } from "@/components/charts/RangeGroup";
 import { useIsMobile } from "@/hooks/useIsMobile";
-import { useLatestRequest } from "@/hooks/useLatestRequest";
+import { useBookResource } from "@/hooks/useBookResource";
 import { apiGet } from "@/lib/api-client";
 import { type ChartRange, rangeStart } from "@/lib/chart-range";
 import {
@@ -33,7 +32,7 @@ const VIEWS: { view: View; label: string }[] = [
   { view: "group", label: "By group" },
 ];
 
-/** The response, with the view that asked for it. A response of the other view is not drawn. */
+/** The response, with the view that asked for it. */
 type Loaded =
   | { view: "total"; points: NetWorthPoint[] }
   | { view: "group"; groups: NetWorthGroup[]; points: GroupedNetWorthPoint[] };
@@ -137,21 +136,16 @@ function GroupChart({ chart, height }: { chart: NetWorthGroupChart; height: numb
   );
 }
 
-/** The chart and its states. It mounts only while the card shows the chart, so a hidden chart sends no request. */
+/**
+ * The chart and its states. It mounts only while the card shows the chart, so a hidden chart sends no request.
+ * The card gives it a new key for each book, range and view. The chart then starts again with the placeholder,
+ * and does not show the points of the old range or view while the new points load.
+ */
 function NetWorthChart({ bookId, range, view }: { bookId: string; range: ChartRange; view: View }) {
-  const [loaded, setLoaded] = useState<Loaded | null>(null);
-  const [failed, setFailed] = useState(false);
   const isMobile = useIsMobile();
   const height = isMobile ? 160 : 200;
-  // A live update can start a reload while another is in flight, and a new
-  // range or view starts a new request. Only the latest request may publish.
-  const nextRequest = useLatestRequest();
-  // Whether the chart shows data for this book, range and view. A failed
-  // background reload then keeps the chart on the screen.
-  const shown = useRef(false);
 
-  const load = useCallback(() => {
-    const isLatest = nextRequest();
+  const load = useCallback(async (): Promise<Loaded> => {
     // The end date is the browser-local date, as the other dashboard requests use.
     // Without it, the server uses the date in its own TZ.
     const today = new Date();
@@ -161,32 +155,24 @@ function NetWorthChart({ bookId, range, view }: { bookId: string; range: ChartRa
     params.set("endDate", toDateString(today));
     if (view === "group") params.set("groupBy", "account");
     // Only a groupBy=account response has `groups`. The total view reads `points` only.
-    apiGet<{ groups: NetWorthGroup[]; points: GroupedNetWorthPoint[] }>(`/api/b/${bookId}/reports/net-worth-history?${params}`)
-      .then((data) => {
-        if (!isLatest()) return;
-        setLoaded(view === "group" ? { view, groups: data.groups, points: data.points } : { view, points: data.points });
-        setFailed(false);
-        shown.current = true;
-      })
-      .catch(() => {
-        if (isLatest() && !shown.current) setFailed(true);
-      });
-  }, [bookId, range, view, nextRequest]);
+    const data = await apiGet<{ groups: NetWorthGroup[]; points: GroupedNetWorthPoint[] }>(
+      `/api/b/${bookId}/reports/net-worth-history?${params}`,
+    );
+    return view === "group" ? { view, groups: data.groups, points: data.points } : { view, points: data.points };
+  }, [bookId, range, view]);
+  // A reload after a change by another client keeps the chart on the screen
+  // until the new points come. A failed reload keeps the chart and shows no
+  // toast: each change that reloads the chart also reloads the dashboard,
+  // which shows a toast when its own reload fails.
+  const { data: loaded, error } = useBookResource<Loaded | null>({
+    initial: null,
+    load,
+    tables: NET_WORTH_TABLES,
+    loadError: "Could not load net worth history.",
+  });
 
-  useEffect(() => {
-    shown.current = false;
-    setLoaded(null);
-    setFailed(false);
-    load();
-  }, [load]);
-
-  // Another client changed the book. The reload keeps the chart on the
-  // screen until the new points come.
-  useLiveReload(NET_WORTH_TABLES, load);
-
-  if (failed) return <p className="text-sm text-fg-danger">Could not load net worth history.</p>;
-  // On the first render after a view change, the state still holds the response of the other view.
-  if (loaded === null || loaded.view !== view) {
+  if (error) return <p className="text-sm text-fg-danger">{error}</p>;
+  if (loaded === null) {
     return <div data-testid="net-worth-placeholder" className="animate-pulse rounded bg-surface-tertiary" style={{ height }} />;
   }
   const notEnough = <p className="text-sm text-fg-tertiary">Not enough history to chart yet.</p>;
@@ -213,7 +199,7 @@ export function NetWorthCard({ bookId }: { bookId: string }) {
         </>
       )}
     >
-      <NetWorthChart bookId={bookId} range={range} view={view} />
+      <NetWorthChart key={`${bookId}|${range}|${view}`} bookId={bookId} range={range} view={view} />
     </ChartCard>
   );
 }

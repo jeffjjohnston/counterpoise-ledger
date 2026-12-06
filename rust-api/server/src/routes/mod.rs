@@ -20,6 +20,7 @@ pub(crate) mod search;
 pub(crate) mod securities;
 pub(crate) mod security_prices;
 // The native socket. A Durable Object serves the path with its own API.
+mod record_changes;
 #[cfg(feature = "native")]
 pub(crate) mod socket;
 pub(crate) mod sync;
@@ -51,11 +52,12 @@ use self::{
     issue_reports::{create_report, delete_report, list_reports, update_report},
     members::{add_member, change_member, list_members, remove_member},
     net_worth::net_worth_history,
-    payees::{create_payee, delete_payee, get_payee, last_account, list_payees},
+    payees::{create_payee, delete_payee, get_payee, last_account, list_payees, update_payee},
     plaid_link::{check_link_session, create_link_session},
     plaid_sync::sync_now,
     realized_gains::realized_gains,
     reconcile::{book_queue, link_queue, resolve_route},
+    record_changes::list_record_changes,
     recurring::{
         create_rule, delete_rule, get_rule, list_rules, process_rules, projected,
         rule_transactions, update_rule,
@@ -219,6 +221,7 @@ pub(crate) fn table() -> Vec<Route> {
         GET "/api/b/[bookId]/payees" "payees.list" => list_payees,
         POST "/api/b/[bookId]/payees" "payees.create" => create_payee,
         GET "/api/b/[bookId]/payees/[id]" "payees.get" => get_payee,
+        PATCH "/api/b/[bookId]/payees/[id]" "payees.update" => update_payee,
         DELETE "/api/b/[bookId]/payees/[id]" "payees.delete" => delete_payee,
         GET "/api/b/[bookId]/payees/[id]/last-account" "payees.lastaccount" => last_account,
         GET "/api/b/[bookId]/payees/[id]/entry-patterns" "entrysuggestion.patterns" => get_entry_patterns,
@@ -248,6 +251,7 @@ pub(crate) fn table() -> Vec<Route> {
         GET "/api/b/[bookId]/transactions" "transactions.list" => list_transactions,
         POST "/api/b/[bookId]/transactions" "transactions.create" => create_transaction,
         GET "/api/b/[bookId]/transactions/changes" "transactions.changes" => list_transaction_changes,
+        GET "/api/b/[bookId]/records/changes" "records.changes" => list_record_changes,
         GET "/api/b/[bookId]/transactions/[id]" "transactions.get" => get_transaction,
         PUT "/api/b/[bookId]/transactions/[id]" "transactions.update" => update_transaction,
         DELETE "/api/b/[bookId]/transactions/[id]" "transactions.delete" => delete_transaction,
@@ -325,6 +329,14 @@ pub(crate) fn routes() -> Router<AppState> {
             .route(
                 "/api/auth/access-handoff",
                 get(access_handoff::access_handoff),
+            )
+            .route(
+                access_handoff::HTTPS_CALLBACK,
+                get(access_handoff::access_handoff_done),
+            )
+            .route(
+                "/.well-known/apple-app-site-association",
+                get(access_handoff::apple_app_site_association),
             )
             .route(
                 "/api/b/{book_id}/webmcp",

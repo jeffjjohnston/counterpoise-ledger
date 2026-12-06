@@ -169,7 +169,7 @@ in-app flow is the default.
 
 ## Sync Trigger Points
 - **Manual**: POST `/api/b/[bookId]/sync/tokens/[id]/sync` — syncs a single token on demand. Sync is always per token: there is **no** per-account sync route. `DELETE` on that same path clears the token's staged sync data (the reset; see "The connection lease and the cursor"). The only route under `sync/accounts/[id]/` is `reconcile`
-- **Scheduled**: the server syncs all tokens with linked accounts every 6 hours (12am, 6am, 12pm, 6pm, in `TZ`; `rust-api/server/src/scheduler/mod.rs`). The scheduled run syncs three tokens per step, in ID order, and keeps the last ID in its slot's cursor (`job_slots`), so one step fits in a Workers alarm. GET `/api/cron/plaid-sync` runs the same job now, every token in one call, and requires the `CRON_SECRET` bearer token. **Tokens with `isDemo = true` are excluded**, and `sync_token()` refuses them outright. The seed gives a demo book a Plaid connection with a synthetic access token so the Sync page has something to show; it is linked to a liability account exactly like a real connection, so nothing but that column tells them apart. Without the exclusion, every demo book makes a guaranteed-failing call to Plaid every six hours and writes the rejection to `lastError`, which the Sync page renders as "Last sync failed". The guard in `sync_locked()` runs *before* the step that writes `lastError` for that reason: a demo connection must not be recorded as a broken one.
+- **Scheduled**: the server syncs all tokens with linked accounts every 6 hours (12am, 6am, 12pm, 6pm, in `TZ`; `rust-api/server/src/scheduler/mod.rs`). The scheduled run syncs three tokens per step, in ID order, and keeps the last ID in its slot's cursor (`job_slots`), so one step fits in a Workers alarm. The cursor also counts the failed and the found connections (`<id>:<failed>:<found>`), so the last step can report the whole run: the job status records a failure when each connection failed (a bad Plaid secret, or Plaid is down), and a detail such as "1 of 4 bank connections failed to sync" when some failed. Each connection keeps its own error in `last_error`. GET `/api/cron/plaid-sync` runs the same job now, every token in one call, and requires the `CRON_SECRET` bearer token. **Tokens with `isDemo = true` are excluded**, and `sync_token()` refuses them outright. The seed gives a demo book a Plaid connection with a synthetic access token so the Sync page has something to show; it is linked to a liability account exactly like a real connection, so nothing but that column tells them apart. Without the exclusion, every demo book makes a guaranteed-failing call to Plaid every six hours and writes the rejection to `lastError`, which the Sync page renders as "Last sync failed". The guard in `sync_locked()` runs *before* the step that writes `lastError` for that reason: a demo connection must not be recorded as a broken one.
 
 ## The connection lease and the cursor
 
@@ -198,6 +198,34 @@ and the staged rows together:
   The rows that it staged stay; the next sync fetches from the stored cursor
   and stages them again (the upsert makes that safe). The cron counts the
   409 as skipped.
+
+**A new mapping fetches the recent rows of its account again.** The cursor
+belongs to the connection, not to one bank account. A sync drops the rows of
+an account that has no mapping, and still moves the cursor past them. Thus an
+account that the owner maps later would never get the rows that Plaid sent
+before the mapping. `PUT sync/tokens/[id]/accounts` sets
+`plaid_accounts.backfill_pending` (migration 0027) when it maps an account
+that had no mapping. A move of a mapping to another Counterpoise account sets
+nothing: the staged rows belong to the bank account, so no row is lost. The
+next sync that is not an initial sync then:
+
+1. fetches the connection from the start (no cursor), before the pages from
+   the stored cursor, and drops the cursor of that fetch;
+2. keeps the rows of the flagged accounts only, with the window and the
+   pending rule of an initial sync (`INITIAL_SYNC_DAYS`, posted rows only);
+3. inserts each such row that the link does not have yet
+   (`stage_backfilled()`, `ON CONFLICT DO NOTHING`). A row that is already
+   staged keeps its values, its status and its flag, and the rows of the
+   other accounts are not touched. A re-add would clear a review flag;
+4. applies the pages from the stored cursor as usual, so a later change
+   applies over the backfill;
+5. clears the flags of those accounts in the transaction that saves the
+   cursor. If the cursor compare fails, the flags stay, and the next sync
+   fetches again. The insert does nothing for a row that is already there,
+   so each bank row is staged one time.
+
+An initial sync (no stored cursor) fetches from the start for every account,
+so it needs no second fetch, and it clears every flag.
 
 **An edit that changes the Item resets the cursor.** A cursor belongs to
 one Plaid Item. `PUT sync/tokens/[id]` sets `sync_cursor` to NULL when the
@@ -446,10 +474,19 @@ cipher (XChaCha20-Poly1305, pure Rust, so it also builds for wasm32), and
   the same reason, so no Item is made at Plaid that the server could not keep.
   A reconnect (update mode) writes no token, so it works without a key. If the
   seal fails after the public-token exchange, the Item is removed at Plaid.
+- **A ciphertext is bound to its row.** Format v2 (the text starts with
+  `v2:`) puts the row's `book_id` and `item_id` in the associated data, so
+  `seal_token()` and `open_token()` take a `Binding`. A ciphertext copied into
+  another row does not open. A write that changes `item_id` without a new
+  token seals the kept token again for the new Item (`update_token` in
+  `routes/sync.rs`). A v1 row (one constant as the associated data) still
+  opens. A build from before v2 cannot open a v2 row, so after the release
+  that brought v2, roll forward and not back.
 - **The startup step** (`prepare()`, after the migrations) refuses a file whose
   rows name a key that neither `PLAID_TOKEN_KEY` nor `PLAID_TOKEN_KEY_PREVIOUS`
-  holds. With a key set, it then seals every plaintext row and every row under a
-  previous key with the current key, in one transaction. Without a key it
+  holds. With a key set, it then seals every plaintext row, every row under a
+  previous key and every v1 row with the current key as v2, in one transaction.
+  A row that does not open stops the start and changes nothing. Without a key it
   changes nothing and logs a warning for each start while real connections are
   plaintext. The stdio MCP process runs only the refusal (`check()`).
 - **Backups and dumps carry the ciphertext.** Restoring one needs the key that

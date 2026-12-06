@@ -80,18 +80,17 @@ test.describe("transaction CRUD", () => {
     // Payee - exact match, so the filter popover's "Any payee" box can never win
     await page.getByPlaceholder("Payee", { exact: true }).fill("New Store");
 
-    // From Account - click to focus (opens dropdown), type to filter, click matching button
+    // From Account - click to focus (opens the list), type to filter, click the option
     const fromInput = page.getByPlaceholder("From...");
     await fromInput.click();
     await fromInput.fill("Checking");
-    // The dropdown items are <button> elements; find one with "Checking" text inside the autocomplete dropdown
-    await page.locator("button").filter({ hasText: /^Checking$/ }).first().click();
+    await page.getByRole("option").filter({ hasText: /^Checking$/ }).first().click();
 
     // To Account
     const toInput = page.getByPlaceholder("To...");
     await toInput.click();
     await toInput.fill("Groceries");
-    await page.locator("button").filter({ hasText: /^Groceries$/ }).first().click();
+    await page.getByRole("option").filter({ hasText: /^Groceries$/ }).first().click();
 
     // Amount
     await page.getByLabel("Amount").fill("42.50");
@@ -156,10 +155,16 @@ test.describe("transaction CRUD", () => {
     await page.getByRole("table", { name: "Transactions" }).locator("tbody tr").filter({ hasText: payeeName }).first().click();
     await expect(page.getByRole("heading", { name: "Edit Transaction", level: 2 })).toBeVisible();
 
-    page.on("dialog", (dialog) => dialog.accept());
     await page.getByRole("button", { name: "Delete" }).click();
+    await page.getByRole("dialog", { name: "Delete transaction?" }).getByRole("button", { name: "Delete" }).click();
 
     await expect(page.getByRole("table", { name: "Transactions" }).locator("tbody tr").filter({ hasText: payeeName })).toHaveCount(0, {
+      timeout: 10000,
+    });
+
+    // Undo in the toast makes the transaction again.
+    await page.getByRole("button", { name: "Undo" }).click();
+    await expect(page.getByRole("table", { name: "Transactions" }).locator("tbody tr").filter({ hasText: payeeName })).toHaveCount(1, {
       timeout: 10000,
     });
   });

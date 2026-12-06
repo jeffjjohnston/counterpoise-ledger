@@ -435,11 +435,11 @@ export default function SecurityDetailPage() {
     try {
       await fetchPriceHistory(priceHistory.length, true);
     } catch (fetchError) {
-      console.error("Error loading additional prices:", fetchError);
+      toast.error(toMessage(fetchError, "Failed to load more prices"));
     } finally {
       setLoadingMorePrices(false);
     }
-  }, [fetchPriceHistory, hasMorePrices, loadingMorePrices, priceHistory.length]);
+  }, [fetchPriceHistory, hasMorePrices, loadingMorePrices, priceHistory.length, toast]);
 
   const handleLoadMoreSplits = useCallback(async () => {
     if (loadingMoreSplits || !hasMoreSplits) {
@@ -450,11 +450,11 @@ export default function SecurityDetailPage() {
     try {
       await fetchSplits(splits.length, true);
     } catch (fetchError) {
-      console.error("Error loading additional splits:", fetchError);
+      toast.error(toMessage(fetchError, "Failed to load more transactions"));
     } finally {
       setLoadingMoreSplits(false);
     }
-  }, [fetchSplits, hasMoreSplits, loadingMoreSplits, splits.length]);
+  }, [fetchSplits, hasMoreSplits, loadingMoreSplits, splits.length, toast]);
 
   useEffect(() => {
     if (

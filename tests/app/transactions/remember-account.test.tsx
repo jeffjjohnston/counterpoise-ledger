@@ -85,6 +85,9 @@ vi.mock("@/components/transactions/InvestmentPositionsSection", () => ({
 }));
 
 vi.mock("@/components/ui/Modal", () => ({
+  // The controls call it to report a pick; the mock has no dialog to tell.
+  useMarkModalTouched: () => () => {},
+  isModalOpen: () => false,
   Modal: ({ children }: { children: React.ReactNode }) => (
     <div data-testid="modal">{children}</div>
   ),

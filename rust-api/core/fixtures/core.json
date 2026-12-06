@@ -5574,7 +5574,7 @@
           "interval": 1
         }
       },
-      "expected": "2025-03-01"
+      "expected": "2025-02-28"
     },
     {
       "name": "initial yearly leap",
@@ -5879,7 +5879,7 @@
           "interval": 1
         }
       },
-      "expected": "2025-03-01"
+      "expected": "2025-02-28"
     },
     {
       "name": "initial edge yearly leap",
@@ -6579,7 +6579,7 @@
           "interval": 1
         }
       },
-      "expected": "2025-03-01"
+      "expected": "2025-02-28"
     },
     {
       "name": "next matrix 2025-12-31/daily2",

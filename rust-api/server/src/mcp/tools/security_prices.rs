@@ -128,6 +128,9 @@ pub(super) async fn tiingo(
         .get("symbols")
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice);
+    if symbols.len() > crate::tiingo::MAX_SYMBOLS {
+        return Err(fail(crate::routes::security_prices::TOO_MANY_SYMBOLS).into());
+    }
     let (prices, errors) = tiingo
         .fetch_latest_prices(symbols, 8)
         .await

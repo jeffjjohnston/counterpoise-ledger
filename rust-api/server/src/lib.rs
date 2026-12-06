@@ -5,6 +5,7 @@
 // Without `native` the Worker crate calls only part of the server so far.
 #![cfg_attr(not(feature = "native"), allow(dead_code, unused_imports))]
 
+mod age;
 mod api_key_cache;
 mod auth;
 mod body;
@@ -14,6 +15,7 @@ mod book_scope;
 mod client_ip;
 mod compression;
 mod config;
+mod credential_limits;
 mod cron_auth;
 mod db_scope;
 mod entry_patterns;
@@ -22,6 +24,7 @@ mod health_probe;
 pub mod hosted;
 #[cfg(test)]
 mod http_contract_tests;
+mod idempotency;
 mod issue_sync;
 mod leases;
 mod mcp;
@@ -206,7 +209,12 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     if scheduler::enabled() {
         scheduler::start(state.clone());
     }
-    let api = routes().with_state(state);
+    let api = routes()
+        .with_state(state.clone())
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            idempotency::layer,
+        ));
     let app = match &config.static_dir {
         Some(dir) => {
             static_pages::check(dir)?;

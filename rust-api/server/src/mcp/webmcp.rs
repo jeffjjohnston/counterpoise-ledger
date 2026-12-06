@@ -44,10 +44,10 @@ const FAILURE: &str = "Tool execution failed";
 /// Budget: the registry is measured as a whole. A browser build sums every
 /// descriptor's name, title, description, input schema, and annotations. It
 /// rejects the whole registry past 65,536 bytes and disables WebMCP for the
-/// page, with an error that names no limit. All 63 tools together exceed
+/// page, with an error that names no limit. The complete tool list exceeds
 /// that limit. Excluding the tools below keeps every remaining tool at full
 /// fidelity. This is a better trade than stripping parameter documentation
-/// from all 63 tools. `tests/http/webmcp.test.ts` holds the line.
+/// from every tool. `tests/http/webmcp.test.ts` holds the line.
 const WEB_EXCLUDED_TOOLS: &[&str] = &[
     "list_books",
     "create_book",

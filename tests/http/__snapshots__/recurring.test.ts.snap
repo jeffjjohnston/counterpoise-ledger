@@ -1203,7 +1203,7 @@ exports[`recurring HTTP parity > projects occurrences in an explicit window 1`] 
     "checkNumber": null,
     "createdAt": "<timestamp>",
     "createdBy": null,
-    "date": "2030-03-28",
+    "date": "2030-03-31",
     "description": "Rent",
     "id": -20001,
     "investmentSplits": [],

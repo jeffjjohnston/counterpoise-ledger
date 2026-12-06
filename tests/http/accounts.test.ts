@@ -64,7 +64,28 @@ describe("account HTTP parity", () => {
     expectShape(versionSchema, body);
     // The server reads both values from the source tree when it is built.
     // A native client compares them, so the exact values are the contract.
-    expect(body).toEqual({ version: packageVersion, apiContract: API_CONTRACT });
+    expect(body).toEqual({ version: packageVersion, apiContract: API_CONTRACT, minClientContract: 1 });
+  });
+
+  // An installed app below the server's minimum gets a clear 426 rather than
+  // a body it cannot decode.
+  it("answers 426 to a client built for a contract below the minimum", async () => {
+    const tooOld = { headers: { "x-counterpoise-contract": "0" } };
+    const refused = await client.request("/api/books", tooOld);
+    expect(refused.status).toBe(426);
+    expect(await refused.json()).toEqual({
+      error: "This version of the app is too old for the server. Update the app.",
+      code: "client_too_old",
+    });
+    // The client reads the minimum where it is not refused.
+    const version = await client.anonymous("/api/version", tooOld);
+    expect(version.status).toBe(200);
+    expect((await version.json()).minClientContract).toBe(1);
+    // A current client, no header, and a header that is not a number pass.
+    for (const value of [String(API_CONTRACT), undefined, "latest"]) {
+      const response = await client.request("/api/books", value ? { headers: { "x-counterpoise-contract": value } } : {});
+      expect(response.status, String(value)).toBe(200);
+    }
   });
 
   // Commits between releases share a version, so a deploy names its commit
@@ -75,7 +96,7 @@ describe("account HTTP parity", () => {
       const response = await fetch(`${deployed.baseUrl}/api/version`);
       const body = await response.json();
       expectShape(versionSchema, body);
-      expect(body).toEqual({ version: packageVersion, apiContract: API_CONTRACT, commit: "0123abc" });
+      expect(body).toEqual({ version: packageVersion, apiContract: API_CONTRACT, minClientContract: 1, commit: "0123abc" });
     } finally {
       await deployed.stop();
     }

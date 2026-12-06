@@ -60,7 +60,7 @@ export function contract<T = any>(name: string): Contract<T> {
 }
 
 type Operation = { responses?: Record<string, { content?: Record<string, { schema?: Node }> }> };
-const METHODS = ["get", "post", "put", "patch", "delete"] as const;
+type Method = "get" | "post" | "put" | "patch" | "delete";
 
 /**
  * Each route of the server, with a pattern for its path and its operation
@@ -80,7 +80,7 @@ const ROUTES = routes
       parameters: route.path.split("[").length - 1,
       // `[id]` takes one path segment.
       pattern: new RegExp(`^${route.path.split(/\[\w+\]/).map(escapeRegExp).join("[^/]+")}$`),
-      operation: item?.[route.method.toLowerCase() as (typeof METHODS)[number]],
+      operation: item?.[route.method.toLowerCase() as Method],
     };
   })
   .sort((a, b) => a.parameters - b.parameters);

@@ -2,6 +2,7 @@ use crate::{
     body::{NonBlank, typed_body},
     book_auth::{AccessLevel, authenticate_book},
     book_scope::{BookAccess, Write},
+    db_scope::write_transaction,
     error::{ApiError, ApiResult, error, internal_error},
     platform,
     state::AppState,
@@ -38,8 +39,7 @@ struct PayeeSummaryRow {
     transaction_count: i32,
 }
 
-/// `normalizePayeeName()`. It does not change case: "IKEA" and "Ikea" are
-/// two payees.
+/// Preserve the display spelling. Lookups compare the folded name.
 pub(crate) use ledger_core::names::normalize_payee_name as normalize_name;
 
 fn parse_limit(input: Option<&str>) -> Option<i64> {
@@ -109,7 +109,10 @@ pub(crate) async fn get_payee(
         "Failed to fetch payee",
     )
     .await?;
-    let id = payee_path_id(&raw_id, "Failed to fetch payee")?;
+    let id = payee_path_id(
+        &raw_id,
+        error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to fetch payee"),
+    )?;
     let row: Option<PayeeSummaryRow> = state
         .database
         .query_optional(
@@ -146,21 +149,17 @@ fn payee_json(row: PayeeRow) -> Value {
     })
 }
 
-/// Node validates `^\d+$`, then sends `parseInt(id, 10)` to an integer
-/// column. A value outside the int4 range makes that query fail.
-fn payee_path_id(raw: &str, failure_message: &'static str) -> Result<i32, ApiError> {
+/// GET and DELETE retain their legacy 500 on overflow. PATCH treats it as a bad ID.
+fn payee_path_id(raw: &str, overflow: ApiError) -> Result<i32, ApiError> {
     if raw.is_empty() || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(error(StatusCode::BAD_REQUEST, "Invalid payee id"));
     }
-    raw.parse::<i32>()
-        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, failure_message))
+    raw.parse::<i32>().map_err(|_| overflow)
 }
 
-// The body of `POST /api/b/{bookId}/payees`, and `CreatePayeeBody` in the API
-// contract: see `crate::body`.
 #[derive(Debug, Deserialize, ToSchema)]
-pub(crate) struct CreatePayeeBody {
-    /// The payee's name. Normalized on save: whitespace runs collapse to one space and curly quotes straighten to '. Case is NOT changed — "IKEA" and "Ikea" stay two different payees.
+pub(crate) struct PayeeNameBody {
+    /// The display name keeps its case. Whitespace runs collapse to one space and curly quotes straighten to '. Names match without letter case within a book.
     #[schema(inline)]
     name: NonBlank,
 }
@@ -175,7 +174,7 @@ pub(crate) async fn create_payee(
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
     let access = book.write()?;
-    let body: CreatePayeeBody = typed_body(&parse_json_body(&body, FAILURE)?)?;
+    let body: PayeeNameBody = typed_body(&parse_json_body(&body, FAILURE)?)?;
     let name = normalize_name(&body.name.into_string());
 
     // The form's "new payee" field treats a case variant as the same payee
@@ -242,6 +241,59 @@ pub(crate) fn create_exact(
     })
 }
 
+pub(crate) async fn update_payee(
+    State(state): State<AppState>,
+    Path((raw_book_id, raw_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult {
+    const FAILURE: &str = "Failed to rename payee";
+    let book =
+        authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
+    let access = book.write()?;
+    let id = payee_path_id(&raw_id, error(StatusCode::BAD_REQUEST, "Invalid payee id"))?;
+    let body: PayeeNameBody = typed_body(&parse_json_body(&body, FAILURE)?)?;
+    let name = normalize_name(&body.name.into_string());
+    let failed = |cause| internal_error(cause, FAILURE);
+
+    write_transaction(&state.database, FAILURE, |tx| {
+        let payee: PayeeRow = tx
+            .query_optional(
+                "SELECT id, book_id, name, created_at FROM payees WHERE book_id = ?1 AND id = ?2",
+                &params![access.book_id(), id],
+            )
+            .map_err(failed)?
+            .ok_or_else(|| error(StatusCode::NOT_FOUND, "Payee not found"))?;
+        if payee.name == name {
+            return Ok(Json(payee_json(payee)));
+        }
+        let folded = ledger_db::folds::fold(&name);
+        // The unique index covers ASCII case variants. Check the Unicode
+        // fold too, while holding the write lock against creates and renames.
+        let taken: bool = tx
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM payees WHERE book_id = ?1 AND id <> ?2
+                            AND (name_fold = ?3 OR name = ?4 COLLATE NOCASE))",
+                &params![access.book_id(), id, &folded, &name],
+            )
+            .map_err(failed)?;
+        if taken {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "A payee with this name already exists in this book",
+            ));
+        }
+        let row = tx
+            .query_row(
+                "UPDATE payees SET name = ?3, name_fold = ?4 WHERE book_id = ?1 AND id = ?2
+             RETURNING id, book_id, name, created_at",
+                &params![access.book_id(), id, name, folded],
+            )
+            .map_err(failed)?;
+        Ok(Json(payee_json(row)))
+    })
+}
+
 pub(crate) async fn delete_payee(
     State(state): State<AppState>,
     Path((raw_book_id, raw_id)): Path<(String, String)>,
@@ -250,7 +302,7 @@ pub(crate) async fn delete_payee(
     const FAILURE: &str = "Failed to delete payee";
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
-    let payee_id = payee_path_id(&raw_id, FAILURE)?;
+    let payee_id = payee_path_id(&raw_id, error(StatusCode::INTERNAL_SERVER_ERROR, FAILURE))?;
     let exists: bool = state
         .database
         .query_row(

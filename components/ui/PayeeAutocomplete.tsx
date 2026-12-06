@@ -1,6 +1,8 @@
 "use client";
 
-import { useState, useRef, useEffect, useId, forwardRef } from "react";
+import { useMarkModalTouched } from "@/components/ui/Modal";
+import { useCombobox } from "@/components/ui/useCombobox";
+import { useState, useId, forwardRef } from "react";
 import { cn } from "@/lib/utils";
 import { comparePayeeMatches } from "@/lib/payee-match";
 
@@ -41,6 +43,9 @@ type PayeeAutocompleteProps = PayeeAutocompleteIdProps | PayeeAutocompleteTextPr
 
 export const PayeeAutocomplete = forwardRef<HTMLInputElement, PayeeAutocompleteProps>(
   function PayeeAutocomplete(props, forwardedRef) {
+    // A pick from the list fires no DOM input event, so it tells an open
+    // Modal that a field changed (`confirmDiscard`).
+    const markTouched = useMarkModalTouched();
     const {
       payees,
       placeholder = "Search for a payee...",
@@ -56,23 +61,8 @@ export const PayeeAutocomplete = forwardRef<HTMLInputElement, PayeeAutocompleteP
     const isCompact = size === "compact";
 
     const [searchTerm, setSearchTerm] = useState("");
-    const [isOpen, setIsOpen] = useState(false);
-    const [highlightedIndex, setHighlightedIndex] = useState(0);
-    const internalInputRef = useRef<HTMLInputElement>(null);
-    const dropdownRef = useRef<HTMLDivElement>(null);
-    const blurTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const reactId = useId();
     const inputId = `payee-autocomplete-${reactId}`;
-
-    // Merge forwarded ref with internal ref
-    const setInputRef = (el: HTMLInputElement | null) => {
-      (internalInputRef as React.MutableRefObject<HTMLInputElement | null>).current = el;
-      if (typeof forwardedRef === "function") {
-        forwardedRef(el);
-      } else if (forwardedRef) {
-        (forwardedRef as React.MutableRefObject<HTMLInputElement | null>).current = el;
-      }
-    };
 
     // --- ID mode helpers ---
     const selectedPayee = !isTextMode ? payees.find((p) => p.id === props.value) : null;
@@ -95,28 +85,36 @@ export const PayeeAutocomplete = forwardRef<HTMLInputElement, PayeeAutocompleteP
       ? allowClear && !!props.textValue
       : allowClear && !!selectedPayee && !searchTerm;
 
-    useEffect(() => {
-      return () => {
-        if (blurTimeoutRef.current) clearTimeout(blurTimeoutRef.current);
-      };
-    }, []);
+    const handleSelect = (payee: { id: number; name: string }) => {
+      markTouched();
+      if (isTextMode) {
+        props.onTextChange(payee.name);
+      } else {
+        props.onChange(payee.id);
+      }
+    };
 
-    useEffect(() => {
-      const handleClickOutside = (event: MouseEvent) => {
-        if (
-          dropdownRef.current &&
-          !dropdownRef.current.contains(event.target as Node) &&
-          internalInputRef.current &&
-          !internalInputRef.current.contains(event.target as Node)
-        ) {
-          setIsOpen(false);
-          if (!isTextMode) setSearchTerm("");
-        }
-      };
+    // The ref callback apart: a value given to `ref` counts as a ref, and
+    // the rest of the result is read while the component renders.
+    const { setInputElement, ...combobox } = useCombobox({
+      items: filteredPayees,
+      onSelect: handleSelect,
+      // A search in ID mode ends with the list; the field shows the payee.
+      onClose: () => {
+        if (!isTextMode) setSearchTerm("");
+      },
+    });
+    const { isOpen } = combobox;
 
-      document.addEventListener("mousedown", handleClickOutside);
-      return () => document.removeEventListener("mousedown", handleClickOutside);
-    }, [isTextMode]);
+    // Merge the forwarded ref with the combobox's ref.
+    const setInputRef = (el: HTMLInputElement | null) => {
+      setInputElement(el);
+      if (typeof forwardedRef === "function") {
+        forwardedRef(el);
+      } else if (forwardedRef) {
+        forwardedRef.current = el;
+      }
+    };
 
     const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
       const val = e.target.value;
@@ -125,62 +123,17 @@ export const PayeeAutocomplete = forwardRef<HTMLInputElement, PayeeAutocompleteP
       } else {
         setSearchTerm(val);
       }
-      setIsOpen(true);
-      setHighlightedIndex(0);
-    };
-
-    const handleSelect = (payee: { id: number; name: string }) => {
-      if (isTextMode) {
-        props.onTextChange(payee.name);
-      } else {
-        props.onChange(payee.id);
-        setSearchTerm("");
-      }
-      setIsOpen(false);
+      combobox.open();
+      combobox.setHighlightedIndex(0);
     };
 
     const handleClear = () => {
+      markTouched();
       if (isTextMode) {
         props.onTextChange("");
       } else {
         props.onChange(null);
         setSearchTerm("");
-      }
-    };
-
-    const handleKeyDown = (e: React.KeyboardEvent) => {
-      if (!isOpen && e.key !== "Escape") {
-        setIsOpen(true);
-        return;
-      }
-
-      switch (e.key) {
-        case "ArrowDown":
-          e.preventDefault();
-          setHighlightedIndex((prev) =>
-            prev < filteredPayees.length - 1 ? prev + 1 : prev
-          );
-          break;
-        case "ArrowUp":
-          e.preventDefault();
-          setHighlightedIndex((prev) => (prev > 0 ? prev - 1 : 0));
-          break;
-        case "Enter":
-          if (e.metaKey || e.ctrlKey) {
-            setIsOpen(false);
-            if (!isTextMode) setSearchTerm("");
-            return; // Let event propagate to form handler
-          }
-          e.preventDefault();
-          if (filteredPayees[highlightedIndex]) {
-            handleSelect(filteredPayees[highlightedIndex]);
-          }
-          break;
-        case "Escape":
-          e.preventDefault();
-          setIsOpen(false);
-          if (!isTextMode) setSearchTerm("");
-          break;
       }
     };
 
@@ -218,35 +171,21 @@ export const PayeeAutocomplete = forwardRef<HTMLInputElement, PayeeAutocompleteP
             autoComplete="off"
             spellCheck={false}
             value={inputValue}
+            {...combobox.inputProps}
             onChange={handleInputChange}
-            onFocus={() => {
-              if (blurTimeoutRef.current) {
-                clearTimeout(blurTimeoutRef.current);
-                blurTimeoutRef.current = null;
-              }
-              setIsOpen(true);
-            }}
-            onBlur={() => {
-              // Delay closing to allow click events on dropdown items to fire
-              blurTimeoutRef.current = setTimeout(() => {
-                blurTimeoutRef.current = null;
-                setIsOpen(false);
-                if (!isTextMode) setSearchTerm("");
-              }, 200);
-            }}
-            onKeyDown={handleKeyDown}
             style={{ paddingRight: showClear ? "2rem" : undefined }}
           />
           {showClear && (
             <button
               type="button"
+              aria-label={label ? `Clear ${label}` : "Clear payee"}
               className="absolute inset-y-0 right-0 flex items-center pr-2 text-fg-tertiary hover:text-fg-secondary"
               onClick={(e) => {
                 e.stopPropagation();
                 handleClear();
               }}
             >
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
               </svg>
             </button>
@@ -255,28 +194,27 @@ export const PayeeAutocomplete = forwardRef<HTMLInputElement, PayeeAutocompleteP
 
         {isOpen && filteredPayees.length > 0 && (
           <div
-            ref={dropdownRef}
+            {...combobox.listboxProps}
+            aria-label={`${label ?? "Payee"} options`}
             className={cn(
               "absolute z-50 w-full min-w-[16rem] bg-surface-elevated rounded-lg border border-border shadow-lg max-h-80 overflow-y-auto",
               dropUp ? "bottom-full mb-1" : "mt-1"
             )}
           >
             {filteredPayees.map((payee, index) => {
-              const isHighlighted = index === highlightedIndex;
+              const isHighlighted = index === combobox.highlightedIndex;
               const isSelected = !isTextMode && payee.id === props.value;
 
               return (
                 <button
                   key={payee.id}
-                  type="button"
+                  {...combobox.optionProps(index)}
                   className={cn(
                     "w-full text-left px-3 py-2 text-sm transition-colors",
                     isHighlighted && "bg-accent-subtle",
                     isSelected && "bg-accent-subtle font-medium",
                     !isHighlighted && !isSelected && "hover:bg-surface-tertiary"
                   )}
-                  onClick={() => handleSelect(payee)}
-                  onMouseEnter={() => setHighlightedIndex(index)}
                 >
                   {payee.name}
                 </button>

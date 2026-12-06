@@ -7,22 +7,28 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     mcp::call::{Caller, Level, ToolResult, integer, invalid_arguments, ok, thrown, without},
-    routes::accounts::{AccountQuery, accounts_with_balances},
-    validation::account_icon,
+    routes::accounts::{AccountQuery, account_icon, accounts_with_balances},
 };
 
 fn accounts_path(book_id: i64) -> String {
     format!("/api/b/{book_id}/accounts")
 }
 
-/// `accountIconSchema` trims the icon and then requires one character. The
-/// JSON Schema holds only the type, so the check is here. It runs before the
-/// book gate: an input error comes before an access error.
+/// The icon is trimmed and then must be one character: the rule of the
+/// HTTP route. The JSON Schema holds only the type (string or null), and
+/// the manifest check refuses another type before this check. It runs before
+/// the book gate: an input error comes before an access error.
 fn check_icon(tool: &str, arguments: &Map<String, Value>) -> ToolResult<()> {
-    match arguments.get("icon").map(account_icon) {
-        Some(Err(cause)) => {
-            Err(invalid_arguments(tool, &[format!("icon: {}", cause.message())]).into())
-        }
+    match arguments
+        .get("icon")
+        .and_then(Value::as_str)
+        .map(account_icon)
+    {
+        Some(Err(_)) => Err(invalid_arguments(
+            tool,
+            &["icon: Icon must be a single character".to_owned()],
+        )
+        .into()),
         _ => Ok(()),
     }
 }

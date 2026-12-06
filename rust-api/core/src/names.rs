@@ -3,8 +3,8 @@
 use crate::js::is_js_whitespace;
 
 /// `normalizePayeeName()`: trim, collapse whitespace runs, and straighten
-/// quote characters. It does not change case: "IKEA" and "Ikea" are two
-/// payees.
+/// quote characters. It does not change case. A payee lookup compares names
+/// without letter case, so "IKEA" and "Ikea" are one payee.
 pub fn normalize_payee_name(input: &str) -> String {
     input
         .split(is_js_whitespace)

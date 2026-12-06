@@ -19,7 +19,6 @@ import {
   scheduleKey,
 } from "@/lib/wasm-client";
 import { cn } from "@/lib/utils";
-import { apiGet } from "@/lib/api-client";
 import { useToast } from "@/components/ui/ToastProvider";
 import { useSubmitGuard } from "@/hooks/useSubmitGuard";
 import type {
@@ -27,6 +26,7 @@ import type {
   RecurringRuleWithSplits,
   SplitInput,
 } from "@/types";
+import { usePayeeSearch } from "@/hooks/usePayeeSuggestions";
 
 type Frequency = "daily" | "weekly" | "monthly" | "yearly";
 
@@ -155,9 +155,7 @@ export function RecurringForm({
   const [payeeId, setPayeeId] = useState<number | null>(
     rule?.payeeId ?? prefill?.payeeId ?? null
   );
-  const [payeeSuggestions, setPayeeSuggestions] = useState<
-    Array<{ id: number; name: string }>
-  >([]);
+  const { suggestions: payeeSuggestions, answered: payeeAnswered } = usePayeeSearch(bookId, payeeName);
   const [frequency, setFrequency] = useState<Frequency>(
     (rule?.frequency as Frequency) || "monthly"
   );
@@ -208,49 +206,18 @@ export function RecurringForm({
     );
   };
 
+  // The payee of the rule: the suggestion whose name is the typed name,
+  // ignoring case.
+  // It waits for the answer to the name that is shown, so the ID of an
+  // edited rule stays until its search returns.
   useEffect(() => {
     const query = payeeName.trim();
-    if (!query) {
-      setPayeeSuggestions([]);
-      setPayeeId(null);
-      return;
-    }
-
-    const controller = new AbortController();
-
-    const fetchSuggestions = async () => {
-      try {
-        const data = await apiGet<Array<{ id: number; name: string }>>(
-          `/api/b/${bookId}/payees?search=${encodeURIComponent(query)}&limit=8`,
-          { signal: controller.signal }
-        );
-        const suggestions = Array.isArray(data) ? data : [];
-        setPayeeSuggestions(suggestions);
-        const match = suggestions.find(
-          (p: { name: string }) => p.name.toLowerCase() === query.toLowerCase()
-        );
-        setPayeeId(match ? match.id : null);
-      } catch (error) {
-        // The controller's own signal is the authoritative answer to "was this
-        // cancelled?". Name matching alone misses a Firefox abort and a body
-        // truncated mid-stream, both of which reject with TypeError.
-        if (controller.signal.aborted) return;
-        if (error instanceof DOMException && error.name === "AbortError") return;
-      }
-    };
-
-    // setTimeout requires a void-returning callback; fetchSuggestions
-    // already catches its own errors (including abort), so this is a
-    // safe fire-and-forget.
-    const timeout = setTimeout(() => {
-      void fetchSuggestions();
-    }, 150);
-
-    return () => {
-      clearTimeout(timeout);
-      controller.abort();
-    };
-  }, [payeeName, bookId]);
+    if (payeeAnswered !== query) return;
+    const match = query
+      ? payeeSuggestions.find((p) => p.name.toLowerCase() === query.toLowerCase())
+      : undefined;
+    setPayeeId(match ? match.id : null);
+  }, [payeeName, payeeSuggestions, payeeAnswered]);
 
   // What the controls above actually add up to. Until this existed the form
   // asked for four to six schedule inputs and rendered no answer, so a

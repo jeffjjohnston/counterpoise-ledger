@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createUser, resetTestDatabase, setupTestDatabase } from "../helpers/db-utils";
-import { insert } from "../helpers/sql";
+import { insert, rows } from "../helpers/sql";
 import { sessionHttpClient, startHttpTestServer } from "../helpers/http-parity";
 
 type Client = Awaited<ReturnType<typeof sessionHttpClient>>;
@@ -61,6 +61,17 @@ describe("issue report HTTP parity", () => {
       expect(await response.json()).toEqual(body);
     }
     expect((await client.anonymous("/api/issue-reports")).status).toBe(401);
+  });
+
+  it("records that a person in the app filed the report", async () => {
+    const response = await client.request("/api/issue-reports", request("POST", { description: "From the app", page: "/b/1" }));
+    expect(response.status).toBe(200);
+    const { id } = await response.json();
+    expect(await rows("SELECT origin FROM issue_reports WHERE id = $1", [id])).toEqual([{ origin: "app" }]);
+    // A change in the app keeps the origin.
+    const changed = await client.request(`/api/issue-reports/${id}`, request("PUT", { description: "Changed in the app" }));
+    expect(changed.status).toBe(200);
+    expect(await rows("SELECT origin FROM issue_reports WHERE id = $1", [id])).toEqual([{ origin: "app" }]);
   });
 
   it("accepts Number-compatible path IDs", async () => {

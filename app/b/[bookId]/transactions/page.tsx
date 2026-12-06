@@ -17,36 +17,31 @@ import { InvestmentPositionsSection } from "@/components/transactions/Investment
 import { StaleSyncBanner } from "@/components/transactions/StaleSyncBanner";
 import { PRICES_SAVED_EVENT } from "@/lib/events";
 import { Modal } from "@/components/ui/Modal";
-import { TransactionFilters } from "@/components/transactions/TransactionFilters";
+import { TransactionFilterChips, TransactionFilters } from "@/components/transactions/TransactionFilters";
 import {
-  flattenAccounts,
-  buildAccountTree,
-  flattenAccountTreeWithDepth,
-  ACCOUNT_TYPE_ORDER,
   getEffectiveDate,
   getNextBusinessDay,
 } from "@/lib/wasm-client";
 import { useRegisterShortcuts } from "@/hooks/useRegisterShortcuts";
 import type { ShortcutDef } from "@/components/KeyboardShortcutProvider";
 import { mergeTransactionsForDisplay } from "@/lib/merge-transactions";
-import { toDateString, formatDate, isValidDateString } from "@/lib/wasm-client";
-import { apiGet, apiPost, apiPut, apiDelete, toMessage } from "@/lib/api-client";
+import { toDateString, formatDate } from "@/lib/wasm-client";
+import { dateParam, idParam, keepQuery, useQueryUpdate } from "@/lib/url-state";
+import { apiGet, apiPost, apiPut, toMessage } from "@/lib/api-client";
 import {
   putTransaction,
-  deleteTransactionRequest,
   isTransactionConflict,
   TRANSACTION_CONFLICT_MESSAGE,
 } from "@/lib/transaction-requests";
-import { useEditConflict } from "@/hooks/useEditConflict";
 import { useToast } from "@/components/ui/ToastProvider";
 import type { PositionSummary } from "@/lib/investments";
-import type {
-  InvestmentSplitInput,
-  PlaidLinkData,
-  SplitInput,
-  TransactionWithSplits,
-} from "@/types";
+import type { PlaidLinkData, TransactionWithSplits } from "@/types";
+import type { TransactionFormSubmitData } from "@/components/transactions/transaction-form-fields";
+import { DraftIdempotencyKey } from "@/lib/idempotency-key";
 import { useTransactionsPageData } from "./useTransactionsPageData";
+import { useSidebarResize } from "@/hooks/useSidebarResize";
+import { navigableAccountOrder, useAccountKeyboardNav } from "@/hooks/useAccountKeyboardNav";
+import { useTransactionEditor } from "@/hooks/useTransactionEditor";
 
 const TransactionsPageSkeleton = () => (
   <div className="h-[calc(100vh-3.5rem)] lg:h-[calc(100vh-4rem)] flex">
@@ -62,6 +57,9 @@ const TransactionsPageSkeleton = () => (
     </div>
   </div>
 );
+
+/** The query parameters of the register filters. */
+const FILTER_PARAMS = ["startDate", "endDate", "payeeId"] as const;
 
 function TransactionsPageInner() {
   const { canWrite } = useBookRole();
@@ -84,32 +82,28 @@ function TransactionsPageInner() {
   });
   const [loadingMore, setLoadingMore] = useState(false);
   const searchParams = useSearchParams();
-  // Seed the date filter from the URL so links (e.g. from the income
-  // statement) arrive with the same date range already applied. Validate first:
-  // these values flow into formatDate (which throws on an invalid date) and the
-  // transactions API query, so a hand-edited param like ?startDate=abc must not
-  // crash the page — fall back to no filter.
-  const [startDate, setStartDate] = useState(() => {
-    const param = searchParams.get("startDate") ?? "";
-    return isValidDateString(param) ? param : "";
-  });
-  const [endDate, setEndDate] = useState(() => {
-    const param = searchParams.get("endDate") ?? "";
-    return isValidDateString(param) ? param : "";
-  });
-  const [selectedPayeeId, setSelectedPayeeId] = useState<number | null>(null);
-  const [sidebarWidth, setSidebarWidth] = useState(() => {
-    if (typeof window !== "undefined") {
-      try {
-        const stored = localStorage.getItem("transactionsSidebarWidth");
-        return stored ? parseInt(stored, 10) : 256;
-      } catch {
-        return 256;
-      }
-    }
-    return 256;
-  });
-  const [isResizing, setIsResizing] = useState(false);
+  // The filters live in the URL: a reload, Back and a copied link keep them,
+  // and a link (e.g. from the income statement) arrives with a range
+  // applied. Each value is checked first: the dates flow into formatDate
+  // (which throws on an invalid date) and the API query, so a hand-edited
+  // ?startDate=abc means no filter.
+  const updateQuery = useQueryUpdate();
+  const startDate = dateParam(searchParams, "startDate");
+  const endDate = dateParam(searchParams, "endDate");
+  const selectedPayeeId = idParam(searchParams, "payeeId");
+  const setStartDate = useCallback((value: string) => updateQuery({ startDate: value }), [updateQuery]);
+  const setEndDate = useCallback((value: string) => updateQuery({ endDate: value }), [updateQuery]);
+  const setSelectedPayeeId = useCallback(
+    (id: number | null) => updateQuery({ payeeId: id === null ? null : String(id) }),
+    [updateQuery]
+  );
+  // A change of account keeps the filters.
+  const filterQuery = keepQuery(searchParams, FILTER_PARAMS);
+  const {
+    width: sidebarWidth,
+    isResizing,
+    startResize: handleMouseDown,
+  } = useSidebarResize("transactionsSidebarWidth");
   const [newTransactionId, setNewTransactionId] = useState<number | null>(null);
   // Bumped when a reconcile toggle succeeds — that path only updates local
   // state (no refreshData), but the stale-sync banner must still re-check
@@ -117,67 +111,25 @@ function TransactionsPageInner() {
   const [reconcileVersion, setReconcileVersion] = useState(0);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [mobileCreateOpen, setMobileCreateOpen] = useState(false);
+  const [desktopDraftKey] = useState(() => new DraftIdempotencyKey());
+  const [mobileDraftKey] = useState(() => new DraftIdempotencyKey());
+  // The sheet's form mounts empty each time the sheet opens: a new draft.
+  const openMobileCreate = () => {
+    mobileDraftKey.clear();
+    setMobileCreateOpen(true);
+  };
   const loadMoreRef = useRef<HTMLDivElement>(null);
   const transactionFormRef = useRef<TransactionFormHandle>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const router = useRouter();
   const routerRef = useRef(router);
-  const navIndexRef = useRef(-1);
   useEffect(() => {
     routerRef.current = router;
   }, [router]);
 
   const bookId = useBookId();
-  const editConflict = useEditConflict(bookId, editingTransaction, setEditingTransaction);
   const toast = useToast();
 
-  // Sidebar resize handlers
-  const handleMouseDown = useCallback((e: React.MouseEvent) => {
-    e.preventDefault(); // Prevent text selection from starting
-    setIsResizing(true);
-  }, []);
-
-  // The width of the drag in progress. It goes to storage one time, when
-  // the drag ends: a storage write is synchronous, and a drag has a move
-  // event for each pixel.
-  const draggedWidthRef = useRef<number | null>(null);
-
-  const handleMouseUp = useCallback(() => {
-    setIsResizing(false);
-    const width = draggedWidthRef.current;
-    draggedWidthRef.current = null;
-    if (width === null) return;
-    try {
-      localStorage.setItem("transactionsSidebarWidth", width.toString());
-    } catch {
-      // Ignore localStorage errors
-    }
-  }, []);
-
-  const handleMouseMove = useCallback(
-    (e: MouseEvent) => {
-      if (!isResizing) return;
-      const newWidth = Math.max(200, Math.min(600, e.clientX));
-      draggedWidthRef.current = newWidth;
-      setSidebarWidth(newWidth);
-    },
-    [isResizing]
-  );
-
-  useEffect(() => {
-    if (isResizing) {
-      document.addEventListener("mousemove", handleMouseMove);
-      document.addEventListener("mouseup", handleMouseUp);
-      document.body.style.cursor = "ew-resize";
-      document.body.style.userSelect = "none";
-      return () => {
-        document.removeEventListener("mousemove", handleMouseMove);
-        document.removeEventListener("mouseup", handleMouseUp);
-        document.body.style.cursor = "";
-        document.body.style.userSelect = "";
-      };
-    }
-  }, [isResizing, handleMouseMove, handleMouseUp]);
 
   // Sidebar expanded state (lifted from AccountList for keyboard navigation)
   const [expandedTypes, setExpandedTypes] = useState<Set<string>>(
@@ -224,9 +176,8 @@ function TransactionsPageInner() {
   }, []);
 
   const clearDateFilter = useCallback(() => {
-    setStartDate("");
-    setEndDate("");
-  }, []);
+    updateQuery({ startDate: null, endDate: null });
+  }, [updateQuery]);
 
   const highlightParam = searchParams.get("highlight");
   const parsedHighlight = highlightParam ? parseInt(highlightParam, 10) : null;
@@ -244,6 +195,22 @@ function TransactionsPageInner() {
     parsedAccountId !== null && Number.isFinite(parsedAccountId)
       ? parsedAccountId
       : null;
+
+  // The last scroll offset of the register, for the view that the data hook
+  // saves when it goes. A ref, so the hook can read it while the page
+  // unmounts.
+  const lastScrollTop = useRef(0);
+  const scrollPosition = useMemo(
+    () => ({
+      read: () => lastScrollTop.current,
+      restore: (top: number) => {
+        const container = scrollContainerRef.current;
+        if (container) container.scrollTop = top;
+        lastScrollTop.current = top;
+      },
+    }),
+    []
+  );
 
   const scrollTransactionsToTop = useCallback(() => {
     const container = scrollContainerRef.current;
@@ -282,6 +249,7 @@ function TransactionsPageInner() {
     selectedPayeeId,
     showUpcoming,
     scrollTransactionsToTop,
+    scrollPosition,
     ensureIdRef,
     deferBackgroundRefresh: !!editingTransaction || mobileCreateOpen,
   });
@@ -349,9 +317,9 @@ function TransactionsPageInner() {
           setPositions(data);
         }
       } catch (error) {
-        console.error("Error fetching investment positions:", error);
         if (isMounted) {
           setPositions([]);
+          toast.error(toMessage(error, "Failed to load the investment positions"));
         }
       } finally {
         if (isMounted) {
@@ -366,7 +334,7 @@ function TransactionsPageInner() {
     return () => {
       isMounted = false;
     };
-  }, [selectedAccountId, isInvestmentAccount, positionsVersion, bookId]);
+  }, [selectedAccountId, isInvestmentAccount, positionsVersion, bookId, toast]);
 
   const handleLoadMore = useCallback(async () => {
     if (loadingMore) return;
@@ -470,22 +438,21 @@ function TransactionsPageInner() {
   }, [editingTransaction, bookId]);
 
 
-  const handleCreateTransaction = async (data: {
-    date: string;
-    description: string;
-    notes?: string;
-    checkNumber?: string;
-    payeeName?: string;
-    isReconciled?: boolean;
-    isFloating?: boolean;
-    splits: SplitInput[];
-    investmentSplits?: InvestmentSplitInput[];
-  }) => {
+  // Each create form has its own draft key. A save after a lost response
+  // sends the same key with the same body, so the server gives the first
+  // answer and makes no second transaction (lib/idempotency-key.ts).
+  const handleCreateTransaction = async (
+    data: TransactionFormSubmitData,
+    draft: DraftIdempotencyKey
+  ) => {
     try {
       const created = await apiPost<TransactionWithSplits>(
         `/api/b/${bookId}/transactions`,
-        data
+        data,
+        { headers: { "Idempotency-Key": draft.keyFor(data) } }
       );
+      // The draft is saved. The next entry is a new draft.
+      draft.clear();
       setNewTransactionId(created.id);
       toast.success("Transaction added");
       scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
@@ -498,57 +465,17 @@ function TransactionsPageInner() {
     }
   };
 
-  const handleUpdateTransaction = async (data: {
-    date: string;
-    description: string;
-    notes?: string;
-    checkNumber?: string;
-    payeeName?: string;
-    isReconciled?: boolean;
-    splits: SplitInput[];
-    investmentSplits?: InvestmentSplitInput[];
-  }) => {
-    if (!editingTransaction) return false;
+  const {
+    editConflict,
+    handleUpdate: handleUpdateTransaction,
+    handleDelete: handleDeleteTransaction,
+  } = useTransactionEditor({
+    bookId,
+    editing: editingTransaction,
+    setEditing: setEditingTransaction,
+    refresh: () => refreshData(false), awaitRefresh: false, updatedMessage: "Transaction updated",
+  });
 
-    try {
-      await putTransaction(bookId, editingTransaction, data);
-      toast.success("Transaction updated");
-      setEditingTransaction(null);
-      void refreshData(false);
-      return true;
-    } catch (e) {
-      if (isTransactionConflict(e)) {
-        // Keep the editor open with the user's edits. The list shows the
-        // latest rows.
-        editConflict.flagConflict();
-        void refreshData(false);
-        return false;
-      }
-      toast.error(toMessage(e, "Failed to update transaction"));
-      return false;
-    }
-  };
-
-  const handleDeleteTransaction = async () => {
-    if (!editingTransaction) return;
-
-    if (!confirm("Are you sure you want to delete this transaction?")) return;
-
-    try {
-      await deleteTransactionRequest(bookId, editingTransaction);
-      setEditingTransaction(null);
-      void refreshData(false);
-    } catch (e) {
-      if (isTransactionConflict(e)) {
-        // Keep the editor open with the user's edits. The list shows the
-        // latest rows.
-        editConflict.flagConflict();
-        void refreshData(false);
-        return;
-      }
-      toast.error(toMessage(e, "Failed to delete transaction"));
-    }
-  };
 
   const handleToggleFavorite = useCallback(async () => {
     if (!selectedAccountId || !selectedAccount || favoriteUpdating) {
@@ -605,9 +532,14 @@ function TransactionsPageInner() {
 
   // On a conflict, tell the user and load the latest rows, as the editor
   // does. Other failures keep their current behavior: the row goes back.
-  const showRowConflict = useCallback(
-    (error: unknown) => {
-      if (!isTransactionConflict(error)) return;
+  // A row change that failed: the row is back as it was, and the user
+  // gets told why. A conflict also loads the latest rows.
+  const showRowFailure = useCallback(
+    (error: unknown, fallback: string) => {
+      if (!isTransactionConflict(error)) {
+        toast.error(toMessage(error, fallback));
+        return;
+      }
       toast.error(TRANSACTION_CONFLICT_MESSAGE);
       void refreshData(false);
     },
@@ -666,17 +598,16 @@ function TransactionsPageInner() {
         );
         setReconcileVersion((v) => v + 1);
       } catch (error) {
-        console.error("Error toggling reconciled:", error);
         // Revert optimistic update
         setTransactions((prev) =>
           prev.map((tx) => (tx.id === transactionId ? { ...tx, ...previousSnapshot } : tx))
         );
-        showRowConflict(error);
+        showRowFailure(error, "Failed to change the reconciled mark");
       } finally {
         rowWrites.current.delete(transactionId);
       }
     },
-    [transactions, setTransactions, putRow, beginRowWrite, showRowConflict]
+    [transactions, setTransactions, putRow, beginRowWrite, showRowFailure]
   );
 
   const handleMoveToNextBusinessDay = useCallback(
@@ -725,19 +656,18 @@ function TransactionsPageInner() {
         // other date-changing paths do.
         void refreshData(false);
       } catch (error) {
-        console.error("Error moving transaction to next business day:", error);
         // Revert optimistic update
         setTransactions((prev) =>
           prev.map((tx) =>
             tx.id === transactionId ? { ...tx, ...previousSnapshot } : tx
           )
         );
-        showRowConflict(error);
+        showRowFailure(error, "Failed to move the transaction");
       } finally {
         rowWrites.current.delete(transactionId);
       }
     },
-    [transactions, refreshData, toast, setTransactions, putRow, beginRowWrite, showRowConflict]
+    [transactions, refreshData, toast, setTransactions, putRow, beginRowWrite, showRowFailure]
   );
 
   const handleMakeRecurring = useCallback((transactionId: number) => {
@@ -810,102 +740,24 @@ function TransactionsPageInner() {
     [projectedTransactions, visiblePlaidPending, transactions]
   );
 
-  // Build navigable account list matching sidebar visual order
-  const navigableAccounts = useMemo(() => {
-    const flat = flattenAccounts(accounts);
-    const filtered = flat.filter((a) => {
-      if (!showInactive && !a.isActive) return false;
-      return true;
-    });
-
-    const result: (number | null)[] = [];
-
-    // 1. Favorites (sorted alphabetically, excluding investment cash)
-    const favorites = filtered
-      .filter((a) => a.isFavorite && !a.isInvestmentCash)
-      .sort((a, b) => a.name.localeCompare(b.name));
-    for (const fav of favorites) {
-      result.push(fav.id);
-    }
-
-    // 2. "All Accounts" (null)
-    result.push(null);
-
-    // 3. Accounts by type, respecting expanded state
-    const grouped = filtered.reduce(
-      (acc, account) => {
-        if (!acc[account.type]) acc[account.type] = [];
-        acc[account.type].push(account);
-        return acc;
-      },
-      {} as Record<string, typeof filtered>
-    );
-
-    const sortedTypes = ACCOUNT_TYPE_ORDER.filter((t) => grouped[t]);
-    for (const type of sortedTypes) {
-      if (!expandedTypes.has(type)) continue;
-      const typeAccounts = grouped[type];
-      const treeAccounts = buildAccountTree(typeAccounts);
-      const visibleRows = flattenAccountTreeWithDepth(treeAccounts).filter(
-        ({ account }) => !account.isInvestmentCash
-      );
-
-      const shouldGroupBySubtype = visibleRows.some(({ account }) =>
-        Boolean(account.subtype)
-      );
-
-      if (!shouldGroupBySubtype) {
-        for (const { account } of visibleRows) {
-          result.push(account.id);
-        }
-      } else {
-        const accountsBySubtype = visibleRows.reduce(
-          (acc, row) => {
-            const subtype = row.account.subtype || "other";
-            if (!acc[subtype]) acc[subtype] = [];
-            acc[subtype].push(row);
-            return acc;
-          },
-          {} as Record<string, typeof visibleRows>
-        );
-
-        for (const [subtype, rows] of Object.entries(accountsBySubtype)) {
-          if (!expandedSubtypes.has(subtype)) continue;
-          for (const { account } of rows) {
-            result.push(account.id);
-          }
-        }
-      }
-    }
-
-    return result;
-  }, [accounts, showInactive, expandedTypes, expandedSubtypes]);
-
-  // Resolve current position in navigableAccounts.
-  // Uses the ref if it still points to the correct account (sequential j/k),
-  // otherwise falls back to indexOf (e.g. after a manual sidebar click).
-  const resolveNavIndex = useCallback(
-    (accountId: number | null) => {
-      const ref = navIndexRef.current;
-      if (ref >= 0 && ref < navigableAccounts.length && navigableAccounts[ref] === accountId) {
-        return ref;
-      }
-      return navigableAccounts.indexOf(accountId);
-    },
-    [navigableAccounts]
+  // The accounts in the order of the sidebar, for j and k.
+  const navigableAccounts = useMemo(
+    () => navigableAccountOrder(accounts, showInactive, expandedTypes, expandedSubtypes),
+    [accounts, showInactive, expandedTypes, expandedSubtypes]
   );
 
-  const navigateToIndex = useCallback(
-    (idx: number) => {
-      navIndexRef.current = idx;
-      const id = navigableAccounts[idx];
-      if (id === null) {
-        routerRef.current.push(`/b/${bookId}/transactions`);
-      } else {
-        routerRef.current.push(`/b/${bookId}/transactions?accountId=${id}`);
-      }
-    },
-    [navigableAccounts, bookId]
+  const { nextAccount, previousAccount } = useAccountKeyboardNav(
+    navigableAccounts,
+    selectedAccountId,
+    useCallback(
+      (id: number | null) => {
+        const params = new URLSearchParams(filterQuery);
+        if (id !== null) params.set("accountId", String(id));
+        const qs = params.toString();
+        routerRef.current.push(`/b/${bookId}/transactions${qs ? `?${qs}` : ""}`);
+      },
+      [bookId, filterQuery]
+    )
   );
 
   // Register page-specific keyboard shortcuts
@@ -923,27 +775,17 @@ function TransactionsPageInner() {
         keys: ["j"],
         description: "Next account",
         category: "Page",
-        action: () => {
-          const currentIdx = resolveNavIndex(selectedAccountId);
-          const nextIdx =
-            currentIdx < navigableAccounts.length - 1 ? currentIdx + 1 : 0;
-          navigateToIndex(nextIdx);
-        },
+        action: nextAccount,
       },
       {
         id: "txn-account-up",
         keys: ["k"],
         description: "Previous account",
         category: "Page",
-        action: () => {
-          const currentIdx = resolveNavIndex(selectedAccountId);
-          const prevIdx =
-            currentIdx > 0 ? currentIdx - 1 : navigableAccounts.length - 1;
-          navigateToIndex(prevIdx);
-        },
+        action: previousAccount,
       },
     ],
-    [navigableAccounts, selectedAccountId, resolveNavIndex, navigateToIndex]
+    [nextAccount, previousAccount]
   );
 
   useRegisterShortcuts(pageShortcuts);
@@ -965,8 +807,7 @@ function TransactionsPageInner() {
     marketValues.map((mv) => [mv.accountId, mv.marketValueCents])
   );
 
-  // Label for the active date-range filter (shown as a clearable chip on
-  // mobile, where the full DateRangeFilter control is hidden).
+  // The label of the active date-range filter, for its chip.
   const dateFilterLabel =
     startDate && endDate
       ? `${formatDate(startDate)} – ${formatDate(endDate)}`
@@ -975,6 +816,22 @@ function TransactionsPageInner() {
         : endDate
           ? `Until ${formatDate(endDate)}`
           : null;
+
+  // One set of props for the desktop filters, the phone filters and the
+  // phone chip row.
+  const filterProps = {
+    startDate,
+    endDate,
+    onStartDateChange: setStartDate,
+    onEndDateChange: setEndDate,
+    onClearDates: clearDateFilter,
+    dateFilterLabel,
+    payees,
+    selectedPayeeId,
+    onPayeeChange: setSelectedPayeeId,
+    showUpcoming,
+    onShowUpcomingChange: handleShowUpcomingChange,
+  };
 
   const sidebarContent = (
     <div className="p-4">
@@ -1001,6 +858,7 @@ function TransactionsPageInner() {
         onToggleType={handleToggleType}
         onToggleSubtype={handleToggleSubtype}
         onAccountClick={() => setMobileSidebarOpen(false)}
+        keepQuery={filterQuery}
       />
     </div>
   );
@@ -1040,6 +898,9 @@ function TransactionsPageInner() {
       <div className="flex-1 flex flex-col overflow-hidden">
         <div
           ref={scrollContainerRef}
+          onScroll={(e) => {
+            lastScrollTop.current = e.currentTarget.scrollTop;
+          }}
           // `relative` makes this the containing block of absolute
           // descendants, such as the `sr-only` date of a row. Without it,
           // they escape the scroll area and make the page scroll.
@@ -1094,49 +955,18 @@ function TransactionsPageInner() {
                 )}
               </div>
               <div className="hidden lg:flex items-center">
-                <TransactionFilters
-                  startDate={startDate}
-                  endDate={endDate}
-                  onStartDateChange={setStartDate}
-                  onEndDateChange={setEndDate}
-                  onClearDates={clearDateFilter}
-                  dateFilterLabel={dateFilterLabel}
-                  payees={payees}
-                  selectedPayeeId={selectedPayeeId}
-                  onPayeeChange={setSelectedPayeeId}
-                  showUpcoming={showUpcoming}
-                  onShowUpcomingChange={handleShowUpcomingChange}
-                />
+                <TransactionFilters {...filterProps} />
+              </div>
+              {/* A phone has room for the button only; the chips get a row
+                  of their own below. */}
+              <div className="lg:hidden flex items-center shrink-0">
+                <TransactionFilters {...filterProps} showChips={false} />
               </div>
             </div>
-            {/* Mobile-only active date-filter chip (the full filter control
-                is desktop-only, so this is the only way to see/clear a date
-                range applied via a link, e.g. from the income statement). */}
-            {dateFilterLabel && (
-              <div className="lg:hidden mt-2">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-tertiary px-2.5 py-1 text-xs text-fg-secondary">
-                  <span className="tabular-nums">{dateFilterLabel}</span>
-                  <button
-                    type="button"
-                    onClick={clearDateFilter}
-                    aria-label="Clear date filter"
-                    className="text-fg-tertiary hover:text-fg transition-colors"
-                  >
-                    <svg
-                      className="w-3.5 h-3.5"
-                      fill="none"
-                      viewBox="0 0 24 24"
-                      stroke="currentColor"
-                      strokeWidth={2}
-                    >
-                      <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        d="M6 18L18 6M6 6l12 12"
-                      />
-                    </svg>
-                  </button>
-                </span>
+            {/* The active filters on a phone, one removable chip each. */}
+            {(dateFilterLabel || selectedPayeeId !== null || showUpcoming) && (
+              <div className="lg:hidden mt-2 flex flex-wrap items-center gap-2">
+                <TransactionFilterChips {...filterProps} />
               </div>
             )}
           </div>
@@ -1147,7 +977,7 @@ function TransactionsPageInner() {
                 accounts={accounts}
                 selectedAccountId={selectedAccountId}
                 isInvestmentAccountSelected={isInvestmentAccount}
-                onSubmit={handleCreateTransaction}
+                onSubmit={(data) => handleCreateTransaction(data, desktopDraftKey)}
                 onAccountsUpdate={() => refreshData(false)}
               />
             </div>
@@ -1230,7 +1060,7 @@ function TransactionsPageInner() {
       {canWrite && (
         <button
           type="button"
-          onClick={() => setMobileCreateOpen(true)}
+          onClick={openMobileCreate}
           className="lg:hidden fixed bottom-6 right-4 z-30 w-14 h-14 bg-accent hover:bg-accent-hover text-fg-on-accent rounded-full shadow-lg flex items-center justify-center transition-colors active:scale-95"
           style={{ bottom: "calc(1.5rem + env(safe-area-inset-bottom, 0px))" }}
           aria-label="New transaction"
@@ -1248,6 +1078,7 @@ function TransactionsPageInner() {
           onClose={() => setMobileCreateOpen(false)}
           title="New Transaction"
           size="lg"
+          confirmDiscard
         >
           <TransactionForm
             accounts={accounts}
@@ -1255,7 +1086,7 @@ function TransactionsPageInner() {
             isInvestmentAccountSelected={isInvestmentAccount}
             fullLayout
             onSubmit={async (data) => {
-              const saved = await handleCreateTransaction(data);
+              const saved = await handleCreateTransaction(data, mobileDraftKey);
               // A failed create keeps the sheet open, so the entry stays.
               if (saved !== false) setMobileCreateOpen(false);
               return saved;
@@ -1271,6 +1102,7 @@ function TransactionsPageInner() {
         onClose={() => setEditingTransaction(null)}
         title={canWrite ? "Edit Transaction" : "Transaction"}
         size="lg"
+        confirmDiscard={canWrite}
       >
         {editingTransaction && (
           <TransactionForm

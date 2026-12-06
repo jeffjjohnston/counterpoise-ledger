@@ -15,6 +15,15 @@
 /// step select issues by it.
 pub(crate) const LABEL: &str = "from-app";
 
+/// The extra label of an issue for a report that an MCP tool filed. The
+/// issue-fix workflow does not start on an issue with this label, and does
+/// not turn on auto-merge for its fix: the owner reads the report first.
+pub(crate) const ASSISTANT_LABEL: &str = "from-assistant";
+
+/// The label of an issue that waits for the owner. The issue-fix workflow
+/// starts again on a reply by the owner to an issue with this label.
+pub(crate) const NEEDS_OWNER_LABEL: &str = "needs-owner";
+
 const MARKER_START: &str = "<!-- counterpoise-report:";
 const MARKER_END: &str = " -->";
 const TITLE_PAGE_CHARS: usize = 80;
@@ -35,6 +44,8 @@ pub(crate) struct Report<'a> {
     pub(crate) description: &'a str,
     /// The UTC time of the report, RFC 3339.
     pub(crate) filed: &'a str,
+    /// An MCP tool filed the report, not a person in the app.
+    pub(crate) assistant: bool,
 }
 
 /// The title is one line: each control character and line break in the page
@@ -101,11 +112,17 @@ fn render(report: &Report<'_>, max: usize) -> String {
     };
     // The fence is computed on the text that is posted, not on the full text.
     let fence = "`".repeat(longest_backtick_run(description).max(2) + 1);
+    let by = if report.assistant {
+        "**Filed by:** an assistant, through an MCP tool. Read the report before you run the fix.\n"
+    } else {
+        ""
+    };
     format!(
         "**Report:** {id}\n\
          **Type:** {kind}\n\
          **Page:** {page}\n\
          **Filed:** {filed}\n\
+         {by}\
          \n\
          **Description:**\n\
          \n\
@@ -165,6 +182,16 @@ fn code_span(text: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_assistant_report_says_so_in_the_body() {
+        let mut filed = report("text", "/b/1");
+        assert!(!body(&filed).contains("Filed by"));
+        filed.assistant = true;
+        assert!(body(&filed).contains(
+            "**Filed by:** an assistant, through an MCP tool. Read the report before you run the fix.\n\n**Description:**"
+        ));
+    }
+
     fn report<'a>(description: &'a str, page: &'a str) -> Report<'a> {
         Report {
             id: 17,
@@ -172,6 +199,7 @@ mod tests {
             page,
             description,
             filed: "2026-10-14T09:00:00Z",
+            assistant: false,
         }
     }
 

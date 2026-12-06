@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, act } from "@testing-library/react";
+import { render, screen, act, fireEvent } from "@testing-library/react";
 import { ToastProvider, useToast } from "@/components/ui/ToastProvider";
 import { readFileSync } from "node:fs";
 
@@ -27,6 +27,26 @@ describe("ToastProvider", () => {
 
     act(() => api.error("Failed to delete account"));
     expect(screen.getByText("Failed to delete account")).toBeInTheDocument();
+  });
+
+  it("shows an action, runs it on a click, and keeps the toast long enough to reach it", () => {
+    let api!: ReturnType<typeof useToast>;
+    const onAction = vi.fn();
+    render(
+      <ToastProvider>
+        <Harness onReady={(a) => (api = a)} />
+      </ToastProvider>
+    );
+
+    act(() => api.success("Transaction deleted", { label: "Undo", onAction }));
+    // Past the time of a plain success toast.
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    const undo = screen.getByRole("button", { name: "Undo" });
+    fireEvent.click(undo);
+    expect(onAction).toHaveBeenCalledOnce();
+    expect(screen.queryByText("Transaction deleted")).not.toBeInTheDocument();
   });
 
   it("stacks two messages raised in quick succession rather than clobbering", () => {

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::accounting::{InvestmentAction, gross_amount_cents, round_js};
+use crate::accounting::{InvestmentAction, gross_amount_cents, mul_div_round, round_js};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -131,15 +131,15 @@ pub fn replay_lots(splits: &[ReplaySplit]) -> ReplayResult {
                     let basis = if taken == lot.remaining_shares_micros {
                         lot.remaining_basis_cents
                     } else {
-                        round_js(
-                            lot.remaining_basis_cents as f64 * taken as f64
-                                / lot.remaining_shares_micros as f64,
+                        mul_div_round(
+                            lot.remaining_basis_cents,
+                            taken,
+                            lot.remaining_shares_micros,
                         )
                     };
                     allocated_shares += taken;
-                    let proceeds_so_far = round_js(
-                        net_proceeds as f64 * allocated_shares as f64 / split.shares_micros as f64,
-                    );
+                    let proceeds_so_far =
+                        mul_div_round(net_proceeds, allocated_shares, split.shares_micros);
                     let proceeds = proceeds_so_far - allocated_proceeds;
                     allocated_proceeds = proceeds_so_far;
                     result.allocations.push(ReplayAllocation {

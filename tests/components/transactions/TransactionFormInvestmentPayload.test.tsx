@@ -202,12 +202,12 @@ describe("TransactionForm investment payload characterization", () => {
 
     // Wait for the dropdown to appear and click the security option
     await waitFor(() => {
-      const buttons = screen.queryAllByRole("button");
+      const buttons = screen.queryAllByRole("option");
       const securityButton = buttons.find(btn => btn.textContent?.includes("ACME"));
       expect(securityButton).toBeInTheDocument();
     });
 
-    const buttons = screen.getAllByRole("button");
+    const buttons = screen.getAllByRole("option");
     const securityButton = buttons.find(btn => btn.textContent?.includes("ACME"));
     fireEvent.click(securityButton!);
   };

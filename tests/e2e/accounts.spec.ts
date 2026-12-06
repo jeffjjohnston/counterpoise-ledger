@@ -104,11 +104,10 @@ test.describe("account management", () => {
 
     await page.goto(`/b/${bookId}/accounts`);
 
-    page.on("dialog", (dialog) => dialog.accept());
-
     const row = accountRow(page, accountName);
     await expect(row).toBeVisible();
     await row.getByRole("button", { name: "Delete" }).click();
+    await page.getByRole("dialog", { name: "Delete account?" }).getByRole("button", { name: "Delete" }).click();
 
     await expect(page.getByRole("link", { name: accountName, exact: true })).toHaveCount(0);
   });

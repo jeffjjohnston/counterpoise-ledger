@@ -5,7 +5,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
 
-use crate::{accounting, accounts, expression, formatters, notes, recurring};
+use crate::{accounting, accounts, expression, formatters, names, notes, recurring};
 
 fn arg<T: DeserializeOwned>(args: &[Value], index: usize) -> Result<T, String> {
     serde_json::from_value(args.get(index).cloned().unwrap_or(Value::Null))
@@ -14,6 +14,7 @@ fn arg<T: DeserializeOwned>(args: &[Value], index: usize) -> Result<T, String> {
 
 fn result(op: &str, args: &[Value]) -> Result<Value, String> {
     let value = match op {
+        "normalizePayeeName" => json!(names::normalize_payee_name(&arg::<String>(args, 0)?)),
         "validateSplits" => {
             let splits: Vec<Value> = arg(args, 0)?;
             let amounts = splits

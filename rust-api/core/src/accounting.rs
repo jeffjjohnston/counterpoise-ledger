@@ -52,6 +52,18 @@ pub fn round_js(value: f64) -> i64 {
     }) as i64
 }
 
+/// `round_js(a * b / c)` in exact integer arithmetic, for a positive `c`.
+/// A product of cents and micros passes 2^53 (a lot of $100,000 and 1,000
+/// shares), where `f64` loses the low digits; `i128` does not.
+/// `Math.round(x)` is `floor(x + 1/2)`, so the result is
+/// `floor((2ab + c) / 2c)`. A result outside `i64` saturates.
+pub fn mul_div_round(a: i64, b: i64, c: i64) -> i64 {
+    debug_assert!(c > 0, "mul_div_round needs a positive divisor");
+    let c = i128::from(c.max(1));
+    let value = (2 * i128::from(a) * i128::from(b) + c).div_euclid(2 * c);
+    i64::try_from(value).unwrap_or(if value < 0 { i64::MIN } else { i64::MAX })
+}
+
 pub fn try_gross_amount_cents(shares_micros: i64, price_micros: i64) -> Option<i64> {
     let product = i128::from(shares_micros) * i128::from(price_micros);
     let floor = product.div_euclid(MICROS_PRODUCT_PER_CENT);
@@ -521,6 +533,29 @@ pub fn display_balance(balance: i64, account_type: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mul_div_round_is_exact_where_f64_is_not() {
+        // Half ties go up, as Math.round.
+        assert_eq!(mul_div_round(1, 1, 2), 1);
+        assert_eq!(mul_div_round(-1, 1, 2), 0);
+        assert_eq!(mul_div_round(5, 3, 4), 4);
+        // $100,000.03 of basis on 1,999.999998 shares, half of them sold.
+        // The exact answer is the tie 5,000,001.5, which rounds up. The
+        // product is odd and past 2^53, so f64 rounds it down first and
+        // gives 5,000,001.
+        let (basis, taken, shares) = (10_000_003, 999_999_999, 1_999_999_998);
+        assert_eq!(mul_div_round(basis, taken, shares), 5_000_002);
+        assert_eq!(
+            round_js(basis as f64 * taken as f64 / shares as f64),
+            5_000_001
+        );
+        // A large product with an exact third.
+        assert_eq!(
+            mul_div_round(9_007_199_254_740_993, 3, 9),
+            3_002_399_751_580_331
+        );
+    }
 
     #[test]
     fn oversized_investment_amounts_are_rejected_without_panicking() {

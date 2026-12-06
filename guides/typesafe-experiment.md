@@ -187,6 +187,17 @@ principal and interest change), and the hint shows the range. When the payee cha
 the user did not touch go back to the empty entry. With no patterns, or when they
 cannot load, the form keeps the earlier last-account fill.
 
+The fields of the form and the state of the fill (which fields the user set,
+the typed amount, the fill that the form shows) are one reducer,
+`components/transactions/transaction-form-state.ts`. Each user action is one
+action of the reducer, which changes a field and marks it as the user's
+together. The fill (`fillApplied`) and its undo on a payee change
+(`fillCleared`) are reducer actions too, so their rules have pure tests
+(`tests/components/transactions/transaction-form-state.test.ts`). The hook
+`components/transactions/useEntryFill.ts` decides when they run: it loads the
+patterns (`useEntrySuggestion`), and gives the form the chip, the range hints
+and the outcome records.
+
 **The model's pick, for an opted-in book.** With 2 or more patterns the form
 calls `POST /api/b/{bookId}/entry-suggestion` (Write) with exactly
 `{ accountId, payeeId, date, amount }`. The server computes the patterns again,

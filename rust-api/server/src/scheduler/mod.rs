@@ -136,6 +136,46 @@ fn report_of(result: &crate::error::ApiResult) -> Result<Report, String> {
             "Tiingo request limit reached: {} of {} securities have a new price",
             body.0["pricesInserted"], body.0["securitiesFound"]
         )),
+        // A recurring run that could not read a book, or that left rules
+        // due: those rules make nothing until someone fixes them.
+        Ok(body) if recurring_failures(&body.0).is_some() => {
+            Err(recurring_failures(&body.0).unwrap_or_default())
+        }
+        // A manual Plaid sync run (`/api/cron/plaid-sync`). The scheduled
+        // run counts over its steps in `plaid_steps`.
+        Ok(body) if body.0.get("tokensFound").is_some() => plaid_report(
+            count(&body.0["tokensFailed"]),
+            count(&body.0["tokensFound"]),
+        ),
+        // A price sync where each request to Tiingo failed. Two books can
+        // hold one symbol, and each symbol is one request, so the count is
+        // `symbolsRequested`, not `securitiesFound`.
+        Ok(body)
+            if body.0.get("symbolsRequested").is_some()
+                && body.0["errors"].as_array().is_some_and(|errors| {
+                    !errors.is_empty() && errors.len() as u64 >= count(&body.0["symbolsRequested"])
+                }) =>
+        {
+            Err(format!(
+                "each of the {} Tiingo price requests failed",
+                count(&body.0["symbolsRequested"])
+            ))
+        }
+        Ok(body)
+            if body.0.get("symbolsRequested").is_some()
+                && body.0["errors"]
+                    .as_array()
+                    .is_some_and(|errors| !errors.is_empty()) =>
+        {
+            Ok(Report {
+                detail: Some(format!(
+                    "{} of {} Tiingo price requests failed",
+                    body.0["errors"].as_array().map_or(0, Vec::len),
+                    count(&body.0["symbolsRequested"])
+                )),
+                ..Report::default()
+            })
+        }
         Ok(body) => Ok(match body.0["missingSetting"].as_str() {
             Some(setting) if body.0["skipped"] == true => Report {
                 detail: Some(format!("not configured: {setting} is not set")),
@@ -145,6 +185,91 @@ fn report_of(result: &crate::error::ApiResult) -> Result<Report, String> {
             _ => Report::default(),
         }),
         Err(failure) => Err(failure.message().to_owned()),
+    }
+}
+
+fn count(value: &serde_json::Value) -> u64 {
+    value.as_u64().unwrap_or_default()
+}
+
+/// The failure of a recurring run, from the body of `run_recurring`: books
+/// that it could not read, and rules that stay due.
+fn recurring_failures(body: &serde_json::Value) -> Option<String> {
+    let books = body["failedBookIds"].as_array().map_or(0, Vec::len);
+    let rules: Vec<String> = body["skipped"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|rule| {
+            format!(
+                "rule {} ({})",
+                rule["ruleId"],
+                rule["reason"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    let mut parts = Vec::new();
+    if books > 0 {
+        parts.push(format!("the rules of {books} book(s) could not be read"));
+    }
+    if !rules.is_empty() {
+        parts.push(format!("these rules stay due: {}", rules.join(", ")));
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
+/// The Plaid sync job, in steps of [`PLAID_TOKENS_PER_STEP`] connections. The
+/// cursor is `<last token ID>:<failed>:<found>`, so the last step can report
+/// the failures of the whole run. A cursor with the ID only (the form before
+/// the counts) starts the counts at zero.
+async fn plaid_steps(state: &AppState, cursor: Option<String>) -> Result<Report, String> {
+    let (after, failed, found) = plaid_cursor(cursor.as_deref());
+    let (body, next) = sync_connections(state, after, PLAID_TOKENS_PER_STEP)
+        .await
+        .map_err(|failure| failure.message().to_owned())?;
+    if body.0["skipped"] == true {
+        return report_of(&Ok(body));
+    }
+    let failed = failed + count(&body.0["tokensFailed"]);
+    let found = found + count(&body.0["tokensFound"]);
+    match next {
+        Some(next) => Ok(Report {
+            more: Some(format!("{next}:{failed}:{found}")),
+            ..Report::default()
+        }),
+        None => plaid_report(failed, found),
+    }
+}
+
+fn plaid_cursor(cursor: Option<&str>) -> (Option<i32>, u64, u64) {
+    let Some(cursor) = cursor else {
+        return (None, 0, 0);
+    };
+    let mut parts = cursor.split(':');
+    let after = parts.next().and_then(|id| id.parse().ok());
+    let mut number = || parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+    let failed = number();
+    let found = number();
+    (after, failed, found)
+}
+
+/// The status of a Plaid sync run. Each connection keeps its own error on
+/// the Sync page, so one failed connection is a detail; a run where each
+/// connection failed is a failure (a bad Plaid secret, or Plaid is down).
+fn plaid_report(failed: u64, found: u64) -> Result<Report, String> {
+    if found > 0 && failed >= found {
+        Err(format!(
+            "each of the {found} bank connections failed to sync: see the Sync page"
+        ))
+    } else if failed > 0 {
+        Ok(Report {
+            detail: Some(format!(
+                "{failed} of {found} bank connections failed to sync: see the Sync page"
+            )),
+            ..Report::default()
+        })
+    } else {
+        Ok(Report::default())
     }
 }
 
@@ -253,6 +378,25 @@ async fn prune_in(state: &AppState, dir: &Path) -> Result<Report, String> {
     prune_rate_limits(state)
 }
 
+/// Checks that each transaction balances and has two or more splits, and
+/// that each pair's lots match a replay (`ledger_db::audit`). It changes
+/// nothing: a problem is a failure of the job, for the owner to look at.
+async fn ledger_audit(state: &AppState) -> Result<Report, String> {
+    let audit = ledger_db::audit::audit_ledger(&state.database)
+        .map_err(|cause| format!("the ledger audit could not read the database: {cause}"))?;
+    let summary = audit.summary();
+    if audit.is_clean() {
+        tracing::info!(pairs = audit.pairs_checked, "Ledger audit is clean");
+        Ok(Report {
+            detail: Some(summary),
+            ..Report::default()
+        })
+    } else {
+        tracing::error!(%summary, "Ledger audit found problems");
+        Err(summary)
+    }
+}
+
 /// The failures of the rate limiter prune its table as they come; this
 /// catches the rows of a quiet day.
 fn prune_rate_limits(state: &AppState) -> Result<Report, String> {
@@ -261,6 +405,9 @@ fn prune_rate_limits(state: &AppState) -> Result<Report, String> {
         .prune(platform::timestamp())
         .map_err(|cause| format!("prune the rate limits: {cause}"))?;
     tracing::info!(expired, "Expired rate limits deleted");
+    let keys = crate::idempotency::prune(&state.database)
+        .map_err(|cause| format!("prune the idempotency keys: {cause}"))?;
+    tracing::info!(keys, "Expired idempotency keys deleted");
     Ok(Report::default())
 }
 
@@ -310,7 +457,14 @@ async fn export_as(state: &AppState, name: String) -> Result<Report, String> {
             offsite::put(&target, &name, text).await
         }),
     };
-    export(&state.database, name, platform::put_export, copy).await
+    export(
+        &state.database,
+        name,
+        platform::put_export,
+        copy,
+        Seal::from_env(),
+    )
+    .await
 }
 
 /// The backup that a manual run makes. The native server makes the copy
@@ -371,6 +525,49 @@ pub(crate) async fn backup_now(state: &AppState) -> crate::error::ApiResult {
     }
 }
 
+/// Whether the export encrypts the dump (`crate::age`), from
+/// `BACKUP_AGE_RECIPIENT`.
+#[cfg_attr(feature = "native", allow(dead_code))]
+enum Seal {
+    /// The setting is not set: the dump is stored as plain JSON, and the job
+    /// detail says so.
+    Off,
+    /// The setting is not an age public key: nothing is stored.
+    Faulty(String),
+    To(crate::age::Recipient),
+}
+
+impl Seal {
+    /// The Durable Object's export reads it; the native backup does not
+    /// export.
+    #[cfg_attr(feature = "native", allow(dead_code))]
+    fn from_env() -> Self {
+        match ledger_db::env::var("BACKUP_AGE_RECIPIENT") {
+            Ok(text) if !text.trim().is_empty() => match crate::age::Recipient::parse(&text) {
+                Ok(recipient) => Self::To(recipient),
+                Err(fault) => Self::Faulty(fault),
+            },
+            _ => Self::Off,
+        }
+    }
+}
+
+/// The size above which the export job warns in its detail.
+const LARGE_DUMP_BYTES: u64 = 20_000_000;
+
+/// The warning of a dump above [`LARGE_DUMP_BYTES`], for the job detail.
+fn size_note(bytes: u64) -> Option<String> {
+    (bytes > LARGE_DUMP_BYTES).then(|| {
+        format!(
+            "the dump is {} MB: an export above about 30 MB can run out of memory on the Worker",
+            bytes / 1_000_000
+        )
+    })
+}
+
+/// The job detail of a dump stored with no encryption.
+const NOT_ENCRYPTED: &str = "not encrypted: BACKUP_AGE_RECIPIENT is not set";
+
 /// The second copy of the dump, outside Cloudflare (`offsite`).
 #[cfg_attr(feature = "native", allow(dead_code))]
 enum Copy<P> {
@@ -397,16 +594,46 @@ async fn export<F, G, P>(
     name: String,
     put: impl FnOnce(String, Vec<u8>) -> F,
     copy: Copy<P>,
+    seal: Seal,
 ) -> Result<Report, String>
 where
     F: Future<Output = Result<(), String>>,
     G: Future<Output = Result<(), String>>,
     P: FnOnce(String, Vec<u8>) -> G,
 {
+    // A bad recipient stores nothing: a plain copy would be what the setting
+    // was there to stop.
+    if let Seal::Faulty(fault) = &seal {
+        return Err(fault.clone());
+    }
     let dump = database
         .read_transaction(|tx| ledger_db::dump::dump_json(tx))
         .map_err(|cause| format!("the dump failed: {cause}"))?;
+    let (name, dump, note) = match seal {
+        Seal::To(recipient) => {
+            // The file key, the ephemeral key and the payload nonce.
+            let mut random = [0u8; 64];
+            platform::random(&mut random)
+                .map_err(|cause| format!("no random bytes for the encryption: {cause}"))?;
+            let mut taken = 0;
+            let sealed = crate::age::encrypt(recipient, &dump, |buffer: &mut [u8]| {
+                buffer.copy_from_slice(&random[taken..taken + buffer.len()]);
+                taken += buffer.len();
+            })?;
+            // The plain dump goes now, not at the end of the export: an
+            // isolate has 128 MB, and the copies below need the room.
+            drop(dump);
+            (format!("{name}.age"), sealed, None)
+        }
+        Seal::Off | Seal::Faulty(_) => (name, dump, Some(NOT_ENCRYPTED)),
+    };
     let bytes = dump.len() as u64;
+    // The export holds the dump, a copy for S3 and a copy in JavaScript at
+    // once, in an isolate of 128 MB. Say so well before that fails.
+    let note = [note.map(str::to_owned), size_note(bytes)]
+        .into_iter()
+        .flatten()
+        .reduce(|first, second| format!("{first}; {second}"));
     let copy = match copy {
         Copy::Off => None,
         Copy::Faulty(fault) => Some(Err(fault)),
@@ -427,6 +654,10 @@ where
             tracing::info!(name, bytes, "Dump copied to S3");
             Some("stored in R2 and S3".to_owned())
         }
+    };
+    let detail = match (note, detail) {
+        (Some(note), Some(detail)) => Some(format!("{detail}; {note}")),
+        (note, detail) => detail.or(note),
     };
     Ok(Report {
         bytes: Some(bytes),
@@ -501,7 +732,7 @@ struct Job {
     run: JobRun,
 }
 
-const JOBS: [Job; 10] = [
+const JOBS: [Job; 11] = [
     Job {
         name: "recurring",
         records_status: true,
@@ -518,11 +749,7 @@ const JOBS: [Job; 10] = [
         resumes_failures: false,
         due: |time| time.minute() == 0 && time.hour() % 6 == 0,
         lease: leases::Job::PlaidSync,
-        run: |state, cursor| {
-            Box::pin(route_steps(cursor, |after| {
-                sync_connections(state, after, PLAID_TOKENS_PER_STEP)
-            }))
-        },
+        run: |state, cursor| Box::pin(plaid_steps(state, cursor)),
     },
     Job {
         name: "price-sync",
@@ -585,6 +812,15 @@ const JOBS: [Job; 10] = [
         due: |time| time.minute() == 0 && time.hour() == 4,
         lease: leases::Job::Maintenance,
         run: |state, _| Box::pin(prune(state)),
+    },
+    Job {
+        name: "ledger-audit",
+        records_status: true,
+        native_only: false,
+        resumes_failures: false,
+        due: |time| time.minute() == 30 && time.hour() == 4,
+        lease: leases::Job::Maintenance,
+        run: |state, _| Box::pin(ledger_audit(state)),
     },
     Job {
         name: "reindex",
@@ -1439,6 +1675,7 @@ mod tests {
                 async { Ok(()) }
             },
             Copy::<NoCopy>::Off,
+            Seal::Off,
         )
         .await
         .unwrap();
@@ -1463,18 +1700,84 @@ mod tests {
         }
         assert!(loaded.rows > 0, "{loaded:?}");
 
-        assert_eq!(report.detail, None);
+        assert_eq!(report.detail.as_deref(), Some(NOT_ENCRYPTED));
 
         let failed = export(
             file.database(),
             export_name(day),
             |_, _| async { Err("the bucket said no".to_owned()) },
             Copy::<NoCopy>::Off,
+            Seal::Off,
         )
         .await;
         assert_eq!(
             failed.err().as_deref(),
             Some("the dump was not stored: the bucket said no")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_recipient_encrypts_the_export_and_a_bad_one_stores_nothing() {
+        let file = ledger_db::testing::TempDatabase::new();
+        seed_household(&file);
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 10, 22).unwrap();
+        let recipient = crate::age::Recipient::parse(
+            "age1qkjc96w7rx8fkxh9f566y8vyfrxdrcndvt5cydzu4pfpsgqtealsm0de7q",
+        )
+        .unwrap();
+        let stored = std::sync::Mutex::new(Vec::new());
+        let report = export(
+            file.database(),
+            export_name(day),
+            |name, text| {
+                stored.lock().unwrap().push((name, text));
+                async { Ok(()) }
+            },
+            Copy::<NoCopy>::Off,
+            Seal::To(recipient),
+        )
+        .await
+        .unwrap();
+        let (name, text) = stored.lock().unwrap().pop().unwrap();
+        assert_eq!(name, "counterpoise-2026-10-22.json.age");
+        assert!(text.starts_with(b"age-encryption.org/v1\n-> X25519 "));
+        // No ledger text is readable in it.
+        let household = ledger_db::dump::dump_json(file.database()).unwrap();
+        assert!(household.len() > 1000);
+        assert!(!text.windows(9).any(|window| window == b"\"accounts"));
+        assert_eq!(report.bytes, Some(text.len() as u64));
+        assert_eq!(report.detail, None);
+        assert_eq!(
+            report.name.as_deref(),
+            Some("counterpoise-2026-10-22.json.age")
+        );
+
+        let refused = export(
+            file.database(),
+            export_name(day),
+            |name, text| {
+                stored.lock().unwrap().push((name, text));
+                async { Ok(()) }
+            },
+            Copy::<NoCopy>::Off,
+            Seal::Faulty("BACKUP_AGE_RECIPIENT is not an age public key (age1...)".to_owned()),
+        )
+        .await;
+        assert!(refused.err().unwrap().contains("BACKUP_AGE_RECIPIENT"));
+        assert!(
+            stored.lock().unwrap().is_empty(),
+            "a bad recipient stores nothing"
+        );
+    }
+
+    #[test]
+    fn a_large_dump_gets_a_warning_in_the_detail() {
+        assert_eq!(size_note(LARGE_DUMP_BYTES), None);
+        assert_eq!(
+            size_note(25_000_000).as_deref(),
+            Some(
+                "the dump is 25 MB: an export above about 30 MB can run out of memory on the Worker"
+            )
         );
     }
 
@@ -1505,6 +1808,7 @@ mod tests {
             export_name(now.date_naive()),
             put,
             Copy::<NoCopy>::Off,
+            Seal::Off,
         )
         .await
         .unwrap();
@@ -1519,6 +1823,7 @@ mod tests {
             manual_export_name(now),
             put,
             Copy::<NoCopy>::Off,
+            Seal::Off,
         )
         .await
         .unwrap();
@@ -1579,10 +1884,14 @@ mod tests {
                 copied.lock().unwrap().push((name, text));
                 async { Ok(()) }
             }),
+            Seal::Off,
         )
         .await
         .unwrap();
-        assert_eq!(report.detail.as_deref(), Some("stored in R2 and S3"));
+        assert_eq!(
+            report.detail.as_deref(),
+            Some("stored in R2 and S3; not encrypted: BACKUP_AGE_RECIPIENT is not set")
+        );
         let first = stored.lock().unwrap().pop().unwrap();
         let second = copied.lock().unwrap().pop().unwrap();
         assert_eq!(first.0, "counterpoise-2026-11-04.json");
@@ -1595,6 +1904,7 @@ mod tests {
             export_name(day),
             store,
             Copy::On(|_, _| async { Err("S3 answered 403 (AccessDenied)".to_owned()) }),
+            Seal::Off,
         )
         .await;
         assert_eq!(
@@ -1609,6 +1919,7 @@ mod tests {
             export_name(day),
             store,
             Copy::<NoCopy>::Faulty("BACKUP_S3_REGION is not set".to_owned()),
+            Seal::Off,
         )
         .await;
         assert_eq!(
@@ -1862,6 +2173,96 @@ mod tests {
         let record = read_record(&database, "recurring");
         assert_eq!(record["lastOk"], serde_json::Value::Null);
         assert_eq!(record["detail"], "Failed to process recurring rules");
+    }
+
+    fn body(value: serde_json::Value) -> crate::error::ApiResult {
+        Ok(axum::Json(value))
+    }
+
+    #[test]
+    fn a_recurring_run_that_leaves_rules_due_is_a_failure() {
+        let clean = body(json!({
+            "success": true, "booksProcessed": 2, "failedBookIds": [],
+            "transactionsCreated": 1, "transactionIds": [7], "skipped": [],
+        }));
+        assert!(report_of(&clean).is_ok());
+
+        let skipped = body(json!({
+            "success": true, "booksProcessed": 2, "failedBookIds": [],
+            "transactionsCreated": 0, "transactionIds": [],
+            "skipped": [{ "bookId": 2, "ruleId": 9, "reason": "fewer than 2 template splits" }],
+        }));
+        let failure = report_of(&skipped).err().expect("a failure");
+        assert_eq!(
+            failure,
+            "these rules stay due: rule 9 (fewer than 2 template splits)"
+        );
+
+        let unread = body(json!({
+            "success": true, "booksProcessed": 2, "failedBookIds": [4],
+            "transactionsCreated": 0, "transactionIds": [], "skipped": [],
+        }));
+        assert_eq!(
+            report_of(&unread).err().expect("a failure"),
+            "the rules of 1 book(s) could not be read"
+        );
+    }
+
+    #[test]
+    fn a_plaid_run_fails_only_when_each_connection_failed() {
+        assert!(plaid_report(0, 0).is_ok());
+        assert_eq!(plaid_report(0, 4).unwrap().detail, None);
+        assert_eq!(
+            plaid_report(1, 4).unwrap().detail.as_deref(),
+            Some("1 of 4 bank connections failed to sync: see the Sync page")
+        );
+        assert_eq!(
+            plaid_report(4, 4).err().expect("a failure"),
+            "each of the 4 bank connections failed to sync: see the Sync page"
+        );
+        // A manual run reports through report_of.
+        let manual = body(json!({
+            "success": true, "tokensFound": 2, "tokensSynced": 0, "tokensSkipped": 0,
+            "tokensFailed": 2, "errors": [{}, {}],
+        }));
+        assert!(report_of(&manual).is_err());
+    }
+
+    #[test]
+    fn the_plaid_cursor_carries_the_counts_of_the_run() {
+        assert_eq!(plaid_cursor(None), (None, 0, 0));
+        // The form before the counts.
+        assert_eq!(plaid_cursor(Some("12")), (Some(12), 0, 0));
+        assert_eq!(plaid_cursor(Some("12:1:3")), (Some(12), 1, 3));
+    }
+
+    #[test]
+    fn a_price_sync_fails_when_each_request_failed() {
+        let all = body(json!({
+            "success": true, "securitiesFound": 2, "symbolsRequested": 2, "pricesInserted": 0,
+            "pricesSkipped": 2, "errors": [{ "symbol": "A" }, { "symbol": "B" }],
+        }));
+        assert_eq!(
+            report_of(&all).err().expect("a failure"),
+            "each of the 2 Tiingo price requests failed"
+        );
+        // Two books hold AAPL: one request, and it failed.
+        let shared = body(json!({
+            "success": true, "securitiesFound": 2, "symbolsRequested": 1, "pricesInserted": 0,
+            "pricesSkipped": 2, "errors": [{ "symbol": "AAPL" }],
+        }));
+        assert_eq!(
+            report_of(&shared).err().expect("a failure"),
+            "each of the 1 Tiingo price requests failed"
+        );
+        let some = body(json!({
+            "success": true, "securitiesFound": 3, "symbolsRequested": 3, "pricesInserted": 2,
+            "pricesSkipped": 1, "errors": [{ "symbol": "A" }],
+        }));
+        assert_eq!(
+            report_of(&some).unwrap().detail.as_deref(),
+            Some("1 of 3 Tiingo price requests failed")
+        );
     }
 
     #[tokio::test]

@@ -271,6 +271,8 @@ export interface PlaidAccount {
   type: string;
   subtype: string | null;
   counterpoiseAccountId: number | null;
+  /** The next sync fetches the recent rows of this account again (migration 0027). */
+  backfillPending: boolean;
   createdAt: Date;
   updatedAt: Date;
 }

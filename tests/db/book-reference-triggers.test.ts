@@ -8,6 +8,7 @@ import {
   createTransactionWithSplits,
 } from "@/tests/helpers/db-utils";
 import { exec, insert, scalar, type Row } from "@/tests/helpers/sql";
+import { nonEmpty } from "@/tests/helpers/non-empty";
 
 /**
  * Some references from one book row to another have a single-column foreign
@@ -149,7 +150,7 @@ describe("book reference triggers", () => {
 
   const crossBook = /cross-book reference/;
 
-  describe.each(references.map((reference) => ({ ...reference, name: `${reference.table}.${reference.column}` })))("$name", (reference) => {
+  describe.each(nonEmpty(references.map((reference) => ({ ...reference, name: `${reference.table}.${reference.column}` }))))("$name", (reference) => {
     const withRef = (value: number | null): Row => ({ ...reference.row(), [reference.column]: value });
 
     it("accepts a row of the same book and refuses a row of another book on insert", async () => {

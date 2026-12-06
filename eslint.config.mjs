@@ -27,7 +27,7 @@ const config = [
   // copy, and with several worktrees it runs out of memory.
   {
     ignores: [
-      ".next", "node_modules", "coverage", "out", ".claude/worktrees", "lib/wasm/generated",
+      "node_modules", "coverage", ".claude/worktrees", "lib/wasm/generated",
       // Build output at any depth, as in .gitignore, such as the local Worker
       // bundle in rust-api/worker/build/.
       "**/build", "**/dist",
@@ -45,7 +45,9 @@ const config = [
   ...tseslint.configs.recommended,
   {
     rules: {
-      "@typescript-eslint/no-unused-vars": "warn",
+      // A name that starts with "_" is unused on purpose, for example the
+      // rest parameter that gives a vi.fn() mock its call type.
+      "@typescript-eslint/no-unused-vars": ["warn", { argsIgnorePattern: "^_" }],
       "@typescript-eslint/no-unused-expressions": "warn",
     },
   },

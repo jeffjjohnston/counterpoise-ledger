@@ -17,8 +17,12 @@ export interface BookResourceOptions<T> {
   tables: Iterable<string>;
   /** Shown in place of the page when no data of this resource is on the screen. */
   loadError: string;
-  /** Shown as a toast when a reload fails and the data on the screen stays. */
-  refreshError: string;
+  /**
+   * Shown as a toast when a reload fails and the data on the screen stays.
+   * Without it, a failed reload is quiet: for a part of a page, such as a
+   * chart or the options of a form, a toast for each failure is too much.
+   */
+  refreshError?: string;
   /** While true (an editor is open), a live change waits. */
   paused?: boolean;
 }
@@ -44,8 +48,8 @@ export interface BookResource<T> {
  *   order.
  * - **The first answer, not the first request, decides the kind of error.**
  *   While no data of this resource is on the screen, a failure is `error`,
- *   for a full-page message. After that, a failure is a toast, and the data
- *   stays: it is still correct.
+ *   for a full-page message. After that, a failure is a toast (or nothing,
+ *   without `refreshError`), and the data stays: it is still correct.
  * - **A reload does not show the loading state.** The search text, the sort
  *   order and the scroll position of the page stay as they are.
  */
@@ -78,7 +82,8 @@ export function useBookResource<T>(options: BookResourceOptions<T>): BookResourc
     } catch {
       if (mine !== latest.current) return;
       if (shown.current) {
-        current.current.toast.error(current.current.refreshError);
+        const { toast, refreshError } = current.current;
+        if (refreshError !== undefined) toast.error(refreshError);
       } else {
         setError(current.current.loadError);
         setLoading(false);

@@ -5,10 +5,12 @@ import { useRouter } from "@/lib/navigation";
 import { apiDelete, toMessage } from "@/lib/api-client";
 import { BOOK_SESSION_ENDED_EVENT } from "@/lib/events";
 import type { BookSummary } from "@/components/BookRoleProvider";
+import { useConfirm } from "@/components/ui/ConfirmProvider";
 
 /** The owner's control to delete the book. It asks two times. */
 export function DeleteBookSettings({ book }: { book: BookSummary }) {
   const router = useRouter();
+  const confirm = useConfirm();
   const [confirming, setConfirming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
@@ -18,7 +20,12 @@ export function DeleteBookSettings({ book }: { book: BookSummary }) {
       setConfirming(true);
       return;
     }
-    if (!window.confirm(`Delete "${book.name}" permanently? This removes all data in this book and cannot be undone.`)) return;
+    const confirmed = await confirm({
+      title: "Delete book?",
+      body: `Delete "${book.name}" permanently? This removes all data in this book and cannot be undone.`,
+      confirmLabel: "Delete book",
+    });
+    if (!confirmed) return;
     setDeleting(true);
     setError("");
     try {

@@ -124,8 +124,9 @@ writes their references.
   - Special field: `isInvestmentCash` for auto-created investment cash accounts
   - `icon` (nullable): one emoji grapheme. **`null` means "inherit from the parent account" — never "no icon".** Resolved at render time by `resolveAccountIconSource()`; only `income`/`expense` accounts show a picker or resolve an icon for display
 
-- **payees**: `name` keeps the case that was first typed, but a name matches
-  without letter case: `payees_name_book_unique` refuses an exact repeat, and
+- **payees**: `name` stores the normalized spelling from creation or the latest
+  rename. Names match without letter case within a book.
+  `payees_name_book_unique` refuses an exact repeat, and
   `payees_book_name_nocase` (migration 0009, `name COLLATE NOCASE`) refuses an
   ASCII case variant in the same book. A lookup compares `name_fold`. See
   [patterns-and-gotchas.md](patterns-and-gotchas.md).
@@ -181,6 +182,11 @@ writes their references.
     lots point back at the split that opened them (`openedSplitId`), never the
     other way round
   - Stores shares and prices in micros (1,000,000 = 1 share/dollar)
+  - It cascades from `securities` and `accounts` (`ON DELETE CASCADE`), so a
+    delete of either would erase investment history and leave the
+    transactions. Migration 0022 adds triggers that refuse such a delete
+    while the book exists (a book delete still cascades). The delete routes
+    check first and give their 400, in the same transaction as the delete
 
 - **investmentLots**: FIFO lot tracking, scoped to (book, account, security)
   - Quantities live on the row: `originalSharesMicros`/`originalBasisCents` and `remainingSharesMicros`/`remainingBasisCents`
@@ -188,6 +194,18 @@ writes their references.
 - **investmentLotAllocations**: which lots a sell consumed, and how much of each
   - One row per (sell split, lot): `sharesMicros`, `basisCents`, `proceedsCents`
   - Realized gain is always `proceedsCents - basisCents`; never stored
+
+- **idempotencyKeys**: The `Idempotency-Key` of each `POST` for a day
+  (migration 0023, `rust-api/server/src/idempotency.rs`). `scope` is
+  `user:<id>`, the user that the route's own authentication found;
+  `(scope, idempotencyKey)` is unique. A
+  row with no `status` is a request still running; a 2xx answer is stored in
+  `status`, `contentType` and `body`; a failed request deletes its row. The
+  prune job deletes rows older than a day, and a dump leaves the table out.
+  `accessLevel` (migration 0026) is the highest level (`read`, `write`,
+  `owner`) that the route's own checks accepted for the stored answer. A
+  replay asks for it again, so an owner-only answer goes only to an owner.
+  NULL (a row from before 0026) asks for write access only.
 
 - **transactionChanges**: The change log of the delta sync
   (`GET /api/b/{bookId}/transactions/changes`). Fields: `seq` (the cursor),
@@ -220,10 +238,11 @@ writes their references.
   - `status` has a CHECK constraint (migration 0019): only `new`, `resolved` and `wontfix`. `type` has none: the route validates it
   - Written by `ReportIssueModal`; read when triaging reports
   - `githubIssueNumber` is set only by the `issue-sync` job: the issue it opened in the configured GitHub repo. The HTTP and MCP routes do not return it. See [issue-sync.md](issue-sync.md)
+  - `origin` (`app`/`mcp`, migration 0021) records whether a person in the app or an MCP tool filed the report. The create route sets it from `crate::mcp::in_tool_call()`, and an update by an MCP tool sets it to `mcp` for good (an assistant must not put its text into a pending report that a person filed); no request field sets it. The routes do not return it. The issue-sync job labels an `mcp` report `from-assistant`
 
 - **plaidTokens** / **plaidAccounts** / **plaidTransactionReconciliation**: Plaid bank sync integration
   - `plaidTokens`: Stores Plaid access tokens and `syncCursor` for incremental transaction sync. `access_token` is ciphertext whenever `access_token_key` (the sealing key's ID) is set; read and write it only through `Plaid::open_token()` and `Plaid::seal_token()` (see "Access tokens at rest" in [plaid-sync.md](plaid-sync.md))
-  - `plaidAccounts`: Links Plaid accounts to Counterpoise accounts (`counterpoiseAccountId`)
+  - `plaidAccounts`: Links Plaid accounts to Counterpoise accounts (`counterpoiseAccountId`). `backfillPending` (migration 0027) is set when an account with no mapping gets one, and the next sync fetches its recent rows from the start (see "A new mapping fetches the recent rows of its account again" in [plaid-sync.md](plaid-sync.md))
   - `plaidTransactionReconciliation`: Staged Plaid transactions awaiting reconciliation
     - `resolutionStatus`: `pending`, `matched`, `created`, `ignored`
     - `reviewReason`: NULL, `plaid_modified` or `plaid_removed` (flags items needing human review)

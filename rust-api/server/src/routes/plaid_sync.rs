@@ -153,14 +153,16 @@ async fn sync_locked(
     access: &BookAccess<'_, Write>,
     token_id: i32,
 ) -> Result<SyncResult, SyncError> {
-    let token: Option<(bool, String, Option<String>, Option<String>)> = database
+    // is_demo, access_token, access_token_key, sync_cursor, item_id.
+    type StoredToken = (bool, String, Option<String>, Option<String>, String);
+    let token: Option<StoredToken> = database
         .query_optional(
-            "SELECT is_demo, access_token, access_token_key, sync_cursor FROM plaid_tokens
+            "SELECT is_demo, access_token, access_token_key, sync_cursor, item_id FROM plaid_tokens
              WHERE id = ?1 AND book_id = ?2 LIMIT 1",
             &params![token_id, access.book_id()],
         )
         .map_err(failed)?;
-    let Some((is_demo, stored_token, token_key, cursor)) = token else {
+    let Some((is_demo, stored_token, token_key, cursor, item_id)) = token else {
         return Err(SyncError::Refused(StatusCode::NOT_FOUND, "Token not found"));
     };
     if is_demo {
@@ -171,7 +173,11 @@ async fn sync_locked(
     }
     // A token that does not open is a failed sync of this connection, so
     // its `last_error` says why.
-    let result = match plaid.open_token(&stored_token, token_key.as_deref()) {
+    let binding = crate::plaid_token_keys::Binding {
+        book_id: i64::from(access.book_id()),
+        item_id: &item_id,
+    };
+    let result = match plaid.open_token(&stored_token, token_key.as_deref(), binding) {
         Ok(access_token) => {
             sync_steps(database, plaid, access, token_id, &access_token, cursor).await
         }
@@ -274,9 +280,9 @@ async fn sync_steps(
     access_token: &str,
     cursor: Option<String>,
 ) -> Result<SyncResult, SyncError> {
-    let linked: Vec<(i32, String, String)> = database
+    let linked: Vec<(i32, String, String, bool)> = database
         .query(
-            "SELECT pa.id, pa.plaid_account_id, a.type
+            "SELECT pa.id, pa.plaid_account_id, a.type, pa.backfill_pending
              FROM plaid_accounts pa JOIN accounts a ON pa.counterpoise_account_id = a.id
              WHERE pa.token_id = ?1 ORDER BY pa.id",
             &params![token_id],
@@ -290,7 +296,7 @@ async fn sync_steps(
     }
     if linked
         .iter()
-        .any(|(_, _, kind)| kind != "asset" && kind != "liability")
+        .any(|(_, _, kind, _)| kind != "asset" && kind != "liability")
     {
         return Err(SyncError::Refused(
             StatusCode::BAD_REQUEST,
@@ -299,23 +305,59 @@ async fn sync_steps(
     }
     let links: HashMap<String, i32> = linked
         .iter()
-        .map(|(link_id, plaid_account_id, _)| (plaid_account_id.clone(), *link_id))
+        .map(|(link_id, plaid_account_id, _, _)| (plaid_account_id.clone(), *link_id))
         .collect();
-    let link_ids: Vec<i32> = linked.iter().map(|(link_id, _, _)| *link_id).collect();
+    let link_ids: Vec<i32> = linked.iter().map(|(link_id, _, _, _)| *link_id).collect();
+    // The accounts that were mapped after the cursor moved past their rows.
+    let backfill_links: HashMap<String, i32> = linked
+        .iter()
+        .filter(|(_, _, _, backfill)| *backfill)
+        .map(|(link_id, plaid_account_id, _, _)| (plaid_account_id.clone(), *link_id))
+        .collect();
 
     let is_initial = cursor.as_deref().is_none_or(str::is_empty);
+    let cutoff = (platform::today() - Days::new(INITIAL_SYNC_DAYS.into()))
+        .format("%Y-%m-%d")
+        .to_string();
+    let recent =
+        |item: &Value| item["date"].as_str().expect("a checked sync item") >= cutoff.as_str();
+    // An initial sync fetches from the start for every account. Otherwise
+    // the accounts with `backfill_pending` get the rows of an initial sync
+    // from a second fetch from the start. That fetch comes first, so the
+    // changes from the stored cursor apply over it. Its cursor is not kept.
+    let backfill = if is_initial || backfill_links.is_empty() {
+        Vec::new()
+    } else {
+        let (mut backfill, _, _, _) = fetch_all_pages(plaid, access_token, None)
+            .await
+            .map_err(SyncError::Failed)?;
+        backfill.retain(|item| recent(item));
+        backfill
+    };
     let (mut added, modified, removed, next_cursor) =
         fetch_all_pages(plaid, access_token, cursor.as_deref())
             .await
             .map_err(SyncError::Failed)?;
     let now = now_millis();
     if is_initial {
-        let cutoff = (platform::today() - Days::new(INITIAL_SYNC_DAYS.into()))
-            .format("%Y-%m-%d")
-            .to_string();
-        added.retain(|item| item["date"].as_str().expect("a checked sync item") >= cutoff.as_str());
+        added.retain(|item| recent(item));
     }
 
+    // An item that the pages from the cursor also add counts one time.
+    let added_ids: HashSet<&str> = added
+        .iter()
+        .filter_map(|item| item["transaction_id"].as_str())
+        .collect();
+    let mut backfilled = 0;
+    for (link_id, items) in &group_by_link(&backfill, &backfill_links) {
+        for item in items.iter().filter(|item| !is_pending(item)) {
+            let new_row =
+                stage_backfilled(database, access, *link_id, item, now).map_err(failed)?;
+            if new_row && !added_ids.contains(item["transaction_id"].as_str().unwrap_or_default()) {
+                backfilled += 1;
+            }
+        }
+    }
     let added_groups = group_by_link(&added, &links);
     for (link_id, items) in &added_groups {
         for item in items.iter().filter(|item| !is_pending(item)) {
@@ -352,13 +394,35 @@ async fn sync_steps(
     // cursor that moves past rows that a reset deleted loses them for good.
     // When the compare fails, the stored cursor stays, so the next sync
     // fetches from it and stages the rows again.
+    //
+    // The same transaction clears the backfill flag of each account that this
+    // sync staged from the start: an initial sync clears every flag. A flag
+    // that a mapping set during the sync stays for the next sync.
+    let cleared: Vec<i32> = if is_initial {
+        link_ids.clone()
+    } else {
+        backfill_links.values().copied().collect()
+    };
     let saved = database
-        .execute(
-            "UPDATE plaid_tokens SET sync_cursor = ?2, last_synced_at = ?3, last_error = NULL,
+        .transaction(|tx| {
+            let saved = tx.execute(
+                "UPDATE plaid_tokens SET sync_cursor = ?2, last_synced_at = ?3, last_error = NULL,
                     updated_at = ?3
              WHERE id = ?1 AND sync_cursor IS ?4",
-            &params![token_id, &next_cursor, now, &cursor],
-        )
+                &params![token_id, &next_cursor, now, &cursor],
+            )?;
+            if saved > 0 && !cleared.is_empty() {
+                tx.execute(
+                    &format!(
+                        "UPDATE plaid_accounts SET backfill_pending = 0
+                         WHERE backfill_pending = 1 AND id {in1}",
+                        in1 = sql::in_integers("?1")
+                    ),
+                    &params![sql::json_array(&cleared)],
+                )?;
+            }
+            Ok::<_, store::Error>(saved)
+        })
         .map_err(failed)?;
     if saved == 0 {
         return Err(SyncError::Refused(StatusCode::CONFLICT, CONNECTION_CHANGED));
@@ -388,7 +452,7 @@ async fn sync_steps(
             .sum()
     };
     Ok(SyncResult {
-        added: staged(&added_groups),
+        added: staged(&added_groups) + backfilled,
         modified: staged(&modified_groups),
         removed: removed.len(),
         auto_matched,
@@ -619,6 +683,34 @@ fn stage_added(
     database.transaction(|tx| {
         let row = tx.query_row(&sql, &values)?;
         store_merchant_key(tx, row)
+    })
+}
+
+/// Stages one item of a backfill (an account mapped after the cursor moved
+/// past its rows) when the link has no row for it yet, and tells whether it
+/// did. A row that is already staged keeps its values, its status and its
+/// flag: a backfill only adds what the shared cursor dropped.
+fn stage_backfilled(
+    database: &Database,
+    access: &BookAccess<'_, Write>,
+    link_id: i32,
+    item: &Value,
+    now: NaiveDateTime,
+) -> Result<bool, store::Error> {
+    let staged = Staged::from_item(item);
+    let sql = format!(
+        "INSERT INTO plaid_transaction_reconciliation ({STAGED_COLUMNS})
+         VALUES ({STAGED_VALUES})
+         ON CONFLICT (plaid_account_link_id, plaid_transaction_id) DO NOTHING
+         RETURNING id, merchant_name, name"
+    );
+    database.transaction(|tx| {
+        let row: Option<Returned> =
+            tx.query_optional(&sql, &staged_params(access, link_id, &staged, now)?)?;
+        match row {
+            Some(row) => store_merchant_key(tx, row).map(|()| true),
+            None => Ok(false),
+        }
     })
 }
 

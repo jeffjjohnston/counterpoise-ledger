@@ -17,6 +17,7 @@ import { useBookId } from "@/hooks/useBookId";
 import { useBookRole } from "@/components/BookRoleProvider";
 import { useLiveReload } from "@/components/BookChangesProvider";
 import { useLatestRequest } from "@/hooks/useLatestRequest";
+import { useBookResource } from "@/hooks/useBookResource";
 import { apiGet, apiPost, apiPut, apiDelete, toMessage } from "@/lib/api-client";
 import type {
   AccountWithBalance,
@@ -61,7 +62,6 @@ export default function SyncTokensPage() {
   const bookId = useBookId();
   const { isOwner, status: roleStatus } = useBookRole();
   const [tokens, setTokens] = useState<PlaidTokenListItem[]>([]);
-  const [accounts, setAccounts] = useState<AccountWithBalance[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -93,6 +93,27 @@ export default function SyncTokensPage() {
   const [assignSaving, setAssignSaving] = useState(false);
   const [assignError, setAssignError] = useState<string | null>(null);
 
+  // The token forms and the account mapping keep their own state, but their
+  // fields come from the loaded rows. So while one is open, a reload after a
+  // change by another client (another tab, an MCP tool, a scheduled job)
+  // waits until it closes.
+  const formOpen = showAddModal || showEditModal || showAssignModal;
+
+  const loadAccounts = useCallback(async () => {
+    const data = await apiGet<AccountWithBalance[]>(`/api/b/${bookId}/accounts`);
+    return [...flattenAccounts(Array.isArray(data) ? data : [])].sort((a, b) => a.name.localeCompare(b.name));
+  }, [bookId]);
+  // The account list only fills the assignment dropdown, so a failure must
+  // not stop the token list (fetchTokens, below), and the page does not show
+  // it. The list starts empty, and a failed reload keeps the old list.
+  const { data: accounts } = useBookResource<AccountWithBalance[]>({
+    initial: [],
+    load: loadAccounts,
+    tables: ACCOUNT_TABLES,
+    loadError: "Could not load accounts.",
+    paused: formOpen,
+  });
+
   // Accounts a Plaid account can map to: active bank or credit-card accounts.
   const assignableAccounts = useMemo(
     () =>
@@ -105,9 +126,8 @@ export default function SyncTokensPage() {
   );
 
   // A live update can start a reload while another is in flight. Only the
-  // latest request of each list may publish its answer.
+  // latest request may publish its answer.
   const tokensRequest = useLatestRequest();
-  const accountsRequest = useLatestRequest();
   // Whether the token list has rendered. A live reload can overtake the
   // first load, so the first answer, not the first request, decides between
   // the error and a quiet failure.
@@ -143,23 +163,6 @@ export default function SyncTokensPage() {
     }
   }, [fetchTokens]);
 
-  const fetchAccounts = useCallback(async () => {
-    // A failure does not throw. The account list only fills the assignment
-    // dropdown, so a failure must not stop the token list (fetchTokens,
-    // above). The list starts empty, and a failed reload keeps the old list.
-    const isLatest = accountsRequest();
-    try {
-      const data = await apiGet<AccountWithBalance[]>(`/api/b/${bookId}/accounts`);
-      if (!isLatest()) return;
-      const flatAccounts = flattenAccounts(Array.isArray(data) ? data : []);
-      setAccounts(
-        [...flatAccounts].sort((a, b) => a.name.localeCompare(b.name))
-      );
-    } catch {
-      // Keep the accounts that are on the screen.
-    }
-  }, [bookId, accountsRequest]);
-
   // Before the list has rendered, a failure shows the error and ends the
   // loading state. After that, a failed background reload keeps the list on
   // the screen and shows nothing: the next reload tries again.
@@ -174,17 +177,9 @@ export default function SyncTokensPage() {
     setLoading(true);
     setError(null);
     fetchTokens().catch(tokensFailed);
-    // fetchAccounts catches its own failures, so it cannot reject.
-    void fetchAccounts();
-  }, [fetchAccounts, fetchTokens, tokensFailed]);
+  }, [fetchTokens, tokensFailed]);
 
-  // Another client (another tab, an MCP tool, a scheduled job) changed the
-  // book. The token forms and the account mapping keep their own state, but
-  // their fields come from the loaded rows, so the reloads wait until they
-  // close.
-  const formOpen = showAddModal || showEditModal || showAssignModal;
   useLiveReload(TOKEN_TABLES, () => { fetchTokens().catch(tokensFailed); }, { paused: formOpen });
-  useLiveReload(ACCOUNT_TABLES, () => { void fetchAccounts(); }, { paused: formOpen });
 
   const closeAddModal = () => {
     setShowAddModal(false);

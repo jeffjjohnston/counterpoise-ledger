@@ -39,7 +39,8 @@ pub(crate) async fn net_worth_history(
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Read, FAILURE).await?;
     let params = first_query_values(raw_query.as_deref());
     let start_date = query_date_param(&params, "startDate")?;
-    let end_date = query_date_param(&params, "endDate")?.unwrap_or_else(local_today);
+    let today = local_today();
+    let end_date = query_date_param(&params, "endDate")?.unwrap_or_else(|| today.clone());
     let by_account = match params.get("groupBy").map(String::as_str) {
         None => false,
         Some("account") => true,
@@ -83,6 +84,7 @@ pub(crate) async fn net_worth_history(
             .map_err(|cause| internal_error(cause, FAILURE))?,
         investment_account_ids: investment_accounts(pool, book_id)
             .map_err(|cause| internal_error(cause, FAILURE))?,
+        today,
     };
     if by_account {
         let accounts =

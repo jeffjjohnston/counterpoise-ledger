@@ -53,70 +53,59 @@ pub fn import_payees(
     let names = payee_names(transactions);
     println!("Found {} unique payees", names.len());
 
-    if context.options.dry_run {
-        println!("  [DRY RUN] Would import payees:");
-        for name in names.iter().take(10) {
-            println!("    {name}");
-        }
-        if names.len() > 10 {
-            println!("    ... and {} more", names.len() - 10);
-        }
-        stats.imported = names.len();
-    } else {
-        // A payee that the book already has, in any letter case, is reused:
-        // the exact spelling first, then the oldest.
-        let mut existing: std::collections::HashMap<String, Vec<(i32, String)>> =
-            std::collections::HashMap::new();
-        let rows: Vec<(i32, String)> = tx.query(
-            "SELECT id, name FROM payees WHERE book_id = ?1 ORDER BY id",
-            &params![context.book_id],
-        )?;
-        for (id, name) in rows {
-            existing
-                .entry(payee_key(&name))
-                .or_default()
-                .push((id, name));
-        }
-        for (count, name) in names.iter().enumerate() {
-            if let Some(variants) = existing.get(&payee_key(name)) {
-                let id = variants
-                    .iter()
-                    .find(|(_, stored)| stored == name)
-                    .unwrap_or(&variants[0])
-                    .0;
-                context.ids.payees.insert(payee_key(name), id);
-                if context.options.verbose {
-                    println!("  = {name} (existing payee)");
-                }
-                continue;
+    // A payee that the book already has, in any letter case, is reused:
+    // the exact spelling first, then the oldest.
+    let mut existing: std::collections::HashMap<String, Vec<(i32, String)>> =
+        std::collections::HashMap::new();
+    let rows: Vec<(i32, String)> = tx.query(
+        "SELECT id, name FROM payees WHERE book_id = ?1 ORDER BY id",
+        &params![context.book_id],
+    )?;
+    for (id, name) in rows {
+        existing
+            .entry(payee_key(&name))
+            .or_default()
+            .push((id, name));
+    }
+    for (count, name) in names.iter().enumerate() {
+        if let Some(variants) = existing.get(&payee_key(name)) {
+            let id = variants
+                .iter()
+                .find(|(_, stored)| stored == name)
+                .unwrap_or(&variants[0])
+                .0;
+            context.ids.payees.insert(payee_key(name), id);
+            if context.options.verbose {
+                println!("  = {name} (existing payee)");
             }
-            let outcome = tx.savepoint(|sp| {
-                sp.query_row::<i32>(
-                    "INSERT INTO payees (book_id, name, created_at, name_fold)
+            continue;
+        }
+        let outcome = tx.savepoint(|sp| {
+            sp.query_row::<i32>(
+                "INSERT INTO payees (book_id, name, created_at, name_fold)
                      VALUES (?1, ?2, ?3, ?4) RETURNING id",
-                    &params![
-                        context.book_id,
-                        name,
-                        context.now,
-                        ledger_db::folds::fold(name)
-                    ],
-                )
-                .map_err(row_error)
-            })?;
-            match outcome {
-                Ok(payee_id) => {
-                    context.ids.payees.insert(payee_key(name), payee_id);
-                    if context.options.verbose {
-                        println!("  ✓ {name}");
-                    } else if (count + 1) % 100 == 0 {
-                        println!("  Progress: {}/{} payees...", count + 1, names.len());
-                    }
-                    stats.imported += 1;
+                &params![
+                    context.book_id,
+                    name,
+                    context.now,
+                    ledger_db::folds::fold(name)
+                ],
+            )
+            .map_err(row_error)
+        })?;
+        match outcome {
+            Ok(payee_id) => {
+                context.ids.payees.insert(payee_key(name), payee_id);
+                if context.options.verbose {
+                    println!("  ✓ {name}");
+                } else if (count + 1) % 100 == 0 {
+                    println!("  Progress: {}/{} payees...", count + 1, names.len());
                 }
-                Err(message) => {
-                    stats.errors += 1;
-                    eprintln!("  ✗ Error importing payee \"{name}\": {message}");
-                }
+                stats.imported += 1;
+            }
+            Err(message) => {
+                stats.errors += 1;
+                eprintln!("  ✗ Error importing payee \"{name}\": {message}");
             }
         }
     }
@@ -208,6 +197,17 @@ pub fn payee_of(context: &ImportContext, transaction: &Item) -> Option<i32> {
     context.ids.payees.get(&payee_key(&name)).copied()
 }
 
+/// Prints the error line of a row that the checks refuse. The line names the
+/// description and the date too, because the refused row can have no ID.
+fn rejected(transaction: &Item, message: &str) {
+    eprintln!(
+        "  ✗ Error importing transaction {} - {} on {}: {message}",
+        item_id(transaction),
+        describe(transaction),
+        text(transaction, "dt").as_deref().unwrap_or("undefined")
+    );
+}
+
 #[derive(Default)]
 pub struct TransactionStats {
     pub imported: usize,
@@ -234,89 +234,75 @@ pub fn import_transactions(
         transactions.len() - standard.len()
     );
 
-    if context.options.dry_run {
-        println!("  [DRY RUN] Would import transactions:");
-        for transaction in standard.iter().take(5) {
-            println!(
-                "    {} - {} ({} splits)",
-                text(transaction, "dt").as_deref().unwrap_or("undefined"),
-                describe(transaction),
-                extract_splits(transaction).len()
-            );
+    for (count, transaction) in standard.iter().enumerate() {
+        let errors = validation_errors(transaction);
+        if !errors.is_empty() {
+            stats.errors += 1;
+            stats.skipped += 1;
+            rejected(transaction, &errors.join(", "));
+            continue;
         }
-        if standard.len() > 5 {
-            println!("    ... and {} more", standard.len() - 5);
+        let splits = extract_splits(transaction);
+        if !has_valid_accounts(context, transaction, &splits) {
+            context.verbose(format!(
+                "  ⊗ Skipping {}: Referenced accounts not imported",
+                field(transaction, "desc").unwrap_or_else(|| item_id(transaction).into())
+            ));
+            stats.skipped += 1;
+            continue;
         }
-        stats.imported = standard.len();
-    } else {
-        for (count, transaction) in standard.iter().enumerate() {
-            let errors = validation_errors(transaction);
-            if !errors.is_empty() {
+        if splits.is_empty() {
+            stats.errors += 1;
+            stats.skipped += 1;
+            rejected(transaction, "No splits with an account and an amount");
+            continue;
+        }
+        let date = match convert_date(field(transaction, "dt").as_deref()) {
+            Ok(date) => date,
+            Err(message) => {
                 stats.errors += 1;
-                stats.skipped += 1;
+                eprintln!(
+                    "  ✗ Error importing transaction {}: {message}",
+                    item_id(transaction)
+                );
                 continue;
             }
-            let splits = extract_splits(transaction);
-            if !has_valid_accounts(context, transaction, &splits) {
-                context.verbose(format!(
-                    "  ⊗ Skipping {}: Referenced accounts not imported",
-                    field(transaction, "desc").unwrap_or_else(|| item_id(transaction).into())
-                ));
-                stats.skipped += 1;
-                continue;
-            }
-            if splits.is_empty() {
-                stats.errors += 1;
-                stats.skipped += 1;
-                continue;
-            }
-            let date = match convert_date(field(transaction, "dt").as_deref()) {
-                Ok(date) => date,
-                Err(message) => {
-                    stats.errors += 1;
-                    eprintln!(
-                        "  ✗ Error importing transaction {}: {message}",
-                        item_id(transaction)
+        };
+        let new_transaction = NewTransaction {
+            date: date.clone(),
+            description: field(transaction, "desc").map(|text| text.into_owned()),
+            check_number: normalize_optional_text(text(transaction, "chk").as_deref()),
+            payee_id: payee_of(context, transaction),
+            is_reconciled: is_transaction_reconciled(transaction),
+        };
+        let outcome = tx.savepoint(|sp| {
+            write_transaction(sp, context, transaction, &new_transaction, &splits)
+        })?;
+        match outcome {
+            Ok(written) => {
+                stats.splits += written;
+                if context.options.verbose {
+                    println!(
+                        "  ✓ {date} - {} ({} splits)",
+                        describe(transaction),
+                        splits.len() + 1
                     );
-                    continue;
-                }
-            };
-            let new_transaction = NewTransaction {
-                date: date.clone(),
-                description: field(transaction, "desc").map(|text| text.into_owned()),
-                check_number: normalize_optional_text(text(transaction, "chk").as_deref()),
-                payee_id: payee_of(context, transaction),
-                is_reconciled: is_transaction_reconciled(transaction),
-            };
-            let outcome = tx.savepoint(|sp| {
-                write_transaction(sp, context, transaction, &new_transaction, &splits)
-            })?;
-            match outcome {
-                Ok(written) => {
-                    stats.splits += written;
-                    if context.options.verbose {
-                        println!(
-                            "  ✓ {date} - {} ({} splits)",
-                            describe(transaction),
-                            splits.len() + 1
-                        );
-                    } else if (count + 1) % 500 == 0 {
-                        println!(
-                            "  Progress: {}/{} ({:.1}%) transactions...",
-                            count + 1,
-                            standard.len(),
-                            (count + 1) as f64 / standard.len() as f64 * 100.0
-                        );
-                    }
-                    stats.imported += 1;
-                }
-                Err(message) => {
-                    stats.errors += 1;
-                    eprintln!(
-                        "  ✗ Error importing transaction {}: {message}",
-                        item_id(transaction)
+                } else if (count + 1) % 500 == 0 {
+                    println!(
+                        "  Progress: {}/{} ({:.1}%) transactions...",
+                        count + 1,
+                        standard.len(),
+                        (count + 1) as f64 / standard.len() as f64 * 100.0
                     );
                 }
+                stats.imported += 1;
+            }
+            Err(message) => {
+                stats.errors += 1;
+                eprintln!(
+                    "  ✗ Error importing transaction {}: {message}",
+                    item_id(transaction)
+                );
             }
         }
     }

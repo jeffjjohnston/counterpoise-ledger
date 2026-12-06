@@ -128,10 +128,50 @@ impl GitHub {
         Ok(all)
     }
 
+    /// Fails unless the repo has the label. GitHub drops a label that does
+    /// not exist from a new issue, with no error.
+    pub(crate) async fn require_label(&self, label: &str) -> Result<(), String> {
+        let path = format!("/repos/{}/labels/{label}", self.repo()?);
+        match self
+            .send::<serde_json::Value>(Method::GET, &path, |request| request)
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(failure) if failure.starts_with("GitHub answered 404 ") => Err(format!(
+                "The repo has no label {label}. Create it before the job posts a report that an MCP tool filed"
+            )),
+            Err(failure) => Err(failure),
+        }
+    }
+
     pub(crate) async fn create_issue(&self, issue: &NewIssue) -> Result<Issue, String> {
         let path = format!("/repos/{}/issues", self.repo()?);
         self.send(Method::POST, &path, |request| request.json(issue))
             .await
+    }
+
+    /// Comments on the issue, then closes it as completed.
+    pub(crate) async fn close_issue(&self, number: i64, comment: &str) -> Result<(), String> {
+        let repo = self.repo()?;
+        let _: serde_json::Value = self
+            .send(
+                Method::POST,
+                &format!("/repos/{repo}/issues/{number}/comments"),
+                |request| request.json(&serde_json::json!({ "body": comment })),
+            )
+            .await?;
+        let _: Issue = self
+            .send(
+                Method::PATCH,
+                &format!("/repos/{repo}/issues/{number}"),
+                |request| {
+                    request.json(
+                        &serde_json::json!({ "state": "closed", "state_reason": "completed" }),
+                    )
+                },
+            )
+            .await?;
+        Ok(())
     }
 
     /// The issue, or `None` when GitHub answers 404 or 410 (the issue was

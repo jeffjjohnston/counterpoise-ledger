@@ -11,6 +11,10 @@ const DETAILS: ConsentDetails = {
   loopbackOnly: false,
   username: "alice",
   server: "https://books.example.com",
+  books: [
+    { id: 1, name: "Household", role: "owner" },
+    { id: 2, name: "LLC", role: "owner" },
+  ],
 };
 
 function json(status: number, body: unknown): Response {
@@ -67,7 +71,34 @@ describe("ConsentForm", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
     await waitFor(() => expect(leave).toHaveBeenCalledWith("https://claude.ai/cb?code=x"));
     const [, init] = fetchMock.mock.calls.find(([, init]) => init?.method === "POST")!;
-    expect(JSON.parse(String(init?.body))).toEqual({ query: QUERY, approve: true });
+    expect(JSON.parse(String(init?.body))).toEqual({
+      query: QUERY,
+      approve: true,
+      bookIds: null,
+      readOnly: false,
+    });
+  });
+
+  it("sends the books and the read-only choice of the user with the approval", async () => {
+    const fetchMock = stubFetch(() => json(200, DETAILS));
+    const leave = vi.fn();
+    render(<ConsentForm query={QUERY} leave={leave} />);
+    fireEvent.click(await screen.findByLabelText("Only these books"));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(await screen.findByText("Choose at least one book")).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+
+    fireEvent.click(screen.getByLabelText("Household"));
+    fireEvent.click(screen.getByLabelText("Read only (cannot change data)"));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(leave).toHaveBeenCalled());
+    const [, init] = fetchMock.mock.calls.find(([, init]) => init?.method === "POST")!;
+    expect(JSON.parse(String(init?.body))).toEqual({
+      query: QUERY,
+      approve: true,
+      bookIds: [1],
+      readOnly: true,
+    });
   });
 
   // The redirect does not always replace the page: macOS can give an https

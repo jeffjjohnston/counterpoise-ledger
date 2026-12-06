@@ -124,7 +124,9 @@ pub struct ObjectDatabase {
 
 // The isolate has one thread; `Connection` is `Send + Sync` because the
 // server's state is.
+#[allow(unsafe_code)]
 unsafe impl Send for ObjectDatabase {}
+#[allow(unsafe_code)]
 unsafe impl Sync for ObjectDatabase {}
 
 impl ObjectDatabase {
@@ -188,6 +190,7 @@ impl Connection for ObjectDatabase {
         // `transactionSync` calls the closure before it returns, so the
         // borrow of `body` outlives every call. The closure is `'static` only
         // in name.
+        #[allow(unsafe_code)]
         let body: &mut (dyn FnMut() -> bool + 'static) = unsafe { std::mem::transmute(body) };
         let rolled_back = std::rc::Rc::new(Cell::new(false));
         let flag = rolled_back.clone();

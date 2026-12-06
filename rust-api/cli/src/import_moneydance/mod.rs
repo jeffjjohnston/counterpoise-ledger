@@ -17,7 +17,12 @@
 //!   kept every row written before a failure.
 //! - A row that fails does not stop the run, as in the TypeScript. Each unit
 //!   that the TypeScript wrote in one statement or one transaction runs in a
-//!   savepoint here, so a failed unit rolls back alone.
+//!   savepoint here, so a failed unit rolls back alone. With `--overwrite`, a
+//!   failed row rolls back the whole run, and the command fails.
+//! - A dry run runs every phase and every write, with `--overwrite` too, and
+//!   then rolls back. So it finds the same failed rows as an import.
+//! - The export must have a metadata object, only objects in `all_items`, and
+//!   at least one account that the import writes.
 //! - An investment transaction with no `dt` key is a skipped row here. The
 //!   TypeScript sort throws on it and stops the run.
 
@@ -45,7 +50,6 @@ pub fn row_error(cause: store::Error) -> RowError {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImportOptions {
-    pub dry_run: bool,
     pub import_inactive: bool,
     pub import_hidden: bool,
     pub verbose: bool,
@@ -55,6 +59,9 @@ pub struct ImportOptions {
 pub struct ImportArgs {
     pub file_path: String,
     pub book_id: i32,
+    /// Run every phase, then roll back. It is not in `ImportOptions`, so no
+    /// phase can read it: a dry run writes as an import does.
+    pub dry_run: bool,
     pub overwrite: bool,
     pub options: ImportOptions,
 }
@@ -67,8 +74,9 @@ Usage:
 
 Options:
   --book-id <id>         Book ID to import into (required)
-  --dry-run              Parse and validate without writing to database
-  --overwrite            Remove existing data in the target book before import
+  --dry-run              Run the import with its checks, then roll it back
+  --overwrite            Replace the data of the target book. If a row fails,
+                         nothing changes and the command fails
   --no-inactive          Skip inactive accounts
   --no-hidden            Skip hidden accounts
   --verbose              Show detailed progress
@@ -101,9 +109,9 @@ pub fn parse_args(args: &[String]) -> Result<ImportArgs, String> {
     Ok(ImportArgs {
         file_path,
         book_id,
+        dry_run: flag("--dry-run"),
         overwrite: flag("--overwrite"),
         options: ImportOptions {
-            dry_run: flag("--dry-run"),
             import_inactive: !flag("--no-inactive"),
             import_hidden: !flag("--no-hidden"),
             verbose: flag("--verbose"),
@@ -254,44 +262,46 @@ pub struct Export {
 }
 
 impl Export {
-    /// Checks the structure of an export, as `validateExport` does, and
-    /// prints its metadata.
+    /// Checks the structure of an export and prints its metadata. The caller
+    /// calls it before it opens the import transaction, so a file that it
+    /// refuses cannot clear a book with `--overwrite`.
+    ///
+    /// The export must have a metadata object, and `all_items` must be an
+    /// array of objects with at least one account that the import writes.
+    /// An export that is not of this shape is not a Moneydance export, and an
+    /// import of it would replace the book with nothing.
     pub fn from_json(document: Value) -> Result<Self, String> {
         let Value::Object(mut document) = document else {
             return Err("Invalid export: missing metadata".to_owned());
         };
         let metadata = match document.remove("metadata") {
             Some(Value::Object(metadata)) => metadata,
-            Some(value) if is_truthy(&value) => serde_json::Map::new(),
-            _ => return Err("Invalid export: missing metadata".to_owned()),
+            None | Some(Value::Null) => {
+                return Err("Invalid export: missing metadata".to_owned());
+            }
+            Some(_) => return Err("Invalid export: metadata is not an object".to_owned()),
         };
         let Some(Value::Array(all_items)) = document.remove("all_items") else {
             return Err("Invalid export: missing or invalid all_items array".to_owned());
         };
+        let items = all_items
+            .into_iter()
+            .enumerate()
+            .map(|(index, item)| match item {
+                Value::Object(item) => Ok(item),
+                _ => Err(format!(
+                    "Invalid export: item {index} of all_items is not an object"
+                )),
+            })
+            .collect::<Result<Vec<Item>, String>>()?;
+        if !items.iter().any(accounts::is_ledger_account) {
+            return Err("Invalid export: no account records in all_items".to_owned());
+        }
         println!("\n📋 Export Metadata:");
         println!("  Exporter: {}", display(metadata.get("exporter")));
         println!("  Export Date: {}", display(metadata.get("export_date")));
-        println!("  Total Items: {}", all_items.len());
-        // A value that is not an object has no obj_type, so every phase
-        // ignores it.
-        let items = all_items
-            .into_iter()
-            .filter_map(|item| match item {
-                Value::Object(item) => Some(item),
-                _ => None,
-            })
-            .collect();
+        println!("  Total Items: {}", items.len());
         Ok(Self { items })
-    }
-}
-
-fn is_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
-        Value::String(text) => !text.is_empty(),
-        _ => true,
     }
 }
 
@@ -337,6 +347,9 @@ pub fn overwrite_book(tx: &Transaction<'_>, book_id: i32) -> Result<(), store::E
 /// Runs every phase against `export`. A database error stops the run, and
 /// the caller rolls its transaction back. `today` dates an opening balance that
 /// has no creation date and moves stale reminders forward.
+///
+/// Every phase writes its rows, also for `--dry-run`. The caller rolls back
+/// a dry run, so the database keeps no row of it.
 pub fn run_import(
     tx: &Transaction<'_>,
     export: &Export,
@@ -387,17 +400,12 @@ pub fn run_import(
     let split_stats = securities::import_stock_splits(tx, &mut context, &all_items)?;
 
     context.heading("🔁 Phase 6.5: Rebuilding Investment Lots");
-    let mut pairs = 0;
-    if options.dry_run {
-        println!("  [DRY RUN] Would rebuild investment lots for all (account, security) pairs");
-    } else {
-        let found = ledger_db::lots::find_all_lot_pairs(tx, book_id)?;
-        for pair in &found {
-            ledger_db::lots::rebuild_lots(tx, book_id, pair.account_id, pair.security_id)?;
-        }
-        pairs = found.len();
-        println!("  Rebuilt {pairs} (account, security) pair(s)");
+    let found = ledger_db::lots::find_all_lot_pairs(tx, book_id)?;
+    for pair in &found {
+        ledger_db::lots::rebuild_lots(tx, book_id, pair.account_id, pair.security_id)?;
     }
+    let pairs = found.len();
+    println!("  Rebuilt {pairs} (account, security) pair(s)");
 
     let reminder_stats = reminders::import_reminders(tx, &mut context, &reminders, today)?;
 
@@ -497,9 +505,9 @@ mod tests {
             ImportArgs {
                 file_path: "export.json".to_owned(),
                 book_id: 7,
+                dry_run: true,
                 overwrite: true,
                 options: ImportOptions {
-                    dry_run: true,
                     import_inactive: true,
                     import_hidden: false,
                     verbose: false,
@@ -539,14 +547,92 @@ mod tests {
         assert!(!should_show_help(&args(&["x.json", "--help"])));
     }
 
+    fn bank_account() -> Value {
+        serde_json::json!({"obj_type": "acct", "id": "acct-bank", "type": "b", "name": "Bank"})
+    }
+
     #[test]
     fn export_needs_metadata_and_an_item_array() {
         let parse = |value: Value| Export::from_json(value).map(|export| export.items.len());
-        assert!(parse(serde_json::json!({"all_items": []})).is_err());
+        assert!(parse(serde_json::json!({"all_items": [bank_account()]})).is_err());
         assert!(parse(serde_json::json!({"metadata": {}, "all_items": {}})).is_err());
         assert_eq!(
-            parse(serde_json::json!({"metadata": {}, "all_items": [{}, 3, {}]})),
+            parse(serde_json::json!({"metadata": {}, "all_items": [bank_account(), {}]})),
             Ok(2)
         );
+    }
+
+    #[test]
+    fn export_refuses_metadata_that_is_not_an_object() {
+        // A truthy value that is not an object is not export metadata.
+        for metadata in [
+            serde_json::json!(true),
+            serde_json::json!(1),
+            serde_json::json!("x"),
+            serde_json::json!([]),
+        ] {
+            let document = serde_json::json!({"metadata": metadata, "all_items": [bank_account()]});
+            assert_eq!(
+                Export::from_json(document).err().as_deref(),
+                Some("Invalid export: metadata is not an object")
+            );
+        }
+    }
+
+    #[test]
+    fn export_refuses_an_item_that_is_not_an_object() {
+        // Before the fix, the null item was dropped and an empty export
+        // cleared the book with --overwrite.
+        assert_eq!(
+            Export::from_json(serde_json::json!({"metadata": true, "all_items": [null]}))
+                .err()
+                .as_deref(),
+            Some("Invalid export: metadata is not an object")
+        );
+        assert_eq!(
+            Export::from_json(
+                serde_json::json!({"metadata": {}, "all_items": [bank_account(), null]})
+            )
+            .err()
+            .as_deref(),
+            Some("Invalid export: item 1 of all_items is not an object")
+        );
+        assert_eq!(
+            Export::from_json(
+                serde_json::json!({"metadata": {}, "all_items": [3, bank_account()]})
+            )
+            .err()
+            .as_deref(),
+            Some("Invalid export: item 0 of all_items is not an object")
+        );
+    }
+
+    #[test]
+    fn export_needs_an_account_record() {
+        let refused = |items: Value| {
+            Export::from_json(serde_json::json!({"metadata": {}, "all_items": items}))
+                .err()
+                .as_deref()
+                == Some("Invalid export: no account records in all_items")
+        };
+        assert!(refused(serde_json::json!([])));
+        assert!(refused(serde_json::json!([{}])));
+        assert!(refused(serde_json::json!([
+            {"obj_type": "txn", "id": "t1", "dt": "20240101", "acctid": "acct-bank"}
+        ])));
+        // A root, a security, an account without an ID or with an unknown
+        // type is not an account that the import writes.
+        assert!(refused(serde_json::json!([
+            {"obj_type": "acct", "id": "root", "type": "r"},
+            {"obj_type": "acct", "id": "sec", "type": "s"},
+            {"obj_type": "acct", "type": "b"},
+            {"obj_type": "acct", "id": "", "type": "b"},
+            {"obj_type": "acct", "id": "odd", "type": "z"}
+        ])));
+        // The control: accounts and no transactions is a valid export.
+        for kind in ["a", "b", "c", "e", "i", "l", "o", "v"] {
+            let account = serde_json::json!({"obj_type": "acct", "id": "x", "type": kind});
+            assert!(!refused(serde_json::json!([account])), "type {kind}");
+        }
     }
 }

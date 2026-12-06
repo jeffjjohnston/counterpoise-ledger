@@ -350,6 +350,9 @@ pub(crate) async fn run_price_sync(state: &AppState) -> ApiResult {
     let mut result = json!({
         "success": true,
         "securitiesFound": fetchable.len(),
+        // One request per distinct symbol: the job status compares the
+        // failed requests with this count, not with the securities.
+        "symbolsRequested": symbols.len(),
         "pricesInserted": inserted,
         "pricesSkipped": security_ids.len() as u64 - inserted,
     });
@@ -396,19 +399,33 @@ pub(crate) async fn run_recurring(state: &AppState) -> ApiResult {
             error(StatusCode::INTERNAL_SERVER_ERROR, FAILURE)
         })?;
     let mut transaction_ids = Vec::new();
+    let mut books_failed = Vec::new();
+    let mut skipped = Vec::new();
     for &book_id in &books {
         let access = BookAccess::for_system_job(book_id);
         match process_all(&state.database, &access, FAILURE) {
-            Ok(processed) => transaction_ids.extend(processed.transaction_ids),
+            Ok(processed) => {
+                transaction_ids.extend(processed.transaction_ids);
+                skipped.extend(processed.skipped.iter().map(|(rule_id, reason)| {
+                    json!({ "bookId": book_id, "ruleId": rule_id, "reason": reason })
+                }));
+            }
             // process_all logs the cause.
-            Err(_) => tracing::error!(book_id, "Recurring rules of a book failed"),
+            Err(_) => {
+                tracing::error!(book_id, "Recurring rules of a book failed");
+                books_failed.push(book_id);
+            }
         }
     }
+    // The job status reads `failedBookIds` and `skipped`: a rule that stays
+    // due is a failure of the job, not a success.
     Ok(Json(json!({
         "success": true,
         "booksProcessed": books.len(),
+        "failedBookIds": books_failed,
         "transactionsCreated": transaction_ids.len(),
         "transactionIds": transaction_ids,
+        "skipped": skipped,
     })))
 }
 

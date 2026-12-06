@@ -205,6 +205,21 @@ describe("Plaid connection HTTP parity", () => {
     [stored] = await rows<PlaidToken>("SELECT * FROM plaid_tokens WHERE id = $1", [token.id]);
     expectSealed(stored, "replaced-token");
     expect(replaced.accessTokenMasked).toBe("repl********oken");
+    // The ciphertext is bound to its Item, so a new itemId seals the kept
+    // token again: it still opens.
+    const sealedForItem = stored.accessToken;
+    const moved = await ok(client, path, json("PUT", { financialInstitution: "New Bank", itemId: "item-newer" }));
+    expect(moved.accessTokenMasked).toBe("repl********oken");
+    [stored] = await rows<PlaidToken>("SELECT * FROM plaid_tokens WHERE id = $1", [token.id]);
+    expectSealed(stored, "replaced-token");
+    expect(stored.accessToken).not.toBe(sealedForItem);
+    // A ciphertext copied into another row does not open there.
+    const copy = await createPlaidToken({ financialInstitution: "C", itemId: "item-c", accessToken: "token-c" });
+    await exec("UPDATE plaid_tokens SET access_token = $1, access_token_key = $2 WHERE id = $3", [stored.accessToken, stored.accessTokenKey, copy.id]);
+    const copied = await client.request("/api/b/1/sync/tokens", {}, { contract: false });
+    expect(copied.status).toBe(500);
+    expect(((await copied.json()) as { error: string }).error).toContain("does not open");
+    await exec("DELETE FROM plaid_tokens WHERE id = $1", [copy.id]);
 
     await expectError(client, path, json("PUT", { financialInstitution: "A", itemId: "item-b" }), 409, "A token with this itemId already exists");
     const required = "financialInstitution and itemId are required";

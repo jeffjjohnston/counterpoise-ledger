@@ -11,6 +11,9 @@ vi.mock("@/lib/navigation", async () =>
 );
 
 vi.mock("@/components/ui/Modal", () => ({
+  // The controls call it to report a pick; the mock has no dialog to tell.
+  useMarkModalTouched: () => () => {},
+  isModalOpen: () => false,
   Modal: ({ isOpen, children }: { isOpen: boolean; children: React.ReactNode }) =>
     isOpen ? <div data-testid="modal">{children}</div> : null,
 }));

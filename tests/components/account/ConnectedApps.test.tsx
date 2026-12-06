@@ -10,6 +10,8 @@ const APPS = [
     redirectHost: "claude.ai",
     createdAt: "2026-10-01T00:00:00.000Z",
     lastUsedAt: "2026-10-03T00:00:00.000Z",
+    bookIds: null,
+    readOnly: false,
   },
   {
     id: 8,
@@ -18,6 +20,8 @@ const APPS = [
     redirectHost: "localhost",
     createdAt: "2026-10-02T00:00:00.000Z",
     lastUsedAt: null,
+    bookIds: [1],
+    readOnly: true,
   },
 ];
 
@@ -29,6 +33,18 @@ describe("ConnectedApps", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("names the limits of each app", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: RequestInfo | URL) =>
+        url === "/api/books" ? json(200, [{ id: 1, name: "Household", role: "owner" }]) : json(200, APPS)
+      )
+    );
+    render(<ConnectedApps />);
+    expect(await screen.findByText("All books")).toBeInTheDocument();
+    expect(await screen.findByText("Household, read only")).toBeInTheDocument();
   });
 
   it("lists each app with its host", async () => {

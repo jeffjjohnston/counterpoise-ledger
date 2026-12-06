@@ -1,7 +1,10 @@
 //! Phase 7: Moneydance reminders as recurring rules.
 
 use chrono::NaiveDate;
-use ledger_core::{formatters::to_date_string, recurring::RecurrenceConfig};
+use ledger_core::{
+    formatters::to_date_string,
+    recurring::{RecurrenceConfig, advance_next_date_to_future},
+};
 use ledger_db::store::{self, Sql, Transaction, params};
 
 use super::values::{
@@ -10,7 +13,6 @@ use super::values::{
 use super::{ImportContext, RowError, item_id, row_error};
 
 const MAX_AUTO_CREATE_DAYS: f64 = 30.0;
-const MAX_NEXT_DATE_ADVANCE_STEPS: usize = 10_000;
 
 /// A recurrence whose interval and day are still doubles, so that a value
 /// out of range fails at the insert as it does in the TypeScript.
@@ -117,24 +119,17 @@ fn extract_template(reminder: &Item) -> Option<Template> {
 }
 
 /// A stale acknowledgement date moves to the first occurrence on or after
-/// `today`, so the rule starts at the next occurrence.
+/// `today`, so the rule starts at the next occurrence. The walk is the one
+/// that the create route uses, with no step limit: a limit left an old daily
+/// reminder before `today`.
 fn normalize_next_date(
     start: &str,
     ack: &str,
     config: &RecurrenceConfig,
     today: &str,
 ) -> Result<String, String> {
-    let mut next = if ack < start { start } else { ack }.to_owned();
-    let mut steps = 0;
-    while next.as_str() < today && steps < MAX_NEXT_DATE_ADVANCE_STEPS {
-        let candidate = ledger_core::recurring::next_date(&next, config)?;
-        if candidate <= next {
-            break;
-        }
-        next = candidate;
-        steps += 1;
-    }
-    Ok(next)
+    let next = if ack < start { start } else { ack };
+    advance_next_date_to_future(next, config, today, false)
 }
 
 #[derive(Default)]
@@ -158,122 +153,105 @@ pub fn import_reminders(
         text(reminder, "desc").map_or_else(|| "undefined".to_owned(), |name| name.into_owned())
     };
 
-    if context.options.dry_run {
-        println!("  [DRY RUN] Would import reminders:");
-        for reminder in reminders.iter().take(5) {
-            let (frequency, interval) = parse_frequency(reminder)
-                .map_or(("unknown", "?".to_owned()), |parsed| {
-                    (parsed.frequency, integer_text(parsed.interval))
-                });
-            println!(
-                "    {} ({frequency}, interval {interval})",
+    for reminder in reminders {
+        let Some(frequency) = parse_frequency(reminder) else {
+            context.verbose(format!(
+                "  ⊗ Skipping {}: Unrecognizable frequency pattern",
                 name_of(reminder)
-            );
-        }
-        if reminders.len() > 5 {
-            println!("    ... and {} more", reminders.len() - 5);
-        }
-        stats.imported = reminders.len();
-    } else {
-        for reminder in reminders {
-            let Some(frequency) = parse_frequency(reminder) else {
-                context.verbose(format!(
-                    "  ⊗ Skipping {}: Unrecognizable frequency pattern",
-                    name_of(reminder)
-                ));
-                stats.skipped += 1;
-                continue;
-            };
-            let Some(template) = extract_template(reminder) else {
-                context.verbose(format!(
-                    "  ⊗ Skipping {}: No valid template transaction",
-                    name_of(reminder)
-                ));
-                stats.skipped += 1;
-                continue;
-            };
-            let accounts = &context.ids.accounts;
-            let mapped: Option<Vec<(i32, f64)>> = template
-                .splits
-                .iter()
-                .map(|(account, amount)| {
-                    accounts
-                        .get(account)
-                        .or_else(|| accounts.get(&format!("{account}_CASH")))
-                        .map(|id| (*id, *amount))
-                })
-                .collect();
-            let Some(mapped) = mapped else {
-                context.verbose(format!(
-                    "  ⊗ Skipping {}: Referenced accounts not imported",
-                    name_of(reminder)
-                ));
-                stats.skipped += 1;
-                continue;
-            };
-            let auto_create = int_or_zero(reminder, "acdays").clamp(0.0, MAX_AUTO_CREATE_DAYS);
-            let payee_id = template
-                .description
-                .as_deref()
-                .map(normalize_name)
-                .filter(|name| !name.is_empty())
-                .and_then(|name| {
-                    context
-                        .ids
-                        .payees
-                        .get(&super::transactions::payee_key(&name))
-                        .copied()
-                });
-
-            let dates = convert_date(field(reminder, "sdt").as_deref()).and_then(|start| {
-                let ack = convert_date(field(reminder, "ackdt").as_deref())?;
-                let config = RecurrenceConfig {
-                    frequency: frequency.frequency.to_owned(),
-                    interval: int4(frequency.interval)?.into(),
-                    days_of_week: None,
-                    week_of_month: None,
-                    days_of_month: frequency
-                        .day_of_month
-                        .map(|day| int4(day).map(|day| vec![i64::from(day)]))
-                        .transpose()?,
-                };
-                let next = normalize_next_date(&start, &ack, &config, &today)?;
-                Ok((start, next))
+            ));
+            stats.skipped += 1;
+            continue;
+        };
+        let Some(template) = extract_template(reminder) else {
+            context.verbose(format!(
+                "  ⊗ Skipping {}: No valid template transaction",
+                name_of(reminder)
+            ));
+            stats.skipped += 1;
+            continue;
+        };
+        let accounts = &context.ids.accounts;
+        let mapped: Option<Vec<(i32, f64)>> = template
+            .splits
+            .iter()
+            .map(|(account, amount)| {
+                accounts
+                    .get(account)
+                    .or_else(|| accounts.get(&format!("{account}_CASH")))
+                    .map(|id| (*id, *amount))
+            })
+            .collect();
+        let Some(mapped) = mapped else {
+            context.verbose(format!(
+                "  ⊗ Skipping {}: Referenced accounts not imported",
+                name_of(reminder)
+            ));
+            stats.skipped += 1;
+            continue;
+        };
+        let auto_create = int_or_zero(reminder, "acdays").clamp(0.0, MAX_AUTO_CREATE_DAYS);
+        let payee_id = template
+            .description
+            .as_deref()
+            .map(normalize_name)
+            .filter(|name| !name.is_empty())
+            .and_then(|name| {
+                context
+                    .ids
+                    .payees
+                    .get(&super::transactions::payee_key(&name))
+                    .copied()
             });
-            let outcome = match dates {
-                Err(message) => Err(message),
-                Ok((start, next)) => {
-                    let rule = NewRule {
-                        name: text(reminder, "desc").map(|name| name.into_owned()),
-                        frequency: &frequency,
-                        start_date: &start,
-                        next_date: &next,
-                        auto_create_days_before: auto_create,
-                        template_description: template.description.as_deref(),
-                        payee_id,
-                    };
-                    tx.savepoint(|sp| insert_rule(sp, context, &rule, &mapped))?
-                }
+
+        let dates = convert_date(field(reminder, "sdt").as_deref()).and_then(|start| {
+            let ack = convert_date(field(reminder, "ackdt").as_deref())?;
+            let config = RecurrenceConfig {
+                frequency: frequency.frequency.to_owned(),
+                interval: int4(frequency.interval)?.into(),
+                days_of_week: None,
+                week_of_month: None,
+                days_of_month: frequency
+                    .day_of_month
+                    .map(|day| int4(day).map(|day| vec![i64::from(day)]))
+                    .transpose()?,
+                anchor_day: ledger_core::recurring::anchor_day_of(&start),
             };
-            match outcome {
-                Ok(()) => {
-                    context.verbose(format!(
-                        "  ✓ {} ({}, interval {}, {} splits)",
-                        name_of(reminder),
-                        frequency.frequency,
-                        integer_text(frequency.interval),
-                        mapped.len()
-                    ));
-                    stats.imported += 1;
-                }
-                Err(message) => {
-                    stats.errors += 1;
-                    eprintln!(
-                        "  ✗ Error importing reminder {} ({}): {message}",
-                        name_of(reminder),
-                        item_id(reminder)
-                    );
-                }
+            let next = normalize_next_date(&start, &ack, &config, &today)?;
+            Ok((start, next))
+        });
+        let outcome = match dates {
+            Err(message) => Err(message),
+            Ok((start, next)) => {
+                let rule = NewRule {
+                    name: text(reminder, "desc").map(|name| name.into_owned()),
+                    frequency: &frequency,
+                    start_date: &start,
+                    next_date: &next,
+                    auto_create_days_before: auto_create,
+                    template_description: template.description.as_deref(),
+                    payee_id,
+                };
+                tx.savepoint(|sp| insert_rule(sp, context, &rule, &mapped))?
+            }
+        };
+        match outcome {
+            Ok(()) => {
+                context.verbose(format!(
+                    "  ✓ {} ({}, interval {}, {} splits)",
+                    name_of(reminder),
+                    frequency.frequency,
+                    integer_text(frequency.interval),
+                    mapped.len()
+                ));
+                stats.imported += 1;
+            }
+            Err(message) => {
+                stats.errors += 1;
+                eprintln!(
+                    "  ✗ Error importing reminder {} ({}): {message}",
+                    name_of(reminder),
+                    item_id(reminder)
+                );
             }
         }
     }
@@ -419,6 +397,7 @@ mod tests {
             days_of_week: None,
             week_of_month: None,
             days_of_month: Some(vec![20]),
+            anchor_day: None,
         };
         assert_eq!(
             normalize_next_date("2024-01-20", "2024-03-20", &config, "2024-06-01").unwrap(),
@@ -427,6 +406,26 @@ mod tests {
         assert_eq!(
             normalize_next_date("2024-05-20", "2024-03-20", &config, "2024-01-01").unwrap(),
             "2024-05-20"
+        );
+    }
+
+    #[test]
+    fn an_old_daily_reminder_moves_to_today_past_ten_thousand_steps() {
+        let daily = RecurrenceConfig {
+            frequency: "daily".to_owned(),
+            interval: 1,
+            days_of_week: None,
+            week_of_month: None,
+            days_of_month: None,
+            anchor_day: None,
+        };
+        // 10,002 days before 2026-12-06, calculated with chrono.
+        let today = NaiveDate::from_ymd_opt(2026, 12, 6).unwrap();
+        let start = to_date_string(today - chrono::Duration::days(10_002));
+        assert_eq!(start, "1999-07-19");
+        assert_eq!(
+            normalize_next_date(&start, &start, &daily, "2026-12-06").unwrap(),
+            "2026-12-06"
         );
     }
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { isModalOpen } from "@/components/ui/Modal";
 import {
   createContext,
   useContext,
@@ -38,6 +39,12 @@ export type ShortcutDef = {
   description: string;
   category: ShortcutCategory;
   action: () => void;
+  /**
+   * Runs while a Modal is open. Every other shortcut stands down then, so a
+   * key meant for the page cannot change it under an open dialog. A dialog
+   * that registers its own keys (the reconciliation queue) sets this.
+   */
+  inModal?: boolean;
 };
 
 type KeyboardShortcutContextValue = {
@@ -275,6 +282,12 @@ export function KeyboardShortcutProvider({
         return;
       }
 
+      // A key meant for the page must not change it under an open dialog:
+      // only the shortcuts of a dialog itself run then.
+      const modalOpen = isModalOpen();
+      const active = (defs: ShortcutDef[]) =>
+        modalOpen ? defs.filter((s) => s.inModal) : defs;
+
       // When overlay is open, only handle Escape and ? to close
       if (isOverlayOpenRef.current) {
         if (e.key === "Escape" || e.key === "?") {
@@ -303,10 +316,10 @@ export function KeyboardShortcutProvider({
         const pfx = pendingPrefixRef.current;
         clearPendingPrefix();
 
-        const allDefs = [
+        const allDefs = active([
           ...globalShortcutsRef.current,
           ...Array.from(pageShortcutsRef.current.values()),
-        ];
+        ]);
         const match = allDefs.find(
           (s) => s.keys.length === 2 && s.keys[0] === pfx && s.keys[1] === key
         );
@@ -318,10 +331,10 @@ export function KeyboardShortcutProvider({
       }
 
       // Check if this key starts a two-key sequence
-      const allDefs = [
+      const allDefs = active([
         ...globalShortcutsRef.current,
         ...Array.from(pageShortcutsRef.current.values()),
-      ];
+      ]);
       const hasSequenceStartingWith = allDefs.some(
         (s) => s.keys.length === 2 && s.keys[0] === key
       );

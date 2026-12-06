@@ -1,5 +1,6 @@
 "use client";
 
+import { useMarkModalTouched } from "@/components/ui/Modal";
 import { cn } from "@/lib/utils";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
@@ -126,12 +127,19 @@ export function DateInput({
   labelHidden,
   id,
   value,
-  onChange,
+  onChange: onChangeProp,
   required,
   size = "default",
   dropUp = false,
   className,
 }: DateInputProps) {
+  // A pick from the list or the calendar fires no DOM input event, so it
+  // tells an open Modal that a field changed (`confirmDiscard`).
+  const markTouched = useMarkModalTouched();
+  const onChange = ((...args: Parameters<typeof onChangeProp>) => {
+    markTouched();
+    return onChangeProp(...args);
+  }) as typeof onChangeProp;
   const isCompact = size === "compact";
   const [open, setOpen] = useState(false);
   const [inputText, setInputText] = useState(() => formatMDY(value));

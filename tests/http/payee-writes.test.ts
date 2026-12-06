@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
-  addBookMember, createAccount, createBook, createPayee, createTransactionWithSplits, createUser,
+  addBookMember, createAccount, createBook, createPayee, createRecurringRule, createTransactionWithSplits, createUser,
   resetTestDatabase, setupTestDatabase,
 } from "../helpers/db-utils";
 import { rows } from "../helpers/sql";
@@ -78,6 +78,71 @@ describe("payee write HTTP parity", () => {
     await expectError("/api/b/1/payees", { method: "POST", body: "{" }, 500, "Failed to create payee");
   });
 
+  it("renames a used payee in place, including a case-only change, and publishes its new name", async () => {
+    const payee = await post("Corner Shop");
+    const checking = await createAccount({ name: "Checking", type: "asset" });
+    const food = await createAccount({ name: "Food", type: "expense" });
+    const splits = [{ accountId: checking.id, amount: -100 }, { accountId: food.id, amount: 100 }];
+    const txn = await createTransactionWithSplits({ date: "2026-01-01", payeeId: payee.id, splits });
+    const rule = await createRecurringRule({
+      name: "Groceries", frequency: "monthly", startDate: "2026-01-01", nextDate: "2026-02-01",
+      payeeId: payee.id, templateSplits: splits,
+    });
+    const other = await createBook({ name: "Other" });
+    const foreign = await createPayee({ name: "Éva's Café", bookId: other.id });
+    const { cursor } = await (await client.request("/api/b/1/records/changes")).json();
+
+    for (const [input, name] of [["  Éva’s   Café ", "Éva's Café"], ["ÉVA'S CAFÉ", "ÉVA'S CAFÉ"]]) {
+      const response = await client.request(`/api/b/1/payees/${payee.id}`,
+        json("PATCH", { name: input, id: foreign.id, bookId: other.id }));
+      expect(response.status).toBe(200);
+      expect(payeeRowSchema.parse(await response.json())).toEqual({ ...payee, name });
+    }
+    const search = await client.request("/api/b/1/payees?search=caf%C3%A9");
+    expect(await search.json()).toMatchObject([{ id: payee.id, name: "ÉVA'S CAFÉ", transactionCount: 1 }]);
+    const delta = await client.request(`/api/b/1/records/changes?since=${cursor}`);
+    expect(await delta.json()).toMatchObject({ payees: [{ id: payee.id, name: "ÉVA'S CAFÉ" }], deleted: { payees: [] } });
+    expect(await rows("SELECT payee_id FROM transactions WHERE id = $1", [txn.id])).toEqual([{ payeeId: payee.id }]);
+    expect(await rows("SELECT payee_id FROM recurring_rules WHERE id = $1", [rule.id])).toEqual([{ payeeId: payee.id }]);
+  });
+
+  it("returns the existing payee without publishing changes for an equivalent name or retry", async () => {
+    const payee = await post("Ben's Market");
+    const marks = () => rows("SELECT version FROM change_marks WHERE book_id = 1 AND table_name = 'payees'");
+    const before = await marks();
+    const { cursor } = await (await client.request("/api/b/1/records/changes")).json();
+    for (const name of ["  Ben’s   Market ", payee.name]) {
+      const response = await client.request(`/api/b/1/payees/${payee.id}`, json("PATCH", { name }));
+      expect(response.status).toBe(200);
+      expect(payeeRowSchema.parse(await response.json())).toEqual(payee);
+    }
+    const delta = await client.request(`/api/b/1/records/changes?since=${cursor}`);
+    expect(await delta.json()).toMatchObject({ cursor, payees: [] });
+    expect(await marks()).toEqual(before);
+  });
+
+  it("rejects malformed or out-of-range rename IDs as bad requests", async () => {
+    for (const id of ["12x", "-1", "2147483648", "99999999999"]) {
+      await expectError(`/api/b/1/payees/${id}`, json("PATCH", { name: "Shop" }), 400, "Invalid payee id");
+    }
+  });
+
+  it("refuses a duplicate, blank name, or foreign payee without changing any rows", async () => {
+    const shop = await post("Shop");
+    await post("Éclair");
+    const other = await createBook({ name: "Other" });
+    const foreign = await createPayee({ name: "Foreign", bookId: other.id });
+    const snapshot = () => rows("SELECT id, book_id, name, name_fold FROM payees ORDER BY id");
+    const before = await snapshot();
+    await expectError(`/api/b/1/payees/${shop.id}`, json("PATCH", { name: " éclair " }), 409,
+      "A payee with this name already exists in this book");
+    for (const name of ["", " \uFEFF\t"]) {
+      await expectError(`/api/b/1/payees/${shop.id}`, json("PATCH", { name }), 400, "name: must not be blank");
+    }
+    await expectError(`/api/b/1/payees/${foreign.id}`, json("PATCH", { name: "Shop" }), 404, "Payee not found");
+    expect(await snapshot()).toEqual(before);
+  });
+
   it("deletes an unused payee and refuses a used, missing, or malformed one", async () => {
     const checking = await createAccount({ name: "Checking", type: "asset" });
     const food = await createAccount({ name: "Food", type: "expense" });
@@ -113,6 +178,7 @@ describe("payee write HTTP parity", () => {
     const payee = await createPayee({ name: "Cafe", bookId: shared.id });
     const readOnly = "You have read-only access to this book";
     await expectError(`/api/b/${shared.id}/payees`, json("POST", { name: "X" }), 403, readOnly);
+    await expectError(`/api/b/${shared.id}/payees/${payee.id}`, json("PATCH", { name: "X" }), 403, readOnly);
     await expectError(`/api/b/${shared.id}/payees/${payee.id}`, { method: "DELETE" }, 403, readOnly);
   });
 });

@@ -136,17 +136,6 @@ pub struct InvestmentStats {
     pub errors: Vec<(String, String)>,
 }
 
-impl InvestmentStats {
-    fn count(&mut self, action: &str, samt: Option<f64>) {
-        match action {
-            "buy" if truthy(samt) && samt.unwrap_or(0.0) > 0.0 => self.buys += 1,
-            "sell" => self.sells += 1,
-            "dividend" => self.dividends += 1,
-            _ => {}
-        }
-    }
-}
-
 /// The counts that one written transaction adds. They are applied only after
 /// the savepoint is released, so a rolled-back write counts nothing.
 #[derive(Default)]
@@ -240,96 +229,74 @@ pub fn import_investment_transactions(
     };
     investments.sort_by_cached_key(|item| date_of(item));
 
-    if context.options.dry_run {
-        println!("  [DRY RUN] Would import investment transactions:");
-        for (index, transaction) in investments.iter().enumerate() {
-            let splits = extract_splits(transaction).unwrap_or_default();
-            let security = splits.iter().find(|split| split.kind == "sec");
-            let action = security.map_or("unknown", |security| action_of(transaction, security));
-            if index < 5 {
-                println!(
-                    "    {} - {} {}",
-                    date_of(transaction),
-                    action.to_uppercase(),
-                    describe(transaction)
-                );
+    println!("\nCreating transactions...");
+    let total = investments.len();
+    for (count, transaction) in investments.iter().enumerate() {
+        let resolved = match resolve(context, transaction, &precisions) {
+            Ok(resolved) => resolved,
+            Err(Skip::Skipped(message)) => {
+                context.verbose(format!("  ⊗ Skipped {}: {message}", item_id(transaction)));
+                stats.errors.push((item_id(transaction), message));
+                stats.skipped += 1;
+                continue;
             }
-            stats.count(action, security.and_then(|security| security.samt));
-        }
-        if investments.len() > 5 {
-            println!("    ... and {} more", investments.len() - 5);
-        }
-        stats.imported = investments.len();
-    } else {
-        println!("\nCreating transactions...");
-        let total = investments.len();
-        for (count, transaction) in investments.iter().enumerate() {
-            let resolved = match resolve(context, transaction, &precisions) {
-                Ok(resolved) => resolved,
-                Err(Skip::Skipped(message)) => {
-                    context.verbose(format!("  ⊗ Skipped {}: {message}", item_id(transaction)));
-                    stats.errors.push((item_id(transaction), message));
-                    stats.skipped += 1;
-                    continue;
+            Err(Skip::Failed(message)) => {
+                if context.options.verbose {
+                    eprintln!(
+                        "  ✗ Error importing transaction {}: {message}",
+                        item_id(transaction)
+                    );
                 }
-                Err(Skip::Failed(message)) => {
-                    if context.options.verbose {
-                        eprintln!(
-                            "  ✗ Error importing transaction {}: {message}",
-                            item_id(transaction)
-                        );
-                    }
-                    stats.errors.push((item_id(transaction), message));
-                    continue;
-                }
-            };
-            let reinvestment = resolved.action == "dividend" && truthy(resolved.security().samt);
-            let outcome = tx.savepoint(|sp| {
+                stats.errors.push((item_id(transaction), message));
+                continue;
+            }
+        };
+        let reinvestment = resolved.action == "dividend" && truthy(resolved.security().samt);
+        let outcome = tx.savepoint(|sp| {
+            if reinvestment {
+                write_reinvestment(sp, context.book_id, context.now, &resolved)
+            } else {
+                write_investment(sp, context, &resolved)
+            }
+        })?;
+        match outcome {
+            Ok(counted) => {
+                stats.buys += counted.buys;
+                stats.sells += counted.sells;
+                stats.dividends += counted.dividends;
                 if reinvestment {
-                    write_reinvestment(sp, context.book_id, context.now, &resolved)
-                } else {
-                    write_investment(sp, context, &resolved)
+                    stats.imported += counted.imported;
+                    context.verbose(format!(
+                        "  ✓ {} - DIVIDEND REINVESTMENT {}",
+                        resolved.date,
+                        describe(transaction)
+                    ));
+                    continue;
                 }
-            })?;
-            match outcome {
-                Ok(counted) => {
-                    stats.buys += counted.buys;
-                    stats.sells += counted.sells;
-                    stats.dividends += counted.dividends;
-                    if reinvestment {
-                        stats.imported += counted.imported;
-                        context.verbose(format!(
-                            "  ✓ {} - DIVIDEND REINVESTMENT {}",
-                            resolved.date,
-                            describe(transaction)
-                        ));
-                        continue;
-                    }
-                    stats.imported += 1;
-                    if context.options.verbose {
-                        println!(
-                            "  ✓ {} - {} {}",
-                            resolved.date,
-                            resolved.action.to_uppercase(),
-                            describe(transaction)
-                        );
-                    } else if (count + 1) % 200 == 0 {
-                        println!(
-                            "  Progress: {}/{total} ({:.1}%)...",
-                            count + 1,
-                            (count + 1) as f64 / total as f64 * 100.0
-                        );
-                    }
+                stats.imported += 1;
+                if context.options.verbose {
+                    println!(
+                        "  ✓ {} - {} {}",
+                        resolved.date,
+                        resolved.action.to_uppercase(),
+                        describe(transaction)
+                    );
+                } else if (count + 1) % 200 == 0 {
+                    println!(
+                        "  Progress: {}/{total} ({:.1}%)...",
+                        count + 1,
+                        (count + 1) as f64 / total as f64 * 100.0
+                    );
                 }
-                Err(message) => {
-                    if context.options.verbose {
-                        eprintln!(
-                            "  ✗ Error importing transaction {}: {message}",
-                            item_id(transaction)
-                        );
-                    }
-                    stats.errors.push((item_id(transaction), message));
+            }
+            Err(message) => {
+                if context.options.verbose {
+                    eprintln!(
+                        "  ✗ Error importing transaction {}: {message}",
+                        item_id(transaction)
+                    );
                 }
+                stats.errors.push((item_id(transaction), message));
             }
         }
     }

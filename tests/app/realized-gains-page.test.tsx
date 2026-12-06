@@ -5,13 +5,14 @@ import { BookChangesProvider } from "@/components/BookChangesProvider";
 import { FakeWebSocket } from "@/tests/helpers/web-socket";
 import { stubResizeObserver } from "@/tests/helpers/resize-observer";
 
-vi.mock("@/lib/navigation", async () =>
-  (await import("@/tests/helpers/navigation")).mockNavigation({
-    useParams: () => ({ bookId: "1" }),
-    useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
-    usePathname: () => "/b/1/reports/realized-gains",
-  })
-);
+// The page keeps its period in the URL, so the mock keeps one location.
+const location = vi.hoisted(() => ({ reset: (() => {}) as (href: string) => void }));
+vi.mock("@/lib/navigation", async () => {
+  const nav = await import("@/tests/helpers/navigation");
+  const memory = nav.memoryLocation("/b/1/reports/realized-gains");
+  location.reset = memory.reset;
+  return nav.mockNavigation({ ...memory, useParams: () => ({ bookId: "1" }) });
+});
 
 const payload = {
   rows: [
@@ -66,6 +67,7 @@ const reportOk = (body: unknown): ReportResponder => () => okJson(body);
 
 describe("RealizedGainsPage", () => {
   beforeEach(() => {
+    location.reset("/b/1/reports/realized-gains");
     // The page defaults its range to currentTaxYear(), whose end date is TODAY.
     // A test that types a fixed "To" date is therefore a no-op on the one real
     // day that already matches it — the field never changes, so no refetch

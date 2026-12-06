@@ -85,6 +85,7 @@ pub(crate) const IMPLEMENTED: &[&str] = &[
     "update_book",
     "update_book_member",
     "update_issue_report",
+    "update_payee",
     "update_plaid_token",
     "update_recurring_rule",
     "update_security",
@@ -193,6 +194,7 @@ pub(crate) async fn call(
         "list_payees" => payees::list(caller, arguments).await,
         "get_payee" => payees::get(caller, arguments).await,
         "create_payee" => payees::create(caller, arguments).await,
+        "update_payee" => payees::update(caller, arguments).await,
         "delete_payee" => payees::delete(caller, arguments).await,
         _ => return None,
     };

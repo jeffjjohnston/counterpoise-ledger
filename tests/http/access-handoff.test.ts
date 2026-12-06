@@ -20,9 +20,10 @@ describe("access hand-off HTTP parity", () => {
     await stop?.();
   });
 
-  function handoff(state: string | null, headers: Record<string, string> = {}) {
+  function handoff(state: string | null, headers: Record<string, string> = {}, callback?: string) {
     const url = new URL("/api/auth/access-handoff", baseUrl);
     if (state !== null) url.searchParams.set("state", state);
+    if (callback) url.searchParams.set("callback", callback);
     // The callback is the app's scheme: read the redirect, never follow it.
     return fetch(url, { headers, redirect: "manual" });
   }
@@ -41,6 +42,16 @@ describe("access hand-off HTTP parity", () => {
     expect(response.headers.get("location")).toBe(`counterpoise://access?token=${TOKEN}&state=${STATE}`);
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(response.headers.get("referrer-policy")).toBe("same-origin");
+  });
+
+  it.runIf(onWorker)("hands them in the fragment of the https callback for callback=https", async () => {
+    const response = await handoff(STATE, { "cf-access-jwt-assertion": TOKEN }, "https");
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe(`/api/auth/access-handoff/done#token=${TOKEN}&state=${STATE}`);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    // Any other value keeps the app's scheme.
+    const other = await handoff(STATE, { "cf-access-jwt-assertion": TOKEN }, "evil.example");
+    expect(other.headers.get("location")).toBe(`counterpoise://access?token=${TOKEN}&state=${STATE}`);
   });
 
   it.runIf(onWorker)("refuses a missing or malformed state", async () => {

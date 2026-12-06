@@ -301,6 +301,11 @@ pub(crate) async fn remove_member(
         "Failed to remove member",
     )
     .await?;
+    // Read is the level, because any member can leave a book. A removal is
+    // still a change, so a read-only key or connection cannot make one,
+    // also to leave. Every other route outside /api/b that changes data
+    // checks Write or Owner, or accepts only the session cookie.
+    crate::credential_limits::refuse_read_only(&state, &headers, "Failed to remove member").await?;
     let target = target_id(&user_id)?;
     if target != auth.user_id() && auth.role() != BookRole::Owner {
         return Err(error(StatusCode::FORBIDDEN, "Only an owner can do this"));

@@ -392,9 +392,17 @@ rebuild asks for the rebuild again (`scheduler::request_lot_rebuild()`), but
 not while a run is unfinished: a request starts a new run with a new count
 of starts. The native server rebuilds them before it serves instead.
 
+The `ledger-audit` job (daily, 04:30, both targets) checks the stored data
+against the rules that only the write paths enforce: each transaction's splits
+sum to zero, each transaction without investment splits has two or more
+splits, and each (account, security) pair's lots and allocations equal a new
+replay of its splits (`ledger_db::audit`). It changes nothing. A problem is a
+failure of the job, whose detail names the first ten of each kind, so the
+status page shows it.
+
 A job that still runs when its next time comes is not started twice: each
 run holds the job's lease (`job_leases`), and the new slot starts when the
-run ends. Backup, prune and `VACUUM` share one lease. Each job records its
+run ends. Backup, prune, the ledger audit and `VACUUM` share one lease. Each job records its
 run in `job_runs` (`ledger_db::jobs`), which `/api/system/status` reads. The
 status lists the jobs of its own target: a Durable Object shows its daily
 export as the backup, its prune of the rate limits, and no reindex. The

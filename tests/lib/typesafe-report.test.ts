@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { summarizeEntries, summarizeTypeSafe, type EntryEvaluation, type EntryOutcome } from "@/lib/typesafe/report";
 import type { TypeSafeDecision as Decision, TypeSafeEvaluation as Evaluation } from "@/types/db";
+import { nonEmpty } from "@/tests/helpers/non-empty";
 
 const pick = (choice: string) => ({ choice, probabilities: { [choice]: 1 }, confidence: 1 });
 
@@ -198,7 +199,7 @@ function expectOutcome(history: History, outcome: Outcome) {
 }
 
 describe("summarizeTypeSafe on the shared hand-worked cases", () => {
-  it.each(fixture.cases)("$name", (testCase) => expectOutcome(testCase, testCase));
+  it.each(nonEmpty(fixture.cases))("$name", (testCase) => expectOutcome(testCase, testCase));
 });
 
 describe("entry summary", () => {

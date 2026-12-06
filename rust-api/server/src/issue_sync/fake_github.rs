@@ -22,6 +22,8 @@ pub(crate) struct World {
     pub(crate) drop_labels: bool,
     /// Numbers that answer 404 on GET.
     pub(crate) deleted: Vec<i64>,
+    /// Labels that the repo does not have: GET of the label answers 404.
+    pub(crate) missing_labels: Vec<String>,
     /// When set, every request answers this status.
     pub(crate) fail_with: Option<u16>,
     /// "METHOD path" of each request, in order.
@@ -44,7 +46,15 @@ impl FakeGitHub {
         let app = Router::new()
             .route("/repos/{owner}/{name}", get(repo))
             .route("/repos/{owner}/{name}/issues", get(list).post(create))
-            .route("/repos/{owner}/{name}/issues/{number}", get(one))
+            .route(
+                "/repos/{owner}/{name}/issues/{number}",
+                get(one).patch(edit),
+            )
+            .route(
+                "/repos/{owner}/{name}/issues/{number}/comments",
+                axum::routing::post(comment),
+            )
+            .route("/repos/{owner}/{name}/labels/{label}", get(label))
             .with_state(world.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
@@ -127,6 +137,71 @@ async fn repo(
         return reply;
     }
     (StatusCode::OK, Json(json!({"private": world.private})))
+}
+
+async fn label(
+    State(world): Shared,
+    headers: HeaderMap,
+    Path((owner, name, label)): Path<(String, String, String)>,
+) -> Reply {
+    let mut world = world.lock().unwrap();
+    if let Some(reply) = record(
+        &mut world,
+        &headers,
+        format!("GET /repos/{owner}/{name}/labels/{label}"),
+    ) {
+        return reply;
+    }
+    if world.missing_labels.contains(&label) {
+        return (StatusCode::NOT_FOUND, Json(json!({"message": "Not Found"})));
+    }
+    (StatusCode::OK, Json(json!({"name": label})))
+}
+
+async fn edit(
+    State(world): Shared,
+    headers: HeaderMap,
+    Path((owner, name, number)): Path<(String, String, i64)>,
+    Json(input): Json<Value>,
+) -> Reply {
+    let mut world = world.lock().unwrap();
+    if let Some(reply) = record(
+        &mut world,
+        &headers,
+        format!("PATCH /repos/{owner}/{name}/issues/{number}"),
+    ) {
+        return reply;
+    }
+    let Some(issue) = world
+        .issues
+        .iter_mut()
+        .find(|issue| issue["number"] == number)
+    else {
+        return (StatusCode::NOT_FOUND, Json(json!({"message": "Not Found"})));
+    };
+    for field in ["state", "state_reason"] {
+        if let Some(value) = input.get(field) {
+            issue[field] = value.clone();
+        }
+    }
+    (StatusCode::OK, Json(issue.clone()))
+}
+
+async fn comment(
+    State(world): Shared,
+    headers: HeaderMap,
+    Path((owner, name, number)): Path<(String, String, i64)>,
+    Json(input): Json<Value>,
+) -> Reply {
+    let mut world = world.lock().unwrap();
+    if let Some(reply) = record(
+        &mut world,
+        &headers,
+        format!("POST /repos/{owner}/{name}/issues/{number}/comments"),
+    ) {
+        return reply;
+    }
+    (StatusCode::CREATED, Json(json!({"body": input["body"]})))
 }
 
 async fn list(

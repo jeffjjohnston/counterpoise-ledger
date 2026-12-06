@@ -4,9 +4,14 @@
 //! The browser puts the result into the page as HTML, so this function must
 //! not let a note add markup or a script:
 //! - It drops raw HTML (block and inline). It does not escape it as text.
-//! - A link or an image is kept only when its target is `http:`, `https:` or
-//!   `mailto:`. For other targets (`javascript:`, `data:`, relative paths),
-//!   only the text of the link or the alt text of the image stays.
+//! - A link is kept only when its target is `http:`, `https:` or `mailto:`.
+//!   For other targets (`javascript:`, `data:`, relative paths), only the
+//!   text of the link stays.
+//! - An image becomes a link to its target, with the alt text (or the
+//!   target) as the link text, when the target is `http:` or `https:`. For
+//!   other targets only the alt text stays. The popup thus never loads a
+//!   remote image by itself: a note that an MCP tool wrote could otherwise
+//!   send data in an image URL when someone opens the note.
 //! - pulldown-cmark escapes all text and attribute values.
 //!
 //! The GFM extensions that notes use are on: tables, strikethrough, task lists
@@ -30,9 +35,8 @@ pub fn note_html(markdown: &str) -> String {
     // Depth of link and image tags that we kept, and of code blocks. Text in
     // these gets no autolinks.
     let mut no_autolink_depth = 0usize;
-    // For each open link or image: true when we dropped its tag. The matching
-    // end tag must then also go.
-    let mut dropped: Vec<bool> = Vec::new();
+    // For each open link or image: what its end tag becomes.
+    let mut open: Vec<Close> = Vec::new();
 
     for event in events {
         match event {
@@ -44,7 +48,7 @@ pub fn note_html(markdown: &str) -> String {
                 id,
             }) => {
                 let keep = allowed_target(&dest_url, link_type);
-                dropped.push(!keep);
+                open.push(if keep { Close::Keep } else { Close::Drop });
                 if keep {
                     no_autolink_depth += 1;
                     out.push(Event::Start(Tag::Link {
@@ -62,23 +66,36 @@ pub fn note_html(markdown: &str) -> String {
                 id,
             }) => {
                 let keep = allowed_target(&dest_url, link_type) && !is_mailto(&dest_url);
-                dropped.push(!keep);
                 if keep {
                     no_autolink_depth += 1;
-                    out.push(Event::Start(Tag::Image {
-                        link_type,
+                    open.push(Close::AsLink {
+                        url: dest_url.clone(),
+                        has_text: false,
+                    });
+                    out.push(Event::Start(Tag::Link {
+                        link_type: LinkType::Inline,
                         dest_url,
                         title,
                         id,
                     }));
+                } else {
+                    open.push(Close::Drop);
                 }
             }
-            Event::End(end @ (TagEnd::Link | TagEnd::Image)) => {
-                if !dropped.pop().unwrap_or(false) {
+            Event::End(end @ (TagEnd::Link | TagEnd::Image)) => match open.pop() {
+                Some(Close::Drop) => {}
+                Some(Close::AsLink { url, has_text }) => {
+                    no_autolink_depth = no_autolink_depth.saturating_sub(1);
+                    if !has_text {
+                        out.push(Event::Text(url));
+                    }
+                    out.push(Event::End(TagEnd::Link));
+                }
+                Some(Close::Keep) | None => {
                     no_autolink_depth = no_autolink_depth.saturating_sub(1);
                     out.push(Event::End(end));
                 }
-            }
+            },
             Event::Start(tag @ Tag::CodeBlock(_)) => {
                 no_autolink_depth += 1;
                 out.push(Event::Start(tag));
@@ -88,13 +105,31 @@ pub fn note_html(markdown: &str) -> String {
                 out.push(Event::End(TagEnd::CodeBlock));
             }
             Event::Text(text) if no_autolink_depth == 0 => autolink(text, &mut out),
-            other => out.push(other),
+            other => {
+                if matches!(other, Event::Text(_) | Event::Code(_))
+                    && let Some(Close::AsLink { has_text, .. }) = open.last_mut()
+                {
+                    *has_text = true;
+                }
+                out.push(other);
+            }
         }
     }
 
     let mut html = String::new();
     pulldown_cmark::html::push_html(&mut html, out.into_iter());
     html
+}
+
+/// What the end tag of an open link or image becomes.
+enum Close<'a> {
+    /// The start tag was kept: so is the end tag.
+    Keep,
+    /// The start tag was dropped: so is the end tag.
+    Drop,
+    /// An image that became a link. With no alt text, the target is the
+    /// link text.
+    AsLink { url: CowStr<'a>, has_text: bool },
 }
 
 fn is_mailto(url: &str) -> bool {
@@ -305,11 +340,16 @@ mod tests {
     }
 
     #[test]
-    fn keeps_an_https_image_and_drops_others() {
+    fn turns_an_https_image_into_a_link_and_drops_others() {
         assert_eq!(
             note_html("![receipt](https://example.com/r.png)"),
-            "<p><img src=\"https://example.com/r.png\" alt=\"receipt\" /></p>\n"
+            "<p><a href=\"https://example.com/r.png\">receipt</a></p>\n"
         );
+        assert_eq!(
+            note_html("![](https://example.com/r.png)"),
+            "<p><a href=\"https://example.com/r.png\">https://example.com/r.png</a></p>\n"
+        );
+        assert!(!note_html("![x](https://example.com/r.png \"t\")").contains("<img"));
         assert_eq!(note_html("![receipt](receipt.png)"), "<p>receipt</p>\n");
         assert_eq!(note_html("![receipt](javascript:x)"), "<p>receipt</p>\n");
         assert_eq!(

@@ -78,6 +78,37 @@ describe("net worth history", () => {
     ]);
   });
 
+  // A past end date values the last point with the price on that date, not
+  // with a newer price. Only an end date of today (the dashboard) uses the
+  // newest price.
+  it("values the last point of a past range with the price on its date", async () => {
+    const brokerage = await createAccount({ name: "Brokerage", type: "asset", subtype: "investment" });
+    const opening = await createAccount({ name: "Opening Balances", type: "equity" });
+    const fund = await createSecurity({ name: "Fund", symbol: "FND", securityType: "etf" });
+    // One share. Its market value is the whole net worth.
+    await createTransactionWithSplits({ date: "2024-01-10", splits: [
+      { accountId: brokerage.id, amount: 1_000 }, { accountId: opening.id, amount: -1_000 }] });
+    await createInvestmentSplit({ transactionId: await lastTransactionId(), accountId: brokerage.id,
+      securityId: fund.id, action: "buy", sharesMicros: 1_000_000, priceMicros: 10_000_000 });
+    await createSecurityPrice({ securityId: fund.id, priceDate: "2024-01-15", priceMicros: 10_000_000 });
+    await createSecurityPrice({ securityId: fund.id, priceDate: "2024-02-15", priceMicros: 20_000_000 });
+
+    expect(await points("?startDate=2024-01-01&endDate=2024-01-31")).toEqual([
+      { date: "2024-01-31", netWorthCents: 1_000 },
+    ]);
+    expect(await points("?startDate=2024-01-01&endDate=2024-02-29")).toEqual([
+      { date: "2024-01-31", netWorthCents: 1_000 },
+      { date: "2024-02-29", netWorthCents: 2_000 },
+    ]);
+    // The grouped series and its totals use the same values.
+    for (const [endDate, values] of [["2024-01-31", [1_000]], ["2024-02-29", [1_000, 2_000]]] as const) {
+      const result = await grouped(`?startDate=2024-01-01&endDate=${endDate}&groupBy=account`);
+      expect(result.groups).toEqual([{ accountId: brokerage.id, name: "Brokerage" }]);
+      expect(result.points.map((point) => point.groups[0].valueCents)).toEqual(values);
+      expect(result.points.map((point) => point.netWorthCents)).toEqual(values);
+    }
+  });
+
   it("counts a floating transaction in the current month only", async () => {
     const checking = await createAccount({ name: "Checking", type: "asset" });
     const salary = await createAccount({ name: "Salary", type: "income" });

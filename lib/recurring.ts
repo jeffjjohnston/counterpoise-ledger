@@ -11,7 +11,7 @@ export interface RecurringCore {
   /**
    * The stored columns of a rule row as a RecurrenceConfig. A day list that
    * is not a JSON array becomes "no day list", so a bad row does not stop a
-   * page.
+   * page. The start date gives the anchor day.
    */
   buildRuleRecurrenceConfig(rule: {
     frequency: string;
@@ -19,6 +19,8 @@ export interface RecurringCore {
     daysOfWeek: string | null;
     weekOfMonth: string | null;
     daysOfMonth: string | null;
+    /** Gives the anchor day of the config. */
+    startDate?: string | null;
   }): RecurrenceConfig;
   /** The largest "repeat every N" value for the frequency. */
   maxIntervalFor(frequency: RecurrenceConfig["frequency"]): number;

@@ -12,8 +12,8 @@ use crate::{
     platform,
     state::AppState,
     transaction_input::{
-        CreateTransaction, InvestmentSplitInput, ListQuery, UpdateTransaction, expected_updated_at,
-        validate_create, validate_list_query, validate_update,
+        CreateTransaction, CreateTransactionBody, InvestmentSplitInput, ListQuery,
+        UpdateTransaction, UpdateTransactionBody, expected_updated_at, validate_list_query,
     },
     validation::{
         database_integer, first_query_values, is_js_whitespace, parse_int_auto_radix,
@@ -29,7 +29,6 @@ use axum::{
 use chrono::{DateTime, NaiveDateTime, SecondsFormat};
 use ledger_core::accounting::{
     InvestmentAction, InvestmentActionInput, is_valid_date_string, validate_investment_actions,
-    validate_investment_split_payload,
 };
 use ledger_db::Database;
 use ledger_db::folds::fold_option;
@@ -680,10 +679,7 @@ fn prove_investment_splits<'a>(
         return ProvedInvestmentSplits::new(access, splits, &[], account)
             .ok_or_else(|| bad_request(FOREIGN_SECURITY));
     }
-    if !splits
-        .iter()
-        .all(|split| validate_investment_split_payload(&split.raw))
-    {
+    if !splits.iter().all(InvestmentSplitInput::has_its_values) {
         return Err(bad_request("Invalid investment split values"));
     }
     let actions: Vec<InvestmentActionInput> = splits
@@ -840,7 +836,9 @@ fn assert_unchanged(
         .map_err(database_error(failure))?;
     let current = current.ok_or_else(|| error(StatusCode::NOT_FOUND, NOT_FOUND))?;
     if current.and_utc().timestamp_millis() != expected {
-        return Err(error(StatusCode::CONFLICT, CONFLICT));
+        return Err(
+            error(StatusCode::CONFLICT, CONFLICT).with_code(crate::error::codes::STALE_WRITE)
+        );
     }
     Ok(())
 }
@@ -889,6 +887,19 @@ fn create(
         .ok_or_else(|| bad_request(FOREIGN_SPLIT_ACCOUNT))?;
 
     write_transaction(database, failure, |tx| {
+        // recurring_rule_id has no composite key with the book, so the rule
+        // is proved to be in this book here.
+        if let Some(rule_id) = input.recurring_rule_id {
+            let in_book: Option<i32> = tx
+                .query_optional(
+                    "SELECT id FROM recurring_rules WHERE id = ?1 AND book_id = ?2",
+                    &params![rule_id, access.book_id()],
+                )
+                .map_err(database_error(failure))?;
+            if in_book.is_none() {
+                return Err(bad_request("Invalid recurringRuleId"));
+            }
+        }
         let payee = match &input.payee_name {
             Some(name) => resolve_payee(tx, access, name).map_err(database_error(failure))?,
             None => None,
@@ -902,8 +913,8 @@ fn create(
             .query_row(
                 "INSERT INTO transactions (date, description, notes, check_number, is_floating,
            is_reconciled, payee_id, book_id, created_by, updated_by, created_at, updated_at,
-           description_fold, notes_fold, check_number_fold)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?10, ?11, ?12, ?13) RETURNING id",
+           description_fold, notes_fold, check_number_fold, recurring_rule_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?10, ?11, ?12, ?13, ?14) RETURNING id",
                 // `description || null`, but `notes ?? null`: an empty description
                 // is stored as NULL and an empty note is kept.
                 &params![
@@ -920,6 +931,7 @@ fn create(
                     fold_option(description),
                     fold_option(input.notes.as_deref()),
                     fold_option(check_number.as_deref()),
+                    input.recurring_rule_id,
                 ],
             )
             .map_err(database_error(failure))?;
@@ -946,7 +958,7 @@ pub(crate) async fn create_transaction(
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
     let access = book.write()?;
-    let input = validate_create(&parse_json_body(&body, FAILURE)?)?;
+    let input = CreateTransactionBody::read(&parse_json_body(&body, FAILURE)?)?;
     let id = create(&state.database, &access, &input, FAILURE)?;
     let created = load_transaction(&*state.database, book.book_id(), id)
         .map_err(database_error(FAILURE))?
@@ -1246,7 +1258,7 @@ pub(crate) async fn update_transaction(
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
     let access = book.write()?;
-    let input = validate_update(&parse_json_body(&body, FAILURE)?)?;
+    let input = UpdateTransactionBody::read(&parse_json_body(&body, FAILURE)?)?;
     let id = transaction_path_id(&raw_id, FAILURE)?;
     update(&state.database, &access, id, &input, FAILURE)?;
     let updated = load_transaction(&*state.database, book.book_id(), id)

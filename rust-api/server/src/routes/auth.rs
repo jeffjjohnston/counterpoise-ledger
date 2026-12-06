@@ -1,6 +1,6 @@
 use crate::{
     auth::{cookie_token, principal, run_scrypt, token_hash},
-    body::{NonBlank, NonEmpty, typed_body},
+    body::{IntRange, NonBlank, NonEmpty, typed_body},
     client_ip,
     error::{ApiError, error, internal_error},
     platform,
@@ -129,9 +129,20 @@ pub(crate) struct LoginBody {
 // The body of `POST /api/auth/api-keys`, and `CreateApiKeyBody` in the API
 // contract.
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct CreateApiKeyBody {
     #[schema(inline)]
     name: NonBlank,
+    /// The IDs of the books that the key may reach. Each must be a book of the user. Omit, or send null, for every book of the user. A key with a list cannot make a book.
+    #[serde(default)]
+    book_ids: Option<Vec<i32>>,
+    /// True when the key may only read: a change gets 403. Omit for false.
+    #[serde(default)]
+    read_only: Option<bool>,
+    /// The days until the key expires (integer, 1-3650). After that it no longer signs in. Omit, or send null, for a key that does not expire.
+    #[serde(default)]
+    #[schema(inline)]
+    expires_in_days: Option<IntRange<1, 3650>>,
 }
 
 /// The username and the password of a registration.
@@ -568,6 +579,15 @@ async fn change_password_inner(
                 "DELETE FROM sessions WHERE user_id = ?1 AND id <> ?2",
                 &params![user_id, session_id],
             )?;
+            // A new password says the old one may be known: the MCP
+            // connections that it signed in end too (their codes and
+            // tokens go with the grant). Each connects again with the new
+            // password. API keys stay: the Account page lists and revokes
+            // them one by one.
+            tx.execute(
+                "DELETE FROM oauth_grants WHERE user_id = ?1",
+                &params![user_id],
+            )?;
             Ok(true)
         })
         .map_err(|cause: store::Error| db_error(cause, "Failed to update password"))?;
@@ -712,14 +732,26 @@ pub(crate) async fn list_keys(State(state): State<AppState>, headers: HeaderMap)
     }) else {
         return fail(StatusCode::UNAUTHORIZED, "Not authenticated");
     };
-    type KeyRow = (i32, String, String, Option<NaiveDateTime>, NaiveDateTime);
-    match state.database.query::<KeyRow>("SELECT id, name, key_prefix, last_used_at, created_at FROM api_keys WHERE user_id = ?1 ORDER BY created_at DESC", &params![user_id]) {
-        Ok(rows) => json_response(Value::Array(rows.into_iter().map(|(id, name, key_prefix, last_used_at, created_at)| json!({
+    type KeyRow = (
+        i32,
+        String,
+        String,
+        Option<NaiveDateTime>,
+        NaiveDateTime,
+        Option<String>,
+        bool,
+        Option<NaiveDateTime>,
+    );
+    match state.database.query::<KeyRow>("SELECT id, name, key_prefix, last_used_at, created_at, book_ids, read_only, expires_at FROM api_keys WHERE user_id = ?1 ORDER BY created_at DESC", &params![user_id]) {
+        Ok(rows) => json_response(Value::Array(rows.into_iter().map(|(id, name, key_prefix, last_used_at, created_at, book_ids, read_only, expires_at)| json!({
             "id": id,
             "name": name,
             "keyPrefix": key_prefix,
             "lastUsedAt": last_used_at.map(iso_timestamp),
             "createdAt": iso_timestamp(created_at),
+            "bookIds": crate::credential_limits::book_ids_json(book_ids.as_deref()),
+            "readOnly": read_only,
+            "expiresAt": expires_at.map(iso_timestamp),
         })).collect())),
         Err(cause) => db_error(cause, "Failed to fetch API keys").into_response(),
     }
@@ -747,8 +779,20 @@ async fn create_key_inner(
         return Ok(fail(StatusCode::UNAUTHORIZED, "Not authenticated"));
     };
     let body = parse_json_body(&body, "Failed to create API key")?;
-    let name = typed_body::<CreateApiKeyBody>(&body)?.name.into_string();
+    let body = typed_body::<CreateApiKeyBody>(&body)?;
+    let name = body.name.into_string();
     let name = name.as_str();
+    let book_ids = crate::credential_limits::book_list(
+        &*state.database,
+        user_id,
+        body.book_ids,
+        "Failed to create API key",
+    )?;
+    let read_only = body.read_only.unwrap_or(false);
+    let now = platform::timestamp();
+    let expires_at = body
+        .expires_in_days
+        .map(|days| now + chrono::Duration::days(i64::from(days.get())));
     let key = format!(
         "cpk_{}",
         random_hex(24).map_err(|cause| {
@@ -775,11 +819,17 @@ async fn create_key_inner(
             )
         })?;
     let key_prefix = &key[..8];
-    let (key_id, created_at): (i32, NaiveDateTime) = state.database.query_row("INSERT INTO api_keys (user_id, name, key_hash, key_prefix, created_at) VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id, created_at", &params![user_id, name, format!("{salt}:{}", hex::encode(derived)), key_prefix, platform::timestamp()]).map_err(|cause| db_error(cause, "Failed to create API key"))?;
-    Ok(json_response(
-        json!({ "id": key_id, "name": name, "key": key,
-        "keyPrefix": key_prefix, "createdAt": iso_timestamp(created_at) }),
-    ))
+    let (key_id, created_at): (i32, NaiveDateTime) = state.database.query_row("INSERT INTO api_keys (user_id, name, key_hash, key_prefix, created_at, book_ids, read_only, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id, created_at", &params![user_id, name, format!("{salt}:{}", hex::encode(derived)), key_prefix, now, &book_ids, read_only, expires_at]).map_err(|cause| db_error(cause, "Failed to create API key"))?;
+    Ok(json_response(json!({
+        "id": key_id,
+        "name": name,
+        "key": key,
+        "keyPrefix": key_prefix,
+        "createdAt": iso_timestamp(created_at),
+        "bookIds": crate::credential_limits::book_ids_json(book_ids.as_deref()),
+        "readOnly": read_only,
+        "expiresAt": expires_at.map(iso_timestamp),
+    })))
 }
 
 pub(crate) async fn delete_key(

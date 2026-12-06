@@ -514,6 +514,43 @@ describe("Plaid Hosted Link sessions", () => {
     await expectError(`/api/b/${shared.viewer.id}/sync/link-sessions/${session.id}/check`, { method: "POST" }, 403, "Only an owner can do this");
   });
 
+  // The Idempotency-Key middleware answers a repeated request from its
+  // store. The session is owner-only, so a stored answer goes only to a
+  // caller who is still an owner.
+  it("replays a session to an owner only, with the route's own refusal for an editor", async () => {
+    const keyed = (key: string): RequestInit => ({
+      method: "POST", headers: { "content-type": "application/json", "idempotency-key": key }, body: "{}",
+    });
+    // A second owner, so that the first can become an editor.
+    const other = await createUser({ username: "co-owner" });
+    await addBookMember({ bookId: 1, userId: other.id, role: "owner" });
+
+    const first = await client.request("/api/b/1/sync/link-sessions", keyed("link-1"));
+    expect(first.status).toBe(200);
+    const created = sessionSchema.parse(await first.json());
+    expect(first.headers.get("idempotent-replayed")).toBeNull();
+    const replayed = await client.request("/api/b/1/sync/link-sessions", keyed("link-1"));
+    expect(replayed.status).toBe(200);
+    expect(replayed.headers.get("idempotent-replayed")).toBe("true");
+    expect(await replayed.json()).toEqual(created);
+
+    await exec("UPDATE book_members SET role = 'editor' WHERE book_id = 1 AND user_id = 1");
+    const refused = await client.request("/api/b/1/sync/link-sessions", keyed("link-1"));
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get("idempotent-replayed")).toBeNull();
+    expect(await refused.json()).toEqual({ error: "Only an owner can do this" });
+    // The same refusal as the route gives without a key.
+    await expectError("/api/b/1/sync/link-sessions", json("POST", {}), 403, "Only an owner can do this");
+
+    // An owner again: the stored answer comes back.
+    await exec("UPDATE book_members SET role = 'owner' WHERE book_id = 1 AND user_id = 1");
+    const again = await client.request("/api/b/1/sync/link-sessions", keyed("link-1"));
+    expect(again.status).toBe(200);
+    expect(again.headers.get("idempotent-replayed")).toBe("true");
+    expect(await again.json()).toEqual(created);
+    expect(paths("/link/token/create")).toHaveLength(1);
+  });
+
   it("reports Plaid failures: a failed create, a failed exchange that stays pending, and a duplicate Item", async () => {
     plaid.replies.createError = { status: 400, body: { error_message: "hosted link is not enabled", error_code: "INVALID_PRODUCT" } };
     await expectError("/api/b/1/sync/link-sessions", json("POST", {}), 502,

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { TransactionFilters } from "@/components/transactions/TransactionFilters";
+import { TransactionFilterChips, TransactionFilters } from "@/components/transactions/TransactionFilters";
 
 const payees = [
   { id: 1, name: "Shell" },
@@ -108,5 +108,38 @@ describe("TransactionFilters", () => {
     fireEvent.click(screen.getByRole("button", { name: /Filters/ }));
     fireEvent.change(screen.getByLabelText("From"), { target: { value: "2025-12-01" } });
     expect(onStartDateChange).toHaveBeenCalledWith("2025-12-01");
+  });
+
+  // A phone: the header has the button only, and it counts the filters.
+  it("counts the active filters on the button when the chips go elsewhere", () => {
+    render(
+      <TransactionFilters
+        {...baseProps}
+        dateFilterLabel="From Jan 1, 2026"
+        selectedPayeeId={1}
+        showChips={false}
+      />
+    );
+    expect(screen.getByRole("button", { name: /Filters/ })).toHaveTextContent("Filters(2)");
+    expect(screen.queryByText("Shell")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Clear/ })).not.toBeInTheDocument();
+  });
+
+  it("gives each active filter a chip that clears it", () => {
+    const onPayeeChange = vi.fn();
+    const onShowUpcomingChange = vi.fn();
+    render(
+      <TransactionFilterChips
+        {...baseProps}
+        selectedPayeeId={2}
+        onPayeeChange={onPayeeChange}
+        showUpcoming
+        onShowUpcomingChange={onShowUpcomingChange}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Clear Trader Joe's filter" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear Recurring filter" }));
+    expect(onPayeeChange).toHaveBeenCalledWith(null);
+    expect(onShowUpcomingChange).toHaveBeenCalledWith(false);
   });
 });

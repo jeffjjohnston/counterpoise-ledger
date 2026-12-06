@@ -159,7 +159,11 @@ pub fn start(database: Database) -> Result<App, Box<dyn Error>> {
     let state = AppState::hosted(database);
     let api = routes()
         .route(import::PATH, axum::routing::post(import::import))
-        .with_state(state.clone());
+        .with_state(state.clone())
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::idempotency::layer,
+        ));
     // The client's address comes from `CF-Connecting-IP`, never from
     // `X-Forwarded-For`.
     let router = security::protect(api, security::no_pages(), hsts)

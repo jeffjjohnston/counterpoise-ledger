@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useBookId } from "@/hooks/useBookId";
-import { useLatestRequest } from "@/hooks/useLatestRequest";
+import { useBookResource } from "@/hooks/useBookResource";
 import { useLiveReload } from "@/components/BookChangesProvider";
 import { AccountCard } from "@/components/accounts/AccountCard";
 import { IncomeStatementCharts } from "@/components/reports/IncomeStatementCharts";
@@ -13,6 +13,8 @@ import { formatCurrency } from "@/lib/wasm-client";
 import { getDisplayBalance, flattenAccounts } from "@/lib/wasm-client";
 import { csvEscape, datedCsvFilename, triggerDownload } from "@/lib/csv";
 import { apiGet } from "@/lib/api-client";
+import { choiceParam, dateParam, useQueryUpdate } from "@/lib/url-state";
+import { useSearchParams } from "@/lib/navigation";
 import type { AccountWithBalance } from "@/types";
 
 // The tables that the page reads: the accounts with their all-time balances,
@@ -32,6 +34,15 @@ type IncomePeriod =
   | "current_year"
   | "last_year"
   | "custom";
+
+const INCOME_PERIODS: readonly IncomePeriod[] = [
+  "all",
+  "current_month",
+  "last_month",
+  "current_year",
+  "last_year",
+  "custom",
+];
 
 type IncomeStatementAccountSummary = {
   accountId: number;
@@ -107,12 +118,35 @@ const getIncomePeriodRange = (
 
 export default function IncomeStatementPage() {
   const bookId = useBookId();
-  const [accounts, setAccounts] = useState<AccountWithBalance[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [incomePeriod, setIncomePeriod] = useState<IncomePeriod>("current_year");
-  const [customStartDate, setCustomStartDate] = useState("");
-  const [customEndDate, setCustomEndDate] = useState("");
+  const loadAccounts = useCallback(async () => {
+    try {
+      return flattenAccounts(await apiGet<AccountWithBalance[]>(
+        `/api/b/${bookId}/accounts?includeInactive=true`
+      ));
+    } catch (err) {
+      console.error("Failed to load accounts:", err);
+      throw err;
+    }
+  }, [bookId]);
+  // A reload after a change by another client (an MCP tool, another tab, a
+  // scheduled job) keeps the period and the custom dates. A failed reload
+  // keeps the accounts on the screen and writes only to the console.
+  const { data: accounts, loading, error } = useBookResource<AccountWithBalance[]>({
+    initial: [],
+    load: loadAccounts,
+    tables: STATEMENT_TABLES,
+    loadError: "Could not load accounts.",
+  });
+  // The period lives in the URL, so a reload and Back keep it.
+  const searchParams = useSearchParams();
+  const updateQuery = useQueryUpdate();
+  const incomePeriod = choiceParam(searchParams, "period", INCOME_PERIODS, "current_year");
+  const customStartDate = dateParam(searchParams, "from");
+  const customEndDate = dateParam(searchParams, "to");
+  const setIncomePeriod = (period: IncomePeriod) =>
+    updateQuery({ period: period === "current_year" ? null : period });
+  const setCustomStartDate = (date: string) => updateQuery({ from: date });
+  const setCustomEndDate = (date: string) => updateQuery({ to: date });
   const [incomeStatementAccounts, setIncomeStatementAccounts] = useState<
     IncomeStatementAccountSummary[]
   >([]);
@@ -120,50 +154,14 @@ export default function IncomeStatementPage() {
   // Each live update adds one. The period request runs again on a change.
   const [statementRevision, setStatementRevision] = useState(0);
 
-  // A live update can start a request while another is in flight. Only the
-  // latest request may publish its answer.
-  const startAccountsRequest = useLatestRequest();
-  // Whether the account list has rendered. A live reload can overtake the
-  // first load, so the first answer, not the first request, decides between
-  // the full-page error and a quiet failure.
-  const accountsShown = useRef(false);
   // The period (book and dates) of the period totals on the screen. A
   // request for the same period is a background reload: it does not show the
   // loading text, and if it fails, the old totals stay.
   const shownPeriod = useRef<string | null>(null);
 
-  const fetchAccounts = useCallback(async () => {
-    const isLatest = startAccountsRequest();
-    try {
-      const data = await apiGet<AccountWithBalance[]>(
-        `/api/b/${bookId}/accounts?includeInactive=true`
-      );
-      if (!isLatest()) return;
-      setAccounts(flattenAccounts(data));
-      setError(null);
-      accountsShown.current = true;
-      setLoading(false);
-    } catch (err) {
-      if (!isLatest()) return;
-      if (!accountsShown.current) {
-        setError("Could not load accounts.");
-        setLoading(false);
-      } else {
-        // A background reload failed. The accounts on the screen stay.
-        console.error("Failed to refresh accounts:", err);
-      }
-    }
-  }, [bookId, startAccountsRequest]);
-
-  useEffect(() => {
-    accountsShown.current = false;
-    void fetchAccounts();
-  }, [fetchAccounts]);
-
-  // Another client (an MCP tool, another tab, a scheduled job) changed the
-  // book. The reload keeps the period and the custom dates.
+  // The same change makes the period totals old. They load again in the
+  // effect below.
   useLiveReload(STATEMENT_TABLES, () => {
-    void fetchAccounts();
     setStatementRevision((revision) => revision + 1);
   });
 
@@ -171,15 +169,13 @@ export default function IncomeStatementPage() {
     if (incomePeriod !== "custom") return;
 
     const now = new Date();
-    if (!customStartDate) {
-      setCustomStartDate(
-        formatDateInput(new Date(now.getFullYear(), now.getMonth(), 1))
-      );
+    if (!customStartDate || !customEndDate) {
+      updateQuery({
+        from: customStartDate || formatDateInput(new Date(now.getFullYear(), now.getMonth(), 1)),
+        to: customEndDate || formatDateInput(now),
+      });
     }
-    if (!customEndDate) {
-      setCustomEndDate(formatDateInput(now));
-    }
-  }, [incomePeriod, customStartDate, customEndDate]);
+  }, [incomePeriod, customStartDate, customEndDate, updateQuery]);
 
   const incomePeriodRange = useMemo(
     () => getIncomePeriodRange(incomePeriod, customStartDate, customEndDate),

@@ -4,7 +4,7 @@ import { hashPassword } from "../helpers/password";
 import { generateApiKey, hashApiKey } from "../helpers/api-keys";
 import { addBookMember, createBook, createUser, resetTestDatabase, setupTestDatabase } from "../helpers/db-utils";
 import { count, exec, insert, scalar } from "../helpers/sql";
-import { onWorker, startHttpTestServer } from "../helpers/http-parity";
+import { onWorker, SERVER_TEST_TIMEOUT, startHttpTestServer } from "../helpers/http-parity";
 
 describe("auth HTTP parity", () => {
   let baseUrl: string;
@@ -81,8 +81,15 @@ describe("auth HTTP parity", () => {
     const cookie = login.headers.get("set-cookie")!.split(";")[0];
     const unauthenticated = await request("/api/auth/api-keys", { headers: { authorization: "Bearer cpk_fake" } });
     expect(unauthenticated.status).toBe(401);
+    // An MCP connection that the old password signed in.
+    await exec(`INSERT INTO oauth_clients (id, client_id, client_name, redirect_uris, created_at)
+      VALUES (1, 'c', 'Client', '["https://example.com/cb"]', '2025-01-01 00:00:00')`);
+    await exec(`INSERT INTO oauth_grants (user_id, client_id, scope, resource, redirect_uri, created_at)
+      VALUES (1, 1, 'mcp', 'https://example.com/api/mcp', 'https://example.com/cb', '2025-01-01 00:00:00')`);
     const changed = await request("/api/auth/password", json("PUT", { currentPassword: "oldpassword", newPassword: "newpassword" }, cookie));
     expect(await changed.json()).toEqual({ success: true });
+    // A new password ends the MCP connections too; each connects again.
+    expect(await count("oauth_grants")).toBe(0);
     const oldLogin = await request("/api/auth/login", json("POST", { username: "testuser", password: "oldpassword" }));
     expect(oldLogin.status).toBe(401);
     const newLogin = await request("/api/auth/login", json("POST", { username: "testuser", password: "newpassword" }));
@@ -256,7 +263,8 @@ describe("auth HTTP parity", () => {
   it("locks out a failing API key prefix from one IP only", async () => {
     const key = generateApiKey();
     let otherKey = generateApiKey();
-    while (otherKey.slice(0, 8) === key.slice(0, 8)) otherKey = generateApiKey();
+    // The bucket is the address and the first 6 characters of the key.
+    while (otherKey.slice(0, 6) === key.slice(0, 6)) otherKey = generateApiKey();
     for (const [name, value] of [["Phone", key], ["Laptop", otherKey]]) {
       await insert("api_keys", { userId: 1, name, keyHash: await hashApiKey(value), keyPrefix: value.slice(0, 8) });
     }
@@ -271,6 +279,7 @@ describe("auth HTTP parity", () => {
     // The malformed keys reach the limit without 20 serial scrypt runs.
     const wrongSamePrefix = `${key.slice(0, 8)}${key[8] === "0" ? "1" : "0"}${key.slice(9)}`;
     const malformedSamePrefix = `${key.slice(0, 8)}g${key.slice(9)}`;
+    expect(wrongSamePrefix.slice(0, 6)).toBe(key.slice(0, 6));
     for (let attempt = 0; attempt < 20; attempt++) {
       const denied = await fromIp(attempt < 2 ? wrongSamePrefix : malformedSamePrefix, "198.51.100.9");
       expect([denied.status, await denied.json()]).toEqual([401, { error: "Not authenticated" }]);
@@ -389,7 +398,7 @@ describe("auth HTTP parity", () => {
     } finally {
       await closedServer.stop();
     }
-  });
+  }, SERVER_TEST_TIMEOUT);
 
   it("serializes bootstrap registration so only one first account can be created", async () => {
     await exec("DELETE FROM users");
@@ -404,5 +413,5 @@ describe("auth HTTP parity", () => {
     } finally {
       await bootstrap.stop();
     }
-  });
+  }, SERVER_TEST_TIMEOUT);
 });

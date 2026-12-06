@@ -36,6 +36,17 @@ fn map_account_type(kind: Option<&str>) -> Result<Mapping, String> {
     })
 }
 
+/// An `acct` item with an ID and a type that phase 1 writes as an account.
+/// A root account or a security account is not one.
+pub fn is_ledger_account(item: &Item) -> bool {
+    text(item, "obj_type").as_deref() == Some("acct")
+        && field(item, "id").is_some()
+        && matches!(
+            map_account_type(text(item, "type").as_deref()),
+            Ok(Mapping::Account(..))
+        )
+}
+
 fn name_of(item: &Item) -> String {
     text(item, "name")
         .map(|name| name.into_owned())
@@ -128,127 +139,106 @@ pub fn import_accounts(
     }
 
     println!("\nImporting {} accounts...", to_import.len());
-    if options.dry_run {
-        println!("  [DRY RUN] Would import accounts:");
-        for &(account, kind, subtype) in &to_import {
-            let path = full_path(account, accounts);
-            println!("    {path} ({kind}/{})", subtype.unwrap_or("none"));
-            if let Some(balance) = initial_balance(account) {
-                let placeholder = -(stats.with_balances.len() as i32 + 1);
-                stats.with_balances.push(AccountWithBalance {
-                    md_account_id: owned(account, "id").unwrap_or_default(),
-                    account_id: placeholder,
-                    name: path,
+    for &(account, kind, subtype) in &to_import {
+        let path = full_path(account, accounts);
+        let is_active = !is_true(field(account, "is_inactive").as_deref());
+        // The account and its cash child are two statements, as in the
+        // TypeScript: a failed cash insert keeps the account and its mapping.
+        let outcome = tx.savepoint(|sp| {
+            upsert_account(
+                sp,
+                context.book_id,
+                context.now,
+                &NewAccount {
+                    name: &path,
+                    kind,
                     subtype,
-                    initial_balance: balance,
-                    creation_date: owned(account, "creation_date"),
-                });
+                    parent_id: None,
+                    is_active,
+                },
+            )
+        })?;
+        let account_id = match outcome {
+            Ok(account_id) => account_id,
+            Err(message) => {
+                stats.errors += 1;
+                eprintln!("  ✗ Error importing {path}: {message}");
+                continue;
             }
+        };
+        let md_id = owned(account, "id").unwrap_or_default();
+        context.ids.accounts.insert(md_id.clone(), account_id);
+        if let Some(balance) = initial_balance(account) {
+            stats.with_balances.push(AccountWithBalance {
+                md_account_id: md_id.clone(),
+                account_id,
+                name: path.clone(),
+                subtype,
+                initial_balance: balance,
+                creation_date: owned(account, "creation_date"),
+            });
+            context.verbose(format!("  ⓘ Has initial balance: ${:.2}", balance / 100.0));
         }
-        stats.imported = to_import.len();
-    } else {
-        for &(account, kind, subtype) in &to_import {
-            let path = full_path(account, accounts);
-            let is_active = !is_true(field(account, "is_inactive").as_deref());
-            // The account and its cash child are two statements, as in the
-            // TypeScript: a failed cash insert keeps the account and its mapping.
-            let outcome = tx.savepoint(|sp| {
-                upsert_account(
-                    sp,
-                    context.book_id,
-                    context.now,
-                    &NewAccount {
-                        name: &path,
-                        kind,
-                        subtype,
-                        parent_id: None,
-                        is_active,
-                    },
-                )
-            })?;
-            let account_id = match outcome {
-                Ok(account_id) => account_id,
-                Err(message) => {
-                    stats.errors += 1;
-                    eprintln!("  ✗ Error importing {path}: {message}");
-                    continue;
-                }
-            };
-            let md_id = owned(account, "id").unwrap_or_default();
-            context.ids.accounts.insert(md_id.clone(), account_id);
-            if let Some(balance) = initial_balance(account) {
-                stats.with_balances.push(AccountWithBalance {
-                    md_account_id: md_id.clone(),
-                    account_id,
-                    name: path.clone(),
-                    subtype,
-                    initial_balance: balance,
-                    creation_date: owned(account, "creation_date"),
-                });
-                context.verbose(format!("  ⓘ Has initial balance: ${:.2}", balance / 100.0));
-            }
-            let subtype_text = subtype.unwrap_or("none");
-            if subtype != Some("investment") {
-                context.verbose(format!("  ✓ {path} ({kind}/{subtype_text})"));
+        let subtype_text = subtype.unwrap_or("none");
+        if subtype != Some("investment") {
+            context.verbose(format!("  ✓ {path} ({kind}/{subtype_text})"));
+            stats.imported += 1;
+            continue;
+        }
+        let outcome = tx.savepoint(|sp| {
+            upsert_account(
+                sp,
+                context.book_id,
+                context.now,
+                &NewAccount {
+                    name: &format!("{path} - Cash"),
+                    kind: "asset",
+                    subtype: Some("cash"),
+                    parent_id: Some(account_id),
+                    is_active,
+                },
+            )
+        })?;
+        match outcome {
+            Ok(cash_id) => {
+                context
+                    .ids
+                    .accounts
+                    .insert(format!("{md_id}_CASH"), cash_id);
+                context.verbose(format!("  ✓ {path} ({kind}/{subtype_text}) + cash account"));
                 stats.imported += 1;
-                continue;
             }
-            let outcome = tx.savepoint(|sp| {
-                upsert_account(
-                    sp,
-                    context.book_id,
-                    context.now,
-                    &NewAccount {
-                        name: &format!("{path} - Cash"),
-                        kind: "asset",
-                        subtype: Some("cash"),
-                        parent_id: Some(account_id),
-                        is_active,
-                    },
-                )
-            })?;
-            match outcome {
-                Ok(cash_id) => {
-                    context
-                        .ids
-                        .accounts
-                        .insert(format!("{md_id}_CASH"), cash_id);
-                    context.verbose(format!("  ✓ {path} ({kind}/{subtype_text}) + cash account"));
-                    stats.imported += 1;
-                }
-                Err(message) => {
-                    stats.errors += 1;
-                    eprintln!("  ✗ Error importing {path}: {message}");
-                }
+            Err(message) => {
+                stats.errors += 1;
+                eprintln!("  ✗ Error importing {path}: {message}");
             }
         }
+    }
 
-        println!("\nSetting up account hierarchy...");
-        for &(account, _, _) in &to_import {
-            let (Some(md_id), Some(parent_md_id)) =
-                (field(account, "id"), field(account, "parentid"))
-            else {
-                continue;
-            };
-            let (Some(&child), Some(&parent)) = (
-                context.ids.accounts.get(&*md_id),
-                context.ids.accounts.get(&*parent_md_id),
-            ) else {
-                continue;
-            };
-            let outcome = tx.savepoint(|sp| {
-                sp.execute(
-                    "UPDATE accounts SET parent_id = ?1 WHERE id = ?2",
-                    &params![parent, child],
-                )
-                .map(|_| ())
-                .map_err(row_error)
-            })?;
-            let path = full_path(account, accounts);
-            match outcome {
-                Ok(()) => context.verbose(format!("  ↳ {path} → parent set")),
-                Err(message) => eprintln!("  ✗ Error setting parent for {path}: {message}"),
-            }
+    println!("\nSetting up account hierarchy...");
+    for &(account, _, _) in &to_import {
+        let (Some(md_id), Some(parent_md_id)) = (field(account, "id"), field(account, "parentid"))
+        else {
+            continue;
+        };
+        let (Some(&child), Some(&parent)) = (
+            context.ids.accounts.get(&*md_id),
+            context.ids.accounts.get(&*parent_md_id),
+        ) else {
+            continue;
+        };
+        let outcome = tx.savepoint(|sp| {
+            sp.execute(
+                "UPDATE accounts SET parent_id = ?1 WHERE id = ?2",
+                &params![parent, child],
+            )
+            .map(|_| ())
+            .map_err(row_error)
+        })?;
+        let path = full_path(account, accounts);
+        match outcome {
+            Ok(()) => context.verbose(format!("  ↳ {path} → parent set")),
+            Err(message) => eprintln!("  ✗ Error setting parent for {path}: {message}"),
         }
     }
 
@@ -367,27 +357,6 @@ fn import_securities(
             .or_else(|| owned(primary, "ticker"));
         (ticker, currency_id.map(|id| id.into_owned()))
     };
-
-    if context.options.dry_run {
-        println!("  [DRY RUN] Would import securities:");
-        for group in &groups {
-            let primary = group[0];
-            let name = name_of(primary);
-            let (ticker, currency_id) = ticker_of(primary);
-            match ticker.filter(|ticker| *ticker != name) {
-                Some(ticker) => println!("    {name} [{ticker}] - {} reference(s)", group.len()),
-                None => println!(
-                    "    ⚠ {name} (no distinct ticker{}) - {} reference(s)",
-                    currency_id
-                        .map(|id| format!(", currency ID: {id}"))
-                        .unwrap_or_default(),
-                    group.len()
-                ),
-            }
-        }
-        stats.securities = groups.len();
-        return Ok(());
-    }
 
     for group in &groups {
         let primary = group[0];
@@ -518,16 +487,6 @@ pub fn create_opening_balances(
             ),
         )
     };
-
-    if context.options.dry_run {
-        println!("  [DRY RUN] Would create opening balances for:");
-        for account in accounts {
-            let (date, text) = describe(account);
-            println!("    {text} on {date}");
-        }
-        stats.created = accounts.len();
-        return Ok(stats);
-    }
 
     let offset_account = imported_balance_account(tx, context)?;
     println!("Using Imported Balance account (ID: {offset_account})");

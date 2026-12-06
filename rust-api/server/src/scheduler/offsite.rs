@@ -105,7 +105,16 @@ pub(crate) async fn put(target: &Target, key: &str, body: Vec<u8>) -> Result<(),
     let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
     // Sorted by name, as the canonical request needs them.
     let headers = [
-        ("content-type", "application/json".to_owned()),
+        // An encrypted dump is not JSON.
+        (
+            "content-type",
+            if key.ends_with(".age") {
+                "application/octet-stream"
+            } else {
+                "application/json"
+            }
+            .to_owned(),
+        ),
         ("host", host.clone()),
         ("x-amz-content-sha256", payload_hash.clone()),
         ("x-amz-date", amz_date),

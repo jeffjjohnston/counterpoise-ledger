@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { vi, describe, it, expect, afterEach } from "vitest";
+import { vi, describe, it, expect, afterEach, beforeEach } from "vitest";
 import TransactionsPage from "@/app/b/[bookId]/transactions/page";
 import { PRICES_SAVED_EVENT } from "@/lib/events";
 import { toDateString } from "@/lib/formatters";
@@ -11,6 +11,7 @@ const replaceMock = vi.fn();
 let transactionListProps: Record<string, unknown> | null = null;
 let transactionFormProps: Record<string, unknown> | null = null;
 let mobileFormProps: Record<string, unknown> | null = null;
+let desktopFormProps: Record<string, unknown> | null = null;
 let searchParamsValue = new URLSearchParams("accountId=1");
 const toast = { error: vi.fn(), success: vi.fn() };
 
@@ -77,6 +78,7 @@ vi.mock("@/components/transactions/TransactionForm", () => ({
     }
     // Of the two create forms, only the mobile sheet's form has fullLayout.
     if (props.fullLayout) mobileFormProps = props;
+    else desktopFormProps = props;
     return <div data-testid="transaction-form" />;
   },
 }));
@@ -97,6 +99,9 @@ vi.mock("@/components/transactions/InvestmentPositionsSection", () => ({
 }));
 
 vi.mock("@/components/ui/Modal", () => ({
+  // The controls call it to report a pick; the mock has no dialog to tell.
+  useMarkModalTouched: () => () => {},
+  isModalOpen: () => false,
   // The mock always shows its children. The attributes let a test read
   // which modal it is and whether the page has it open.
   Modal: ({ children, title, isOpen }: { children: React.ReactNode; title: string; isOpen: boolean }) => (
@@ -201,6 +206,7 @@ describe("TransactionsPage", () => {
     transactionListProps = null;
     transactionFormProps = null;
     mobileFormProps = null;
+    desktopFormProps = null;
     balanceChartProps = null;
     toast.error.mockClear();
     toast.success.mockClear();
@@ -1562,6 +1568,168 @@ describe("TransactionsPage", () => {
 
       expect(toast.error).toHaveBeenCalled();
       expect(sheet().dataset.open).toBe("true");
+    });
+
+    describe("a create sent again after a lost response", () => {
+      // A server with the Idempotency-Key rules of
+      // rust-api/server/src/idempotency.rs: the same key with the same body
+      // gets the first answer, the same key with another body gets 422, and
+      // a request without a key or with a new key creates a row. The first
+      // create commits and then loses its response.
+      let persisted: Array<{ id: number; body: string }>;
+      let keys: Map<string, { body: string; id: number }>;
+      let sentKeys: Array<string | null>;
+      let loseNextResponse: boolean;
+
+      const coffee = {
+        date: "2024-06-01",
+        description: "Coffee",
+        splits: [
+          { accountId: 3, amount: 500 },
+          { accountId: 2, amount: -500 },
+        ],
+      };
+
+      function stubIdempotentServer() {
+        persisted = [];
+        keys = new Map();
+        sentKeys = [];
+        loseNextResponse = true;
+        const created = (id: number) =>
+          ({ ok: true, status: 200, json: async () => makeTransaction({ id }) }) as Response;
+        vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = typeof input === "string" ? input : input.toString();
+          const method = (init?.method ?? "GET").toUpperCase();
+          if (url !== "/api/b/1/transactions" || method !== "POST") {
+            if (url.startsWith("/api/b/1/transactions")) {
+              return { ok: true, json: async () => transactionsPayload } as Response;
+            }
+            const standard = standardFetchResponse(url);
+            if (standard) return standard;
+            throw new Error(`Unexpected fetch url: ${url}`);
+          }
+          const key = new Headers(init?.headers).get("Idempotency-Key");
+          sentKeys.push(key);
+          const body = String(init?.body);
+          const stored = key === null ? undefined : keys.get(key);
+          if (stored && stored.body !== body) {
+            return {
+              ok: false,
+              status: 422,
+              json: async () => ({ error: "This Idempotency-Key was used for another request." }),
+            } as Response;
+          }
+          if (stored) return created(stored.id);
+          const id = 31 + persisted.length;
+          persisted.push({ id, body });
+          if (key !== null) keys.set(key, { body, id });
+          if (loseNextResponse) {
+            loseNextResponse = false;
+            throw new TypeError("Failed to fetch");
+          }
+          return created(id);
+        }));
+      }
+
+      const submit = async (data: unknown) => {
+        let saved: unknown;
+        await act(async () => {
+          saved = await (mobileFormProps!.onSubmit as (data: unknown) => Promise<unknown>)(data);
+        });
+        return saved;
+      };
+
+      let originalScrollTo: typeof Element.prototype.scrollTo;
+      beforeEach(() => {
+        originalScrollTo = Element.prototype.scrollTo;
+        Element.prototype.scrollTo = vi.fn();
+        stubIdempotentServer();
+      });
+      afterEach(() => {
+        Element.prototype.scrollTo = originalScrollTo;
+      });
+
+      async function openSheet() {
+        fireEvent.click(await screen.findByRole("button", { name: "New transaction" }));
+        expect(sheet().dataset.open).toBe("true");
+      }
+
+      it("sends the same key again, creates one row and returns the original id", async () => {
+        render(<TransactionsPage />);
+        await openSheet();
+
+        expect(await submit(coffee)).toBe(false);
+        // The draft stays open after the lost response.
+        expect(sheet().dataset.open).toBe("true");
+        expect(persisted).toHaveLength(1);
+
+        expect(await submit(coffee)).toBe(31);
+        expect(persisted).toHaveLength(1);
+        expect(sentKeys).toHaveLength(2);
+        expect(sentKeys[0]).toEqual(expect.any(String));
+        expect(sentKeys[1]).toBe(sentKeys[0]);
+        expect(sheet().dataset.open).toBe("false");
+      });
+
+      it("sends a new key for a new draft with the same contents", async () => {
+        loseNextResponse = false;
+        render(<TransactionsPage />);
+        await openSheet();
+        expect(await submit(coffee)).toBe(31);
+
+        await openSheet();
+        expect(await submit(coffee)).toBe(32);
+
+        expect(persisted).toHaveLength(2);
+        expect(sentKeys[1]).not.toBe(sentKeys[0]);
+      });
+
+      it("sends a new key for a new draft after a lost response and a closed sheet", async () => {
+        render(<TransactionsPage />);
+        await openSheet();
+        expect(await submit(coffee)).toBe(false);
+        // The user discards the draft and enters the same expense again.
+        act(() => (mobileFormProps!.onCancel as () => void)());
+        expect(sheet().dataset.open).toBe("false");
+
+        await openSheet();
+        expect(await submit(coffee)).toBe(32);
+        expect(persisted).toHaveLength(2);
+        expect(sentKeys[1]).not.toBe(sentKeys[0]);
+      });
+
+      it("sends a corrected submission with a new key, so the server does not refuse it", async () => {
+        render(<TransactionsPage />);
+        await openSheet();
+        expect(await submit(coffee)).toBe(false);
+
+        const corrected = { ...coffee, description: "Coffee and cake" };
+        expect(await submit(corrected)).toBe(32);
+        expect(sentKeys[1]).not.toBe(sentKeys[0]);
+        expect(toast.error).not.toHaveBeenCalledWith(expect.stringMatching(/Idempotency-Key/));
+      });
+
+      it("sends a key from the desktop form too, and a new one after a save", async () => {
+        loseNextResponse = true;
+        render(<TransactionsPage />);
+        await screen.findByRole("button", { name: "New transaction" });
+        const desktopSubmit = async (data: unknown) => {
+          let saved: unknown;
+          await act(async () => {
+            saved = await (desktopFormProps!.onSubmit as (data: unknown) => Promise<unknown>)(data);
+          });
+          return saved;
+        };
+
+        expect(await desktopSubmit(coffee)).toBe(false);
+        expect(await desktopSubmit(coffee)).toBe(31);
+        expect(await desktopSubmit(coffee)).toBe(32);
+
+        expect(sentKeys[0]).toEqual(expect.any(String));
+        expect(sentKeys[1]).toBe(sentKeys[0]);
+        expect(sentKeys[2]).not.toBe(sentKeys[0]);
+        expect(persisted).toHaveLength(2);
+      });
     });
 
     it("closes when the create succeeds", async () => {

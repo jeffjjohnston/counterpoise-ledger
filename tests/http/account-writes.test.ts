@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
-  addBookMember, createAccount, createBook, createTransactionWithSplits, createUser,
-  resetTestDatabase, setupTestDatabase,
+  addBookMember, createAccount, createBook, createInvestmentSplit, createSecurity, createTransactionWithSplits,
+  createUser, resetTestDatabase, setupTestDatabase,
 } from "../helpers/db-utils";
 import { row, rows } from "../helpers/sql";
 import type { Account } from "../../types/db";
@@ -104,21 +104,25 @@ describe("account write HTTP parity", () => {
     }]);
   });
 
-  it("rejects account-create input with the Node status and message", async () => {
+  it("rejects account-create input with a 400 that names the field", async () => {
     const otherBook = await createBook({ name: "Other" });
     const foreign = await createAccount({ name: "Foreign", type: "asset", bookId: otherBook.id });
     await createAccount({ name: "Taken", type: "asset" });
+    const types = "type: must be one of: asset, liability, equity, income, expense";
+    const subtypes = "subtype: must be one of: bank, credit_card, loan, investment, cash, other";
     for (const [body, status, error] of [
-      [[], 400, "Name and type are required"],
-      [{ type: "asset" }, 400, "Name and type are required"],
-      [{ name: "", type: "asset" }, 400, "Name and type are required"],
-      [{ name: "A", type: "banana" }, 400, "Invalid account type"],
-      [{ name: "A", type: "asset", subtype: "bad" }, 400, "Invalid account subtype"],
-      [{ name: "A", type: "asset", parentId: "1" }, 400, "Invalid input: expected number, received string"],
-      [{ name: "A", type: "asset", parentId: 1.5 }, 400, "Invalid input: expected int, received number"],
-      [{ name: "A", type: "asset", parentId: 0 }, 400, "Too small: expected number to be >0"],
-      [{ name: "A", type: "asset", icon: 5 }, 400, "Invalid input"],
-      [{ name: "A", type: "asset", icon: "🚗🚙" }, 400, "Icon must be a single character"],
+      [[], 400, "The request body must be a JSON object"],
+      [{ type: "asset" }, 400, "missing field `name`"],
+      [{ name: "A" }, 400, "missing field `type`"],
+      [{ name: "", type: "asset" }, 400, "name: must not be empty"],
+      [{ name: 5, type: "asset" }, 400, "name: invalid type: number, expected a string"],
+      [{ name: "A", type: "banana" }, 400, types],
+      [{ name: "A", type: "asset", subtype: "bad" }, 400, subtypes],
+      [{ name: "A", type: "asset", parentId: "1" }, 400, "parentId: must be a positive integer"],
+      [{ name: "A", type: "asset", parentId: 1.5 }, 400, "parentId: must be a positive integer"],
+      [{ name: "A", type: "asset", parentId: 0 }, 400, "parentId: must be a positive integer"],
+      [{ name: "A", type: "asset", icon: 5 }, 400, "icon: must be a string or null"],
+      [{ name: "A", type: "asset", icon: "🚗🚙" }, 400, "icon: must be a single character"],
       [{ name: "A", type: "asset", parentId: foreign.id }, 400, "Invalid parentId"],
       [{ name: "A", type: "asset", parentId: 3_000_000_000 }, 500, "Failed to create account"],
       [{ name: "Taken", type: "asset" }, 500, "Failed to create account"],
@@ -181,21 +185,24 @@ describe("account write HTTP parity", () => {
     ]);
   });
 
-  it("rejects account-update input with the Node status and message", async () => {
+  it("rejects account-update input with a 400 that names the field", async () => {
     const account = await createAccount({ name: "Checking", type: "asset" });
     const otherBook = await createBook({ name: "Other" });
     const foreign = await createAccount({ name: "Foreign", type: "asset", bookId: otherBook.id });
     await createAccount({ name: "Taken", type: "asset" });
     const path = `/api/b/1/accounts/${account.id}`;
     for (const [body, status, error] of [
-      [null, 400, "Invalid input: expected object, received null"],
-      [[], 400, "Invalid input: expected object, received array"],
-      [{ isActive: null, name: 5 }, 400, "Invalid input: expected string, received number"],
-      [{ subtype: 5 }, 400, "Invalid account subtype"],
-      [{ parentId: true }, 400, "Invalid input: expected number, received boolean"],
-      [{ isActive: "yes" }, 400, "Invalid input: expected boolean, received string"],
-      [{ isFavorite: 1 }, 400, "Invalid input: expected boolean, received number"],
-      [{ icon: [] }, 400, "Invalid input"],
+      [null, 400, "The request body must be a JSON object"],
+      [[], 400, "The request body must be a JSON object"],
+      [{ name: 5 }, 400, "name: invalid type: number, expected a string"],
+      [{ name: null }, 400, "name: invalid type: null, expected a string"],
+      [{ isActive: null }, 400, "isActive: invalid type: null, expected a boolean"],
+      [{ subtype: 5 }, 400, "subtype: must be one of: bank, credit_card, loan, investment, cash, other"],
+      [{ parentId: true }, 400, "parentId: must be a positive integer"],
+      [{ isActive: "yes" }, 400, "isActive: invalid type: string \"yes\", expected a boolean"],
+      [{ isFavorite: 1 }, 400, "isFavorite: invalid type: number, expected a boolean"],
+      [{ icon: [] }, 400, "icon: must be a string or null"],
+      [{ icon: "🚗🚙" }, 400, "icon: must be a single character"],
       [{ parentId: foreign.id }, 400, "Invalid parentId"],
       [{ parentId: 3_000_000_000 }, 500, "Failed to update account"],
       [{ name: "Taken" }, 500, "Failed to update account"],
@@ -206,7 +213,7 @@ describe("account write HTTP parity", () => {
     await expectError("/api/b/1/accounts/999999", json("PUT", { name: "X" }), 404, "Account not found");
     await expectError(`/api/b/1/accounts/${foreign.id}`, json("PUT", { name: "X" }), 404, "Account not found");
     await expectError("/api/b/1/accounts/abc", json("PUT", { name: "X" }), 500, "Failed to update account");
-    await expectError("/api/b/1/accounts/abc", json("PUT", { name: 5 }), 400, "Invalid input: expected string, received number");
+    await expectError("/api/b/1/accounts/abc", json("PUT", { name: 5 }), 400, "name: invalid type: number, expected a string");
     const unchanged = await row<Account>("SELECT * FROM accounts WHERE id = $1", [account.id]);
     expect(unchanged).toMatchObject({ name: "Checking", parentId: null });
   });
@@ -223,6 +230,21 @@ describe("account write HTTP parity", () => {
       splits: [{ accountId: used.id, amount: -100 }, { accountId: expense.id, amount: 100 }],
     });
     await expectError(`/api/b/1/accounts/${used.id}`, { method: "DELETE" }, 400, "Cannot delete account with transactions");
+    // An investment account whose only history is a dividend: an investment
+    // split on it, and the ledger splits on other accounts. A delete would
+    // cascade to the investment split.
+    const brokerage = await createAccount({ name: "Brokerage", type: "asset" });
+    const vti = await createSecurity({ name: "VTI", symbol: "VTI", securityType: "etf" });
+    const dividend = await createTransactionWithSplits({
+      date: "2025-02-01",
+      splits: [{ accountId: used.id, amount: 50 }, { accountId: expense.id, amount: -50 }],
+    });
+    await createInvestmentSplit({
+      transactionId: dividend.id, accountId: brokerage.id, securityId: vti.id, action: "dividend",
+      sharesMicros: 0, priceMicros: 0,
+    });
+    await expectError(`/api/b/1/accounts/${brokerage.id}`, { method: "DELETE" }, 400, "Cannot delete account with transactions");
+    expect(await rows("SELECT id FROM investment_splits WHERE account_id = $1", [brokerage.id])).toHaveLength(1);
     const parentOnly = await createAccount({ name: "Parent", type: "asset" });
     await createAccount({ name: "Sub", type: "asset", parentId: parentOnly.id });
     await expectError(`/api/b/1/accounts/${parentOnly.id}`, { method: "DELETE" }, 400, "Cannot delete account with sub-accounts");

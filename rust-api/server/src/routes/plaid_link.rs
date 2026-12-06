@@ -20,7 +20,7 @@ use crate::{
     book_scope::{BookAccess, Owner},
     error::{ApiError, ApiResult, error, error_owned, internal_error},
     plaid::{LinkOutcome, is_configuration_error, is_definitive_error},
-    plaid_token_keys::{MISSING_KEY, Sealed, key_failure},
+    plaid_token_keys::{Binding, MISSING_KEY, Sealed, key_failure},
     platform,
     routes::sync::{
         DUPLICATE_ITEM, TOKEN_NOT_FOUND, bad_request, database_id, finite_path_id, iso_timestamp,
@@ -250,21 +250,28 @@ pub(crate) async fn create_link_session(
     let access_token = match token_id {
         None => None,
         Some(token_id) => {
-            let token: Option<(String, Option<String>, bool)> = state
+            let token: Option<(String, Option<String>, bool, String)> = state
                 .database
                 .query_optional(
-                    "SELECT access_token, access_token_key, is_demo FROM plaid_tokens
+                    "SELECT access_token, access_token_key, is_demo, item_id FROM plaid_tokens
                  WHERE id = ?1 AND book_id = ?2",
                     &params![token_id, book.book_id()],
                 )
                 .map_err(|cause| internal_error(cause, FAILURE))?;
             match token {
                 None => return Err(error(StatusCode::NOT_FOUND, TOKEN_NOT_FOUND)),
-                Some((_, _, true)) => return Err(bad_request(DEMO_TOKEN)),
-                Some((stored, key_id, false)) => Some(
+                Some((_, _, true, _)) => return Err(bad_request(DEMO_TOKEN)),
+                Some((stored, key_id, false, item_id)) => Some(
                     state
                         .plaid
-                        .open_token(&stored, key_id.as_deref())
+                        .open_token(
+                            &stored,
+                            key_id.as_deref(),
+                            Binding {
+                                book_id: i64::from(book.book_id()),
+                                item_id: &item_id,
+                            },
+                        )
                         .map_err(key_failure)?,
                 ),
             }
@@ -624,7 +631,11 @@ async fn complete_new_item(
     let institution = institution.unwrap_or_else(|| UNNAMED_INSTITUTION.to_owned());
     // Only the ciphertext is stored. A token that cannot be sealed is not
     // kept, so its Item ends at Plaid too, as for a failed save below.
-    let sealed = match state.plaid.seal_token(&access_token) {
+    let binding = Binding {
+        book_id: i64::from(access.book_id()),
+        item_id: &item_id,
+    };
+    let sealed = match state.plaid.seal_token(&access_token, binding) {
         Ok(sealed) => sealed,
         Err(message) => {
             if let Err(removal) = state.plaid.remove_item(&access_token).await {
@@ -787,9 +798,9 @@ async fn complete_update(
     const FAILURE: &str = "Failed to check the bank connection";
     let now = now_millis();
     let written = state.database.transaction(|tx| {
-        let access_token: Option<(String, Option<String>)> = tx.query_optional(
+        let access_token: Option<(String, Option<String>, String)> = tx.query_optional(
             "UPDATE plaid_tokens SET last_error = NULL, updated_at = ?3
-             WHERE id = ?1 AND book_id = ?2 RETURNING access_token, access_token_key",
+             WHERE id = ?1 AND book_id = ?2 RETURNING access_token, access_token_key, item_id",
             &params![token_id, book_id, now],
         )?;
         complete_claimed_session(tx, session_id, token_id, now)?;
@@ -803,10 +814,14 @@ async fn complete_update(
         }
     };
     // The session cascades with its connection, so the row is there.
-    let Some((stored, key_id)) = access_token else {
+    let Some((stored, key_id, item_id)) = access_token else {
         return Ok(());
     };
-    let refreshed = match state.plaid.open_token(&stored, key_id.as_deref()) {
+    let binding = Binding {
+        book_id: i64::from(book_id),
+        item_id: &item_id,
+    };
+    let refreshed = match state.plaid.open_token(&stored, key_id.as_deref(), binding) {
         Ok(access_token) => refresh_accounts(state, access, token_id, &access_token, false).await,
         Err(message) => Err(message),
     };

@@ -20,7 +20,7 @@ describe("SecurityAutocomplete", () => {
     render(
       <SecurityAutocomplete securities={securities} value={1} onChange={vi.fn()} />
     );
-    const input = screen.getByRole("textbox") as HTMLInputElement;
+    const input = screen.getByRole("combobox") as HTMLInputElement;
     expect(input.value).toContain("VTI");
     expect(input.value).toContain("Vanguard Total Stock Market ETF");
   });
@@ -29,7 +29,7 @@ describe("SecurityAutocomplete", () => {
     render(
       <SecurityAutocomplete securities={securities} value={null} onChange={vi.fn()} />
     );
-    const input = screen.getByRole("textbox");
+    const input = screen.getByRole("combobox");
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "Bond" } });
 
@@ -41,7 +41,7 @@ describe("SecurityAutocomplete", () => {
     render(
       <SecurityAutocomplete securities={securities} value={null} onChange={vi.fn()} />
     );
-    const input = screen.getByRole("textbox");
+    const input = screen.getByRole("combobox");
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "vxus" } });
 
@@ -54,13 +54,13 @@ describe("SecurityAutocomplete", () => {
     render(
       <SecurityAutocomplete securities={securities} value={null} onChange={onChange} />
     );
-    const input = screen.getByRole("textbox");
+    const input = screen.getByRole("combobox");
     fireEvent.focus(input);
 
     // The dropdown renders symbol as a span with font-medium inside a button
     // Filter to BND only to avoid ambiguity, then click its button
     fireEvent.change(input, { target: { value: "BND" } });
-    const bndButton = screen.getByRole("button", { name: /BND/ });
+    const bndButton = screen.getByRole("option", { name: /BND/ });
     fireEvent.click(bndButton);
 
     expect(onChange).toHaveBeenCalledWith(3);
@@ -70,7 +70,7 @@ describe("SecurityAutocomplete", () => {
     render(
       <SecurityAutocomplete securities={securities} value={null} onChange={vi.fn()} />
     );
-    const input = screen.getByRole("textbox");
+    const input = screen.getByRole("combobox");
     fireEvent.focus(input);
 
     expect(screen.getByText("ETF")).toBeInTheDocument();
@@ -81,7 +81,7 @@ describe("SecurityAutocomplete", () => {
     render(
       <SecurityAutocomplete securities={securities} value={null} onChange={vi.fn()} />
     );
-    const input = screen.getByRole("textbox");
+    const input = screen.getByRole("combobox");
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "ZZZZZ" } });
 
@@ -107,7 +107,7 @@ describe("SecurityAutocomplete", () => {
     /** The options in display order, by symbol. */
     const optionSymbols = () =>
       screen
-        .getAllByRole("button")
+        .getAllByRole("option")
         .map((button) => button.querySelector(".font-medium")?.textContent)
         .filter(Boolean);
 
@@ -115,7 +115,7 @@ describe("SecurityAutocomplete", () => {
       render(
         <SecurityAutocomplete securities={securities} value={null} onChange={vi.fn()} held={held} />
       );
-      fireEvent.focus(screen.getByRole("textbox"));
+      fireEvent.focus(screen.getByRole("combobox"));
 
       // Held, by symbol; then the rest by type. A held security shows once.
       expect(optionSymbols()).toEqual(["BND", "VXUS", "VTI"]);
@@ -130,7 +130,7 @@ describe("SecurityAutocomplete", () => {
       render(
         <SecurityAutocomplete securities={securities} value={null} onChange={onChange} held={held} />
       );
-      const input = screen.getByRole("textbox");
+      const input = screen.getByRole("combobox");
       fireEvent.focus(input);
       fireEvent.keyDown(input, { key: "Enter" });
 
@@ -141,7 +141,7 @@ describe("SecurityAutocomplete", () => {
       render(
         <SecurityAutocomplete securities={securities} value={null} onChange={vi.fn()} held={held} />
       );
-      const input = screen.getByRole("textbox");
+      const input = screen.getByRole("combobox");
       fireEvent.focus(input);
       fireEvent.change(input, { target: { value: "stock" } });
 
@@ -158,7 +158,7 @@ describe("SecurityAutocomplete", () => {
           held={{ label: "Held in Brokerage", ids: new Set() }}
         />
       );
-      fireEvent.focus(screen.getByRole("textbox"));
+      fireEvent.focus(screen.getByRole("combobox"));
 
       expect(screen.queryByText("Held in Brokerage")).not.toBeInTheDocument();
       expect(optionSymbols()).toEqual(["VTI", "VXUS", "BND"]);

@@ -10,6 +10,24 @@ import { TypeSafeSettings } from "@/components/settings/TypeSafeSettings";
 afterEach(() => vi.unstubAllGlobals());
 
 describe("TypeSafe Settings", () => {
+  it("discloses all data that the bank suggestions send and both kinds of suggestion", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({ enabled: false, configured: true, revision: 0 }),
+          ),
+      ),
+    );
+    render(<TypeSafeSettings bookId="1" bookName="Family" />);
+    const text = (await screen.findByText(/^Sends merchant descriptions/))
+      .textContent!.replace(/\s+/g, " ");
+    expect(text).toContain(
+      "Sends merchant descriptions, amounts, dates, candidate payee names and income and expense account names to Cloudflare Workers AI (the Clef model) to suggest an existing transaction or a new one. You confirm every change.",
+    );
+  });
+
   it("persists an explicit opt-in and reloads it when Settings reopens", async () => {
     let enabled = false;
     const fetcher = vi.fn(async (_url: string, init?: RequestInit) => {

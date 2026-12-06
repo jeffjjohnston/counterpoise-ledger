@@ -57,6 +57,22 @@ describe("useBookResource", () => {
     expect(toast.error).toHaveBeenCalledWith("Could not refresh payees.");
   });
 
+  it("keeps the data and shows no toast when a reload fails without a refresh error", async () => {
+    const load = vi.fn<() => Promise<string[]>>().mockResolvedValueOnce(["Ikea"]).mockRejectedValueOnce(new Error("down"));
+    const { result } = renderHook(() => useBookResource({ ...options(load), refreshError: undefined }));
+    await waitFor(() => expect(result.current.data).toEqual(["Ikea"]));
+    await act(async () => { await result.current.reload(); });
+    expect(result.current).toMatchObject({ data: ["Ikea"], loading: false, error: null });
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("shows the load error without a refresh error when the first load fails", async () => {
+    const load = () => Promise.reject(new Error("down"));
+    const { result } = renderHook(() => useBookResource({ ...options(load), refreshError: undefined }));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current).toMatchObject({ data: [], error: "Could not load payees." });
+  });
+
   it("clears the error when a later load succeeds", async () => {
     const load = vi.fn<() => Promise<string[]>>().mockRejectedValueOnce(new Error("down")).mockResolvedValueOnce(["Ikea"]);
     const { result } = renderHook(() => useBookResource(options(load)));

@@ -475,12 +475,77 @@ curl -sS -H "Authorization: Bearer $CRON_SECRET" https://<host>/api/cron/backup
   (see [Backups and restore](#backups-and-restore)).
 
 To restore from a dump, fetch it with
-`scripts/wrangler.sh r2 object get <bucket>/<name> --remote --file dump.json`.
-The name is `counterpoise-YYYY-MM-DD.json` for a daily dump, or the `name`
-that the manual run answered.
+`scripts/wrangler.sh r2 object get <bucket>/<name> --remote --file <name>`.
+The name is `counterpoise-YYYY-MM-DD.json.age` for an encrypted daily dump
+(`.json` without encryption, below), or the `name` that the manual run
+answered. Decrypt an encrypted one with the age CLI and the private key:
+`age -d -i <(op read "op://<vault>/<item>/<field>") <name> > dump.json`.
 Then either `ledger-cli load dump.json` into a native file, as above, or
 load it into an empty object through the admin import route, below. Both
 paths add the floor marker.
+
+### Encryption of the dump
+
+The dump holds the whole ledger, the password hashes and the API key hashes.
+With the Worker secret `BACKUP_AGE_RECIPIENT` set to an age public key
+(`age1...`), the export encrypts each dump to that key before the first
+write (`rust-api/server/src/age.rs`), and both the R2 object and the S3 copy
+are the encrypted file, named `<name>.age`. The private key is not in either
+cloud account: keep it in the password manager, because no restore from a
+bucket works without it.
+
+- Make the key pair once: `age-keygen -o key.txt` prints the public key.
+  Store the whole of `key.txt` in the password manager, delete the file, and
+  set the public key with `scripts/wrangler.sh secret put BACKUP_AGE_RECIPIENT`
+  (from `rust-api/worker/`; it acts on production at once).
+- Without the secret the dump is plain JSON, as before, and the `backup`
+  job detail says `not encrypted: BACKUP_AGE_RECIPIENT is not set`. A value
+  that is not an age public key stores nothing and fails the job.
+- The module implements the age v1 format for one X25519 recipient, to the
+  specification, with no age crate. A test reads a file that the age CLI
+  made; an ignored test (`cargo test -p counterpoise-rust-api age_cli --
+  --ignored`, with `age` installed) checks that the age CLI decrypts its
+  output.
+- Every dump leaves out the sign-in sessions, the OAuth codes and tokens and
+  the Plaid Link sessions (`SKIPPED` in `ledger_db::dump`). After a restore,
+  each person signs in again and each MCP client connects again. The API
+  keys, the OAuth grants and the Plaid tokens stay.
+- The Docker target's own dumps and snapshots in `BACKUP_DIR` stay on that
+  machine's disk and are not encrypted.
+
+### The restore drill
+
+A backup is only as good as the last restore that was tried. Once a month,
+run `scripts/restore-drill.sh`:
+
+- Without arguments it fetches the newest daily dump from the export bucket
+  (today's, else yesterday's, else the day before; `.json.age`, else
+  `.json`) with `scripts/wrangler.sh`, which needs Cloudflare credentials.
+  With a file name it uses that file instead. It says so when the dump it
+  found is not today's.
+- The bucket is `counterpoise-exports`. Set `RESTORE_DRILL_BUCKET` when the
+  export bucket has another name.
+- Only a missing object moves the search to an older name. Any other
+  wrangler error stops the drill and shows the error. If
+  another error moved the search, the drill could take an older plain dump
+  and say "passed" with the key unused.
+- An encrypted dump needs the private key: `--identity <file>` or
+  `AGE_IDENTITY_FILE`, for example
+  `AGE_IDENTITY_FILE=<(op read "op://<vault>/<item>/<field>") scripts/restore-drill.sh`.
+  With a key and no file, a plain newest dump fails the drill: it cannot
+  prove that the key restores, and it points at `BACKUP_AGE_RECIPIENT` or a
+  failed backup.
+- It loads the dump into a scratch database with `ledger-cli load`, prints
+  the books, and runs `ledger-cli audit` (the ledger audit of the
+  `ledger-audit` job: balances, split counts and lots against a replay).
+  It exits 0 when the dump loads and the audit is clean, 1 when the audit
+  finds a problem, and deletes the scratch files either way. It changes
+  nothing in the bucket or in any other database.
+- `tests/scripts/restore-drill.test.ts` runs it on a seeded dump and on one
+  with a split a cent off, and runs the fetch against a stub of wrangler
+  (`RESTORE_DRILL_WRANGLER`, with `RESTORE_DRILL_TODAY` for a fixed day).
+
+`ledger-cli audit` also works on its own, on the file of `DATABASE_PATH`.
 
 ### The S3 copy
 
@@ -623,7 +688,12 @@ that `rust-api/worker/src/storage.rs` binds.
   which a restore does not touch. The first start that finds the key, before
   it serves anything, adds a floor marker (`sync_floor::insert`), as a
   snapshot has, runs the steps of the start that read the rows, and then
-  deletes the key. Every native client then downloads its book again. When
+  deletes the key. The same start ends every restored sign-in session,
+  OAuth code and token and Plaid Link session, because a restore brings back
+  ones that were revoked after the restore point: each person signs in again
+  and each MCP client connects again. An API key revoked after the restore
+  point comes back too, so review the keys on the Account page after a
+  restore. Every native client then downloads its book again. When
   the bucket cannot be read, the object resets and the next event tries
   again, so nothing is served before the marker is in. A refused restore
   deletes the key again, unless an earlier restore left it.

@@ -2,6 +2,7 @@ use super::investments::{EFFECTIVE_DATE, MAX_SAFE_INTEGER, positions};
 use crate::{
     body::{NonBlank, Nullable, NullablePositiveInt, present, string_enum, typed_body},
     book_auth::{AccessLevel, authenticate_book},
+    db_scope::write_transaction,
     error::{ApiError, ApiResult, error, error_owned, internal_error},
     platform,
     state::AppState,
@@ -438,27 +439,28 @@ pub(crate) async fn delete_security(
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
     let security_id = security_path_id(&raw_id, FAILURE)?;
     // Splits, lots, and prices cascade from a security, so a delete would
-    // erase its investment history and leave the transactions in place.
-    let splits: i32 = state
-        .database
-        .query_row(
-            "SELECT CAST(COUNT(*) AS integer) FROM investment_splits
-         WHERE security_id = ?1 AND book_id = ?2",
-            &params![security_id, book.book_id()],
-        )
-        .map_err(|cause| internal_error(cause, FAILURE))?;
-    if splits > 0 {
-        return Err(bad_request(
-            "Cannot delete security with investment transactions",
-        ));
-    }
-    let deleted = state
-        .database
-        .execute(
+    // erase its investment history and leave the transactions in place. The
+    // check and the delete are one transaction, so no split comes between
+    // them; migration 0022 refuses the delete too.
+    let deleted = write_transaction(&state.database, FAILURE, |tx| {
+        let splits: i32 = tx
+            .query_row(
+                "SELECT CAST(COUNT(*) AS integer) FROM investment_splits
+             WHERE security_id = ?1 AND book_id = ?2",
+                &params![security_id, book.book_id()],
+            )
+            .map_err(|cause| internal_error(cause, FAILURE))?;
+        if splits > 0 {
+            return Err(bad_request(
+                "Cannot delete security with investment transactions",
+            ));
+        }
+        tx.execute(
             "DELETE FROM securities WHERE id = ?1 AND book_id = ?2",
             &params![security_id, book.book_id()],
         )
-        .map_err(|cause| internal_error(cause, FAILURE))?;
+        .map_err(|cause| internal_error(cause, FAILURE))
+    })?;
     if deleted == 0 {
         return Err(error(StatusCode::NOT_FOUND, "Security not found"));
     }

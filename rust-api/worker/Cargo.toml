@@ -29,3 +29,6 @@ tower-service = "0.3"
 serde_json = "1"
 # The time of the next alarm.
 chrono = { version = "0.4", default-features = false, features = ["clock", "wasmbind"] }
+
+[lints]
+workspace = true

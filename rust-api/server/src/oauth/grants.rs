@@ -34,6 +34,8 @@ struct GrantRow {
     redirect_uri: String,
     created_at: NaiveDateTime,
     last_used_at: Option<NaiveDateTime>,
+    book_ids: Option<String>,
+    read_only: bool,
 }
 
 /// `GET /api/oauth/grants`: the grants that have a token, newest first. A
@@ -48,7 +50,7 @@ pub(super) async fn list(State(state): State<AppState>, headers: HeaderMap) -> R
     sweep(&state).await;
     let rows: Result<Vec<GrantRow>, _> = state.database.query(
         "SELECT g.id, oc.client_name, oc.client_id, oc.metadata_document, g.redirect_uri,
-                g.created_at, g.last_used_at
+                g.created_at, g.last_used_at, g.book_ids, g.read_only
          FROM oauth_grants g JOIN oauth_clients oc ON oc.id = g.client_id
          WHERE g.user_id = ?1
            AND EXISTS (SELECT 1 FROM oauth_tokens t WHERE t.grant_id = g.id)
@@ -70,6 +72,8 @@ pub(super) async fn list(State(state): State<AppState>, headers: HeaderMap) -> R
                             "redirectHost": host_of(&row.redirect_uri),
                             "createdAt": iso(row.created_at),
                             "lastUsedAt": row.last_used_at.map(iso),
+                            "bookIds": crate::credential_limits::book_ids_json(row.book_ids.as_deref()),
+                            "readOnly": row.read_only,
                         })
                     })
                     .collect(),

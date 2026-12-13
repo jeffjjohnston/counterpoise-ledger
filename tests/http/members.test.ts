@@ -88,7 +88,7 @@ describe("book member HTTP parity", () => {
     });
     return (path: string, init: RequestInit = {}) => {
       const headers = new Headers(init.headers);
-      headers.set("cookie", `counterpoise_session=${token}`);
+      headers.set("cookie", `__Host-counterpoise_session=${token}`);
       return fetch(new URL(path, baseUrl), { ...init, headers });
     };
   }

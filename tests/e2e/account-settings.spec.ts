@@ -11,9 +11,9 @@ test.describe("account settings", () => {
     await page.goto("/account");
     await expect(page.getByRole("heading", { name: "Account" })).toBeVisible();
 
-    await page.getByLabel("Current password").fill("testpassword");
+    await page.getByLabel("Current password", { exact: true }).fill("testpassword");
     await page.getByLabel("New password", { exact: true }).fill("newpass123");
-    await page.getByLabel("Confirm new password").fill("different456");
+    await page.getByLabel("Confirm new password", { exact: true }).fill("different456");
     await page.getByRole("button", { name: "Change password" }).click();
 
     await expect(page.getByText("do not match")).toBeVisible();
@@ -23,9 +23,9 @@ test.describe("account settings", () => {
     await page.goto("/account");
     await expect(page.getByRole("heading", { name: "Account" })).toBeVisible();
 
-    await page.getByLabel("Current password").fill("wrongpassword");
+    await page.getByLabel("Current password", { exact: true }).fill("wrongpassword");
     await page.getByLabel("New password", { exact: true }).fill("newpass123");
-    await page.getByLabel("Confirm new password").fill("newpass123");
+    await page.getByLabel("Confirm new password", { exact: true }).fill("newpass123");
     await page.getByRole("button", { name: "Change password" }).click();
 
     // Server should reject with an error
@@ -42,16 +42,15 @@ test.describe("account settings", () => {
     await expect(page.getByTestId("register-ready")).toBeVisible();
     await page.getByLabel("Username").fill(username);
     await page.getByLabel("Password", { exact: true }).fill("original123");
-    await page.getByLabel("Confirm Password").fill("original123");
     await page.getByRole("button", { name: "Create account" }).click();
     await expect(page).toHaveURL("/");
 
     await page.goto("/account");
     await expect(page.getByText(`Signed in as ${username}`)).toBeVisible();
 
-    await page.getByLabel("Current password").fill("original123");
+    await page.getByLabel("Current password", { exact: true }).fill("original123");
     await page.getByLabel("New password", { exact: true }).fill("updated456");
-    await page.getByLabel("Confirm new password").fill("updated456");
+    await page.getByLabel("Confirm new password", { exact: true }).fill("updated456");
     await page.getByRole("button", { name: "Change password" }).click();
 
     await expect(page.getByText("Password updated successfully")).toBeVisible();

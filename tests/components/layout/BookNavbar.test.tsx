@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { BookNavbar } from "@/components/layout/BookNavbar";
 import { BookRoleProvider } from "@/components/BookRoleProvider";
 import { BookChangesProvider } from "@/components/BookChangesProvider";
@@ -169,11 +169,15 @@ describe("BookNavbar", () => {
 
     fireEvent.click(screen.getByLabelText("Open menu"));
     expect(document.body.style.overflow).toBe("hidden");
+    // The menu is a modal dialog, and its links are in a navigation landmark.
+    const menu = screen.getByRole("dialog", { name: "Menu" });
+    expect(within(menu).getByRole("navigation", { name: "Mobile" })).toBeInTheDocument();
 
     await act(async () => crossToDesktop());
 
     expect(document.body.style.overflow).toBe("");
     expect(screen.queryByLabelText("Close menu")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Menu" })).not.toBeInTheDocument();
   });
 
   it("propagates the navbar height down to the nav links", async () => {
@@ -283,7 +287,12 @@ describe("BookNavbar", () => {
     renderNavbar();
     await waitFor(() => expect(screen.getByText("Primary Book")).toBeInTheDocument());
 
-    fireEvent.click(screen.getByLabelText("Open book menu"));
+    // The accessible name contains the visible book name (WCAG 2.5.3), then
+    // the purpose of the button.
+    const bookMenu = screen.getByRole("button", { name: /open book menu/i });
+    expect(bookMenu).toHaveAccessibleName(/^Primary Book/);
+    expect(bookMenu).not.toHaveAttribute("aria-label");
+    fireEvent.click(bookMenu);
 
     // bookId is "1" from useParams mock — book 1 is current
     const bookLinks = screen.getAllByRole("link").filter(

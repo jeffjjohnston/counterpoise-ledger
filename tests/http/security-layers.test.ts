@@ -17,7 +17,7 @@ const SECURITY_HEADERS: Record<string, string> = {
   "referrer-policy": "same-origin",
   "permissions-policy": "camera=(), microphone=(), geolocation=()",
   "content-security-policy":
-    "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; " +
+    "frame-ancestors 'none'; default-src 'none'; base-uri 'none'; style-src 'self' 'unsafe-inline'; manifest-src 'self'; worker-src 'self'; require-trusted-types-for 'script'; trusted-types note-markdown; form-action 'self'; object-src 'none'; " +
     "img-src 'self' data:; font-src 'self'; " +
     "script-src 'self' 'sha256-jxtKqttDRtcScKTqB1x/g7RPLO4Ed82ESVjBlkUrs3w=' 'wasm-unsafe-eval'; " +
     "connect-src 'self'",

@@ -257,6 +257,21 @@ describe("PriceEntryPill", () => {
     );
   });
 
+  it("does not save on the Enter that confirms an IME candidate", async () => {
+    const fetchFn = mockFetch(DUE_PAYLOAD);
+    renderWithToast(<PriceEntryPill bookId="1" />);
+    await openPopover();
+
+    const inputs = screen.getAllByRole("textbox");
+    fireEvent.change(inputs[1], { target: { value: "2.10" } });
+    fireEvent.keyDown(inputs[1], { key: "Enter", isComposing: true });
+    fireEvent.keyDown(inputs[1], { key: "Enter", keyCode: 229 });
+
+    expect(
+      fetchFn.mock.calls.some(([url]) => String(url).includes("/security-prices/bulk"))
+    ).toBe(false);
+  });
+
   it("disables Save while a due security has no valid price", async () => {
     const fetchFn = mockFetch(DUE_PAYLOAD);
     renderWithToast(<PriceEntryPill bookId="1" />);

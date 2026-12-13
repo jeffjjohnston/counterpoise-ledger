@@ -23,6 +23,8 @@ export function InvestmentPositionsSection({
   return (
     <div
       className="px-6 py-4 border-b border-border bg-surface-secondary"
+      // Reserve the heading, columns, a holding and the cash/total rows.
+      style={isLoading ? { minHeight: "25rem" } : undefined}
       data-testid="investment-positions-section"
     >
       {isLoading && positions.length === 0 ? (

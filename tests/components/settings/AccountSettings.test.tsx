@@ -105,7 +105,13 @@ describe("AccountSettings", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Change password" }));
 
-    expect(screen.getByText("New password and confirmation do not match")).toBeInTheDocument();
+    // The API key list of this page fails to load in this test and shows its
+    // own alert. So the test finds the alert by its text.
+    expect(screen.getByText("New password and confirmation do not match").closest("[role='alert']")).not.toBeNull();
+    const confirm = screen.getByLabelText("Confirm new password");
+    expect(confirm).toHaveAttribute("aria-invalid", "true");
+    expect(confirm).toHaveAccessibleDescription("Error: New password and confirmation do not match");
+    expect(document.activeElement).toBe(confirm);
     expect(fetchMock).not.toHaveBeenCalledWith(
       "/api/auth/password",
       expect.objectContaining({ method: "PUT" })
@@ -161,7 +167,12 @@ describe("AccountSettings", () => {
     fireEvent.change(screen.getByLabelText("Password"), { target: { value: "my-password-123" } });
     fireEvent.click(screen.getByRole("button", { name: "Change username" }));
 
-    expect(screen.getByText("New username must be different from current username")).toBeInTheDocument();
+    expect(
+      screen.getByText("New username must be different from current username").closest("[role='alert']")
+    ).not.toBeNull();
+    const username = screen.getByLabelText("New username");
+    expect(username).toHaveAttribute("aria-invalid", "true");
+    expect(document.activeElement).toBe(username);
     expect(fetchMock).not.toHaveBeenCalledWith("/api/auth/username", expect.anything());
   });
 });

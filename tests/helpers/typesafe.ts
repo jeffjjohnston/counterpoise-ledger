@@ -1,3 +1,14 @@
+import { createHash } from "node:crypto";
+import { exec, scalar } from "./sql";
+
+/** Turn the sole evaluation into the same input as stored before the upgrade. */
+export async function restoreFirstClefEvaluation(table: "typesafe_entry_evaluations" | "typesafe_evaluations") {
+  const snapshot = await scalar<Record<string, unknown>>(`SELECT snapshot FROM ${table}`);
+  const previous = JSON.stringify({ ...snapshot, model: "clef" });
+  const hash = createHash("sha256").update(previous).digest("hex");
+  await exec(`UPDATE ${table} SET snapshot = $1, fingerprint = $2`, [previous, hash]);
+}
+
 type Picks = Partial<Record<"match" | "payee" | "category" | "pattern", string>>;
 
 /**
@@ -38,7 +49,7 @@ export function typesafeReply(init: RequestInit | undefined, picks: Picks = {}) 
   return new Response(
     JSON.stringify({
       result: {
-        model: "clef",
+        model: "clef-2",
         answers,
         usage: { input_tokens: 100, output_tokens: 3 },
       },

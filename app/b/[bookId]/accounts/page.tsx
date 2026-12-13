@@ -28,6 +28,7 @@ import { useToast } from "@/components/ui/ToastProvider";
 import type { AccountMarketValue } from "@/lib/investments";
 import type { AccountWithBalance } from "@/types";
 import { useConfirm } from "@/components/ui/ConfirmProvider";
+import { usePageTitle } from "@/hooks/usePageTitle";
 
 // The tables whose rows the page shows: the accounts, their balances (the
 // splits) and the market values of investment accounts.
@@ -82,6 +83,7 @@ function filterAccountsByName(
 }
 
 export default function AccountsPage() {
+  usePageTitle("Chart of Accounts");
   const bookId = useBookId();
   const { canWrite } = useBookRole();
   const toast = useToast();
@@ -412,7 +414,19 @@ export default function AccountsPage() {
                         </div>
                         <div className="flex items-center gap-2 lg:gap-4 shrink-0 pr-3 lg:pr-6">
                           <label
-                            className="hidden lg:flex items-center gap-2 cursor-pointer shrink-0 opacity-0 group-hover:opacity-100 transition-opacity"
+                            className={cn(
+                              "hidden lg:flex items-center gap-2 cursor-pointer shrink-0 transition-opacity",
+                              // Hidden until the row is hovered or the checkbox
+                              // has the focus. pointer-events follows the
+                              // opacity, so an invisible checkbox cannot take a
+                              // click or a tap.
+                              "opacity-0 pointer-events-none",
+                              "group-hover:opacity-100 group-hover:pointer-events-auto",
+                              "focus-within:opacity-100 focus-within:pointer-events-auto",
+                              // A touch screen has no hover, so there the
+                              // checkbox is always shown.
+                              "[@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto"
+                            )}
                             title={account.isActive ? "Mark as inactive" : "Mark as active"}
                           >
                             <input

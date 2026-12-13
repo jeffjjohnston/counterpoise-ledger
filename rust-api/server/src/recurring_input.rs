@@ -9,7 +9,7 @@
 use crate::{
     error::{ApiError, error},
     transaction_input::{Sign, integer},
-    validation::{expected, js_number, valid_iso_date},
+    validation::{expected, js_number, parse_pg_int4, valid_iso_date},
 };
 use axum::http::StatusCode;
 use serde_json::{Map, Value};
@@ -22,6 +22,9 @@ const NEXT_DATE: &str = "nextDate must be in YYYY-MM-DD format";
 const TEMPLATE_SPLITS: &str = "templateSplits must be an array of at least 2 valid splits";
 const AUTO_CREATE_DAYS: &str = "autoCreateDaysBefore must be an integer between 0 and 30";
 const BUSINESS_DAYS_ONLY: &str = "businessDaysOnly must be a boolean";
+/// The refusal of an interval below 1. The MCP schema check gives the same
+/// message (`ZOD_MESSAGES` in `mcp/mod.rs`).
+pub(crate) const INTERVAL_BELOW_ONE: &str = "interval must be at least 1";
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 fn bad_request(message: &'static str) -> ApiError {
@@ -124,6 +127,26 @@ fn business_days_only(value: Option<&Value>) -> Result<Option<bool>, ApiError> {
         .transpose()
 }
 
+/// Refuses an interval below 1: a number, or text that the integer column
+/// reads as a number. Such a schedule never advances, so a rule with a past
+/// start date would get a next date before today. Each
+/// other value keeps its earlier handling: null or no value gives the default
+/// of create, and the write refuses a value that the integer column does not
+/// accept. This check is not in the zod schema, so it runs after all of its
+/// checks.
+fn interval_at_least_one(value: Option<&Value>) -> Result<(), ApiError> {
+    let below_one = match value {
+        Some(Value::Number(number)) => js_number(number) < 1.0,
+        Some(Value::String(text)) => parse_pg_int4(text).is_ok_and(|interval| interval < 1),
+        _ => false,
+    };
+    if below_one {
+        Err(bad_request(INTERVAL_BELOW_ONE))
+    } else {
+        Ok(())
+    }
+}
+
 /// The `z.any()` and `z.unknown()` fields, as sent. An absent key is `None`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct LooseFields {
@@ -180,7 +203,7 @@ pub(crate) fn validate_create(body: &Value) -> Result<CreateRule, ApiError> {
         Some(Value::String(value)) if value.is_empty() => None,
         value => Some(iso_date(value, END_DATE)?),
     };
-    Ok(CreateRule {
+    let rule = CreateRule {
         name: name.to_owned(),
         frequency,
         start_date,
@@ -189,7 +212,9 @@ pub(crate) fn validate_create(body: &Value) -> Result<CreateRule, ApiError> {
         auto_create_days_before: auto_create_days_before(object.get("autoCreateDaysBefore"))?,
         business_days_only: business_days_only(object.get("businessDaysOnly"))?,
         loose: LooseFields::from_object(object),
-    })
+    };
+    interval_at_least_one(rule.loose.interval.as_ref())?;
+    Ok(rule)
 }
 
 /// `updateRuleSchema`. The outer `Option` is `None` for an absent key. For
@@ -210,7 +235,7 @@ pub(crate) struct UpdateRule {
 
 pub(crate) fn validate_update(body: &Value) -> Result<UpdateRule, ApiError> {
     let object = body.as_object().ok_or_else(|| expected("object", body))?;
-    Ok(UpdateRule {
+    let rule = UpdateRule {
         start_date: object
             .get("startDate")
             .map(|value| iso_date(Some(value), START_DATE))
@@ -247,7 +272,9 @@ pub(crate) fn validate_update(body: &Value) -> Result<UpdateRule, ApiError> {
             .map(|value| value.as_bool().ok_or_else(|| expected("boolean", value)))
             .transpose()?,
         loose: LooseFields::from_object(object),
-    })
+    };
+    interval_at_least_one(rule.loose.interval.as_ref())?;
+    Ok(rule)
 }
 
 #[derive(Debug, PartialEq)]
@@ -291,6 +318,56 @@ mod tests {
             "name": "Rent", "frequency": "monthly", "startDate": "2030-01-01",
             "templateSplits": [{"accountId": 1, "amount": 5}, {"accountId": 2, "amount": -5}],
         })
+    }
+
+    /// A schedule with an interval below 1 does not advance. Create and
+    /// update refuse it before they write.
+    #[tokio::test]
+    async fn create_and_update_refuse_an_interval_below_1() {
+        const BELOW_ONE: &str = "interval must be at least 1";
+        for interval in [
+            json!(0),
+            json!(-1),
+            json!(0.5),
+            json!(-1e12),
+            json!("0"),
+            json!(" -2 "),
+        ] {
+            let mut body = valid();
+            body["interval"] = interval.clone();
+            assert_eq!(
+                message(validate_create(&body)).await,
+                BELOW_ONE,
+                "{interval}"
+            );
+            let update = json!({ "interval": interval });
+            assert_eq!(
+                message(validate_update(&update)).await,
+                BELOW_ONE,
+                "{interval}"
+            );
+        }
+        // Each other value keeps its earlier handling. Null or no value is
+        // the default of create, and the write refuses a value that the
+        // integer column does not accept.
+        for interval in [
+            json!(1),
+            json!(2),
+            json!("3"),
+            json!(null),
+            json!(1.5),
+            json!(true),
+            json!("x"),
+            json!(""),
+        ] {
+            let mut body = valid();
+            body["interval"] = interval.clone();
+            assert!(validate_create(&body).is_ok(), "{interval}");
+            assert!(
+                validate_update(&json!({ "interval": interval })).is_ok(),
+                "{interval}"
+            );
+        }
     }
 
     #[tokio::test]

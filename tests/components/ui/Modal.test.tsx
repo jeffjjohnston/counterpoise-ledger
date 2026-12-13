@@ -79,12 +79,60 @@ describe("Modal", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it("leaves an Escape that a control in it has used", () => {
+    const onClose = vi.fn();
+    render(
+      <Modal {...defaultProps} onClose={onClose}>
+        <PayeeAutocomplete payees={[{ id: 1, name: "Grocer" }]} value={null} onChange={vi.fn()} label="Payee" />
+      </Modal>
+    );
+    const input = screen.getByRole("combobox", { name: "Payee" });
+    fireEvent.focus(input);
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+
+    // The first Escape closes the list only.
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // The second Escape, with the list closed, closes the modal.
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("does not close on the Escape that cancels an IME composition", () => {
+    const onClose = vi.fn();
+    render(<Modal {...defaultProps} onClose={onClose} />);
+    fireEvent.keyDown(document, { key: "Escape", isComposing: true });
+    // Safari: `isComposing` can be false, but the key code is 229.
+    fireEvent.keyDown(document, { key: "Escape", keyCode: 229 });
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(document, { key: "Escape", keyCode: 27 });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it("calls onClose when overlay backdrop is clicked", () => {
     const onClose = vi.fn();
     const { container } = render(<Modal {...defaultProps} onClose={onClose} />);
     const overlay = container.firstChild as HTMLElement;
     fireEvent.click(overlay);
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("does not close when a drag that starts in the dialog ends on the backdrop", () => {
+    const onClose = vi.fn();
+    const { container } = render(<Modal {...defaultProps} onClose={onClose} />);
+    const overlay = container.firstChild as HTMLElement;
+    // The press is in the dialog. The release is on the backdrop, so the
+    // browser sends the click to their common ancestor: the backdrop.
+    fireEvent.pointerDown(screen.getByRole("dialog").firstElementChild!);
+    fireEvent.click(overlay);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // A press that starts and ends on the backdrop still closes.
+    fireEvent.pointerDown(overlay);
+    fireEvent.click(overlay);
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("does not call onClose when modal content is clicked", () => {
@@ -117,6 +165,19 @@ describe("Modal", () => {
         </Modal>
       );
     }
+
+    it("opens simultaneous nested dialogs from the outside in", () => {
+      const show = vi.spyOn(HTMLDialogElement.prototype, "showModal");
+      try {
+        render(<Nested innerOpen onOuterClose={vi.fn()} onInnerClose={vi.fn()} />);
+        const outer = screen.getByRole("dialog", { name: "Edit transaction" });
+        const inner = screen.getByRole("dialog", { name: "Unlink from Plaid?" });
+        expect(show.mock.contexts).toEqual([outer, inner]);
+        expect(inner.contains(document.activeElement)).toBe(true);
+      } finally {
+        show.mockRestore();
+      }
+    });
 
     it("closes only the topmost modal on Escape", () => {
       const onOuterClose = vi.fn();
@@ -154,36 +215,12 @@ describe("Modal", () => {
       expect(onInnerClose).not.toHaveBeenCalled();
     });
 
-    it("keeps page scroll locked while the outer modal is still open", () => {
-      // Stable callbacks on purpose: a fresh onClose per render would re-run
-      // the outer modal's effect and re-lock scroll by accident, hiding the
-      // very thing this asserts.
-      const onOuterClose = vi.fn();
-      const onInnerClose = vi.fn();
-
-      const { rerender } = render(
-        <Nested innerOpen onOuterClose={onOuterClose} onInnerClose={onInnerClose} />
-      );
-
-      expect(document.body.style.overflow).toBe("hidden");
-
-      rerender(
-        <Nested
-          innerOpen={false}
-          onOuterClose={onOuterClose}
-          onInnerClose={onInnerClose}
-        />
-      );
-
-      expect(document.body.style.overflow).toBe("hidden");
-    });
-
-    it("unlocks page scroll once the last modal closes", () => {
-      const { unmount } = render(<Modal {...defaultProps} />);
-      expect(document.body.style.overflow).toBe("hidden");
-
-      unmount();
-      expect(document.body.style.overflow).toBe("");
+    it("keeps the outer native dialog open when the inner one closes", () => {
+      const props = { onOuterClose: vi.fn(), onInnerClose: vi.fn() };
+      const { rerender, container } = render(<Nested innerOpen {...props} />);
+      expect(container.querySelectorAll("dialog[open]")).toHaveLength(2);
+      rerender(<Nested innerOpen={false} {...props} />);
+      expect(container.querySelectorAll("dialog[open]")).toHaveLength(1);
     });
   });
 
@@ -203,7 +240,8 @@ describe("Modal", () => {
     it("is a labelled modal dialog with a named close button", () => {
       render(<Modal {...defaultProps} />);
       const dialog = screen.getByRole("dialog", { name: "Test Modal" });
-      expect(dialog).toHaveAttribute("aria-modal", "true");
+      expect(dialog).toBeInstanceOf(HTMLDialogElement);
+      expect(dialog).toHaveAttribute("open");
       expect(screen.getByRole("button", { name: "Close dialog" })).toBeInTheDocument();
     });
 
@@ -226,21 +264,6 @@ describe("Modal", () => {
       opener.remove();
     });
 
-    it("keeps Tab inside the dialog", () => {
-      render(
-        <Modal {...defaultProps}>
-          <input aria-label="Only field" />
-        </Modal>
-      );
-      const field = screen.getByLabelText("Only field");
-      const close = screen.getByRole("button", { name: "Close dialog" });
-      field.focus();
-      fireEvent.keyDown(field, { key: "Tab" });
-      expect(close).toHaveFocus();
-      fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
-      expect(field).toHaveFocus();
-    });
-
     it("tells the shortcuts that a dialog is open", () => {
       const { rerender } = render(<Modal {...defaultProps} />);
       expect(isModalOpen()).toBe(true);
@@ -255,6 +278,23 @@ describe("Modal", () => {
         <input aria-label="Description" />
       </Modal>
     );
+
+    it("restores a controlled editor after a noncancelable platform close", () => {
+      const onClose = vi.fn();
+      render(editor(onClose));
+      const field = screen.getByLabelText("Description");
+      fireEvent.change(field, { target: { value: "Unsaved" } });
+      const dialog = screen.getByRole("dialog") as HTMLDialogElement;
+      fireEvent(dialog, new Event("cancel", { cancelable: true }));
+      fireEvent(dialog, new Event("cancel"));
+      dialog.close();
+      fireEvent(dialog, new Event("close"));
+      expect(dialog.open).toBe(true);
+      expect(field).toHaveValue("Unsaved");
+      expect(onClose).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+      expect(field).toHaveValue("Unsaved");
+    });
 
     it("closes at once when nothing was changed", () => {
       const onClose = vi.fn();

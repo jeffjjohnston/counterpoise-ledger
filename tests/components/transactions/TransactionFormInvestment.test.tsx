@@ -1031,4 +1031,18 @@ describe("TransactionForm investment mode, held securities", () => {
     await waitFor(() => expect(optionSymbols()).toEqual(["ACME", "ZETA"]));
     expect(screen.queryByText(/^Held in/)).not.toBeInTheDocument();
   });
+
+  // The register keeps the quick-entry form mounted while the edit modal
+  // shows a second form. Two equal ids make a label of the second form point
+  // to a field of the first.
+  it("gives two mounted forms no id in common", async () => {
+    setup();
+    setup();
+    const ids = Array.from(document.querySelectorAll("[id]"), (el) => el.id);
+    expect(ids.length).toBeGreaterThan(0);
+    expect(ids.filter((id, i) => ids.indexOf(id) !== i)).toEqual([]);
+    const shares = screen.getAllByLabelText("Shares");
+    expect(shares).toHaveLength(2);
+    expect(shares[0]).not.toBe(shares[1]);
+  });
 });

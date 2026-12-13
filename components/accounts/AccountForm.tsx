@@ -181,7 +181,7 @@ export function AccountForm({
 
       {previewLabel && (
         <div className="rounded-md border border-dashed border-border px-3 py-2">
-          <span className="block text-[10px] uppercase tracking-wide text-fg-tertiary mb-1">
+          <span className="block text-10 uppercase tracking-wide text-fg-tertiary mb-1">
             Preview in the ledger
           </span>
           <span className="text-sm text-fg-secondary">

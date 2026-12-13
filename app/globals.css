@@ -63,6 +63,10 @@
 
   --shadow-soft: var(--shadow-md);
 
+  --text-10: 0.625rem;
+  --text-10--line-height: 1rem;
+  --text-11: 0.6875rem;
+  --text-11--line-height: 1rem;
   /* Dense-secondary step between text-xs (12px) and text-sm (14px), for
      load-bearing metadata rows (sub-labels, account counts) that were being
      squeezed into 12px. Pair with the darkened tertiary token. (Finding #8.) */
@@ -115,6 +119,11 @@
 
 /* ── Light mode (default) ── */
 :root {
+  /* Tells the browser which theme the page has, so that its own parts
+     (scroll bars, the list of a <select>, date and checkbox controls) use
+     the same one. The .dark block gives the other value. */
+  color-scheme: light;
+
   --bg-primary: #ffffff;
   --bg-secondary: #f4f4f5;
   --bg-tertiary: #e8e8ec;
@@ -167,6 +176,8 @@
 
 /* ── Dark mode ── */
 .dark {
+  color-scheme: dark;
+
   --bg-primary: #0a0a0b;
   --bg-secondary: #131316;
   --bg-tertiary: #1c1c21;
@@ -222,13 +233,44 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   /* iPhone safe area for landscape and home indicator */
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+html:has(dialog:modal) {
+  overflow: hidden;
+  scrollbar-gutter: stable;
+}
+
+dialog:modal, dialog::backdrop {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+}
+
+.register-height {
+  --navbar-height: 3.5rem;
+  height: calc(100dvh - var(--navbar-height) - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+}
+
+@media (min-width: 64rem) {
+  .register-height { --navbar-height: 4rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* Prevent iOS Safari zoom on input focus (inputs smaller than 16px trigger zoom).
    This rule, not maximum-scale in the viewport tag, stops that zoom: maximum-scale
    also stops pinch zoom on Android. */
-@media screen and (max-width: 767px) {
+@media screen and (width < 64rem) {
   input:not([type]),
   input[type="tel"],
   input[type="url"],
@@ -240,7 +282,7 @@ body {
   input[type="search"],
   textarea,
   select {
-    font-size: 16px !important;
+    font-size: max(16px, 1rem) !important;
   }
 }
 
@@ -252,10 +294,90 @@ body {
 @layer base {
   a:focus-visible,
   button:focus-visible {
-    outline: none;
+    /* A transparent outline, not `outline: none`: forced colors mode removes
+       the box-shadow below and paints the outline in a system color. */
+    outline: 2px solid transparent;
+    outline-offset: 2px;
     box-shadow:
       0 0 0 2px var(--bg-primary),
       0 0 0 4px var(--border-focus);
+  }
+}
+
+/* The Markdown of a transaction note (NoteIndicator). The Tailwind preflight
+   removes the list markers and gives a link the colour of the text, so the
+   structure of a note needs these rules. The typography plugin is not
+   installed; this is the one place that shows Markdown. */
+@layer components {
+  .note-content {
+    overflow-wrap: anywhere;
+  }
+  .note-content > * + *,
+  .note-content li > * + * {
+    margin-top: 0.5rem;
+  }
+  .note-content a {
+    color: var(--fg-accent);
+    text-decoration: underline;
+  }
+  .note-content :is(h1, h2, h3, h4, h5, h6) {
+    font-weight: 600;
+  }
+  .note-content :is(h1, h2) {
+    font-size: 1rem;
+  }
+  .note-content :is(ul, ol) {
+    padding-inline-start: 1.25rem;
+  }
+  .note-content ul {
+    list-style: disc;
+  }
+  .note-content ol {
+    list-style: decimal;
+  }
+  /* A task list item has a checkbox, not a marker. */
+  .note-content li:has(> input[type="checkbox"]) {
+    list-style: none;
+    margin-inline-start: -1.25rem;
+  }
+  .note-content li > input[type="checkbox"] {
+    margin-inline-end: 0.375rem;
+  }
+  .note-content blockquote {
+    border-inline-start: 2px solid var(--border-primary);
+    padding-inline-start: 0.75rem;
+    color: var(--fg-secondary);
+  }
+  .note-content :is(code, pre) {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.8125rem;
+    background: var(--bg-tertiary);
+    border-radius: 0.25rem;
+  }
+  .note-content code {
+    padding: 0.0625rem 0.25rem;
+  }
+  .note-content pre {
+    padding: 0.5rem;
+    overflow-x: auto;
+  }
+  .note-content pre code {
+    padding: 0;
+    background: none;
+  }
+  .note-content table {
+    border-collapse: collapse;
+  }
+  .note-content :is(th, td) {
+    border: 1px solid var(--border-primary);
+    padding: 0.125rem 0.375rem;
+    text-align: start;
+  }
+  .note-content th {
+    font-weight: 600;
+  }
+  .note-content hr {
+    border-color: var(--border-primary);
   }
 }
 

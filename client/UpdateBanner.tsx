@@ -19,7 +19,7 @@ export function UpdateBanner() {
   return (
     <div
       role="status"
-      className="fixed left-4 z-50 flex max-w-[calc(100vw-7rem)] items-center gap-3 rounded-lg bg-fg px-4 py-2 text-sm text-surface shadow-lg"
+      className="fixed left-[calc(1rem+env(safe-area-inset-left))] z-50 flex max-w-[calc(100vw-7rem)] items-center gap-3 rounded-lg bg-fg px-4 py-2 text-sm text-surface shadow-lg"
       style={{ bottom: "calc(1.5rem + env(safe-area-inset-bottom, 0px))" }}
     >
       <span>A new version of Counterpoise is available.</span>

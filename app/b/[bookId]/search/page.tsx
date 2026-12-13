@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 import { apiGet } from "@/lib/api-client";
 import { useLiveReload } from "@/components/BookChangesProvider";
 import { useLatestRequest } from "@/hooks/useLatestRequest";
+import { usePageTitle } from "@/hooks/usePageTitle";
 
 // The tables that a search reads: the transactions with their splits and
 // payees, and the accounts, payees and recurring rules that match by name.
@@ -256,6 +257,7 @@ function SearchPageInner() {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            aria-label="Search this book"
             placeholder="Search transactions, accounts, payees, recurring rules..."
             spellCheck={false}
             autoComplete="off"
@@ -515,6 +517,7 @@ function shortName(fullName: string): string {
 }
 
 export default function SearchPage() {
+  usePageTitle("Search");
   return (
     <Suspense
       fallback={

@@ -114,11 +114,12 @@ def main():
         cookies = SimpleCookie()
         for header in response.headers.get_all("Set-Cookie", []):
             cookies.load(header)
-        if "counterpoise_session" not in cookies:
+        name = "__Host-counterpoise_session" if "__Host-counterpoise_session" in cookies else "counterpoise_session"
+        if name not in cookies:
             raise RuntimeError("login did not set a session cookie")
         # Production sets Secure even on localhost HTTP. Python's cookie jar
         # rejects that cookie, unlike browsers' localhost exception.
-        cookie = f"counterpoise_session={cookies['counterpoise_session'].value}"
+        cookie = f"{name}={cookies[name].value}"
         opener.addheaders = [("Cookie", cookie)]
         response.read()
 

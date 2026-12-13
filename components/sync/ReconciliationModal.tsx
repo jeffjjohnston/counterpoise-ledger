@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useBookId } from "@/hooks/useBookId";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
+import { FormError } from "@/components/ui/FormError";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { Select } from "@/components/ui/Select";
 import { AccountAutocomplete } from "@/components/ui/AccountAutocomplete";
@@ -592,7 +593,7 @@ export function ReconciliationModal({
           <p className="text-sm text-fg-secondary">Loading reconciliation queue…</p>
         ) : error ? (
           <div className="space-y-3">
-            <p className="text-sm text-fg-danger">{error}</p>
+            <FormError message={error} />
             <div className="flex justify-end">
               <Button variant="secondary" onClick={onClose}>
                 Close

@@ -1,5 +1,6 @@
 "use client";
 
+import { ChartPlaceholder, ChartValues } from "@/components/charts/ChartValues";
 import { useCallback, useState } from "react";
 import { AreaChart } from "@/components/charts/AreaChart";
 import { ChartCard } from "@/components/charts/ChartCard";
@@ -79,8 +80,7 @@ function TotalChart({ points, height }: { points: NetWorthPoint[]; height: numbe
           points: points.map((point) => ({ date: point.date, value: point.netWorthCents })),
         }]}
       />
-      {/* The accessible form of the chart data. It is not visible. */}
-      <div className="sr-only">
+      <ChartValues>
         <table>
           <caption>Net worth by date</caption>
           <thead>
@@ -98,7 +98,7 @@ function TotalChart({ points, height }: { points: NetWorthPoint[]; height: numbe
             ))}
           </tbody>
         </table>
-      </div>
+      </ChartValues>
     </>
   );
 }
@@ -108,10 +108,7 @@ function GroupChart({ chart, height }: { chart: NetWorthGroupChart; height: numb
     <>
       <AreaChart height={height} ariaLabel={chart.ariaLabel} series={chart.series} total={chart.total} totalLabel="Net worth" />
       <ChartLegend series={[...chart.series, chart.total]} />
-      {/* The accessible form of the chart data, with one column for each shown group. It is not visible.
-          A table does not get narrower than its columns, so the div clips it. Without the div, the
-          wide table makes the page scroll sideways on a phone. */}
-      <div className="sr-only">
+      <ChartValues>
         <table>
           <caption>Net worth by date</caption>
           <thead>
@@ -131,7 +128,7 @@ function GroupChart({ chart, height }: { chart: NetWorthGroupChart; height: numb
             ))}
           </tbody>
         </table>
-      </div>
+      </ChartValues>
     </>
   );
 }
@@ -147,12 +144,15 @@ function NetWorthChart({ bookId, range, view }: { bookId: string; range: ChartRa
 
   const load = useCallback(async (): Promise<Loaded> => {
     // The end date is the browser-local date, as the other dashboard requests use.
-    // Without it, the server uses the date in its own TZ.
+    // Without it, the server uses the date in its own TZ. `today` tells the server
+    // that this date is today, so the last point uses the newest price, as the
+    // account values do, also when the server's date is another day.
     const today = new Date();
     const start = rangeStart(range, today);
     const params = new URLSearchParams();
     if (start) params.set("startDate", start);
     params.set("endDate", toDateString(today));
+    params.set("today", toDateString(today));
     if (view === "group") params.set("groupBy", "account");
     // Only a groupBy=account response has `groups`. The total view reads `points` only.
     const data = await apiGet<{ groups: NetWorthGroup[]; points: GroupedNetWorthPoint[] }>(
@@ -173,7 +173,7 @@ function NetWorthChart({ bookId, range, view }: { bookId: string; range: ChartRa
 
   if (error) return <p className="text-sm text-fg-danger">{error}</p>;
   if (loaded === null) {
-    return <div data-testid="net-worth-placeholder" className="animate-pulse rounded bg-surface-tertiary" style={{ height }} />;
+    return <ChartPlaceholder testId="net-worth-placeholder" height={height} />;
   }
   const notEnough = <p className="text-sm text-fg-tertiary">Not enough history to chart yet.</p>;
   if (loaded.view === "total") {

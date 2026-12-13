@@ -27,6 +27,8 @@ function day(offset: number): string {
 }
 
 function answer(output: unknown, overrides: Record<string, unknown> = {}): Reply {
+  // Each answer names its stale notes. A test that wants some passes them.
+  output = { staleNotes: [], ...(output as Record<string, unknown>) };
   return {
     status: 200,
     body: {
@@ -41,7 +43,7 @@ function answer(output: unknown, overrides: Record<string, unknown> = {}): Reply
 /** An Anthropic mock. Each test sets `next`. The server may not call the real API. */
 async function startAnthropicMock() {
   const requests: Array<{ headers: IncomingMessage["headers"]; body: Record<string, unknown> }> = [];
-  let next: Reply = answer({ summary: "A quiet week.", items: [] });
+  let next: Reply = answer({ summary: "A quiet week.", items: [], staleNotes: [] });
   let release: (() => void) | null = null;
   let gate: Promise<void> | null = null;
   const server = createServer((request, response) => {
@@ -65,7 +67,7 @@ async function startAnthropicMock() {
     reply(value: Reply) { next = value; },
     hold() { gate = new Promise<void>((resolve) => { release = resolve; }); },
     release() { release?.(); gate = null; release = null; },
-    reset() { requests.length = 0; next = answer({ summary: "A quiet week.", items: [] }); gate = null; release = null; },
+    reset() { requests.length = 0; next = answer({ summary: "A quiet week.", items: [], staleNotes: [] }); gate = null; release = null; },
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }
@@ -101,7 +103,7 @@ async function fixture() {
     splits: [{ accountId: groceries.id, amount: 9000 }, { accountId: checking.id, amount: -9000 }],
   });
   const rule = await createRecurringRule({
-    name: "Rent", frequency: "monthly", startDate: day(-60), nextDate: day(20),
+    name: "Rent", frequency: "monthly", startDate: day(-60), nextDate: day(20), businessDaysOnly: true,
     templateSplits: [{ accountId: groceries.id, amount: 100 }, { accountId: checking.id, amount: -100 }],
   });
   return { checking, groceries, costco, first, second, old, rule };
@@ -185,7 +187,9 @@ describe("weekly review routes", () => {
     expect(document.accounts.map((a: { name: string }) => a.name)).toContain("Groceries");
     expect(JSON.stringify(document)).not.toMatch(/\d{7}/);
     expect(document.history.byPayee).toContainEqual({ month: day(-40).slice(0, 7), payee: "Costco", totalCents: 9000, count: 1 });
-    expect(document.recurringRules[0]).toMatchObject({ id: data.rule.id, name: "Rent" });
+    expect(document.recurringRules[0]).toMatchObject({ id: data.rule.id, name: "Rent", businessDaysOnly: true });
+    expect(document.recurringRules[0].expectedDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(document.recurringRules[0].expectedDate >= document.recurringRules[0].nextDate).toBe(true);
   });
 
   it("completes with no transactions in the period", async () => {
@@ -526,6 +530,77 @@ describe("weekly review routes", () => {
     } finally {
       await exec("DROP TRIGGER weekly_reviews_no_delete");
     }
+  });
+
+  /** A note row; the times are UTC text like the ones that the server binds. */
+  async function note(
+    text: string,
+    appliesUntil: string | null,
+    extra: { bookId?: number; keptAt?: string | null; updatedAt?: string } = {},
+  ) {
+    const at = "2026-01-01 00:00:00.000";
+    await exec(
+      `INSERT INTO weekly_review_notes (book_id, text, applies_until, created_at, updated_at, kept_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [extra.bookId ?? 1, text, appliesUntil, at, extra.updatedAt ?? at, extra.keptAt ?? null],
+    );
+    return Number(await scalar("SELECT MAX(id) FROM weekly_review_notes"));
+  }
+
+  const utc = (offsetDays: number) => new Date(Date.now() + offsetDays * 86_400_000).toISOString().replace("T", " ").slice(0, 23);
+
+  it("sends the notes, and leaves out a note that ended before the period", async () => {
+    await enable(client);
+    await createUser({ username: "owner2" });
+    await createBook({ name: "Other", userId: 2 });
+    const open = await note("No end date", null);
+    const onStart = await note("Ends on the first day", day(-7));
+    await note("Ended the day before", day(-8));
+    await note("Of another book", null, { bookId: 2 });
+    await client.request(`${REVIEW}/run`, json("POST"));
+    await settle(client);
+    const document = JSON.parse((mock.requests[0].body.messages as Array<{ content: string }>)[0].content);
+    expect(document.notes.map((n: { id: number }) => n.id).sort()).toEqual([open, onStart].sort());
+    expect(document.notes.map((n: { text: string }) => n.text)).not.toContain("Ended the day before");
+  });
+
+  it("sends writtenOn as the local date of the last edit of a note", async () => {
+    await enable(client);
+    // Created on 2026-01-01, edited on 2026-03-05 (UTC; the server runs with TZ=UTC).
+    const edited = await note("Edited later", null, { updatedAt: "2026-03-05 12:00:00.000" });
+    await client.request(`${REVIEW}/run`, json("POST"));
+    await settle(client);
+    const document = JSON.parse((mock.requests[0].body.messages as Array<{ content: string }>)[0].content);
+    expect(document.notes).toEqual([expect.objectContaining({ id: edited, writtenOn: "2026-03-05" })]);
+  });
+
+  it("stores a stale note, and drops an unknown, a deleted and a recently kept one, and keeps one kept long ago", async () => {
+    await enable(client);
+    const stale = await note("The trip", null);
+    const gone = await note("Deleted while the call runs", null);
+    const recent = await note("Kept yesterday", null, { keptAt: utc(-1) });
+    const old = await note("Kept long ago", null, { keptAt: utc(-60) });
+    mock.reply(answer({
+      summary: "s", items: [],
+      staleNotes: [
+        { noteId: stale, reason: "The trip ended." },
+        { noteId: 987654, reason: "Not in the book." },
+        { noteId: gone, reason: "Deleted." },
+        { noteId: recent, reason: "Kept lately." },
+        { noteId: old, reason: "Kept more than 56 days ago." },
+      ],
+    }));
+    mock.hold();
+    await client.request(`${REVIEW}/run`, json("POST"));
+    await expect.poll(() => mock.requests.length).toBe(1);
+    await exec("DELETE FROM weekly_review_notes WHERE id = ?", [gone]);
+    mock.release();
+    await settle(client);
+    const saved = JSON.parse(String(await scalar("SELECT stale_notes FROM weekly_reviews WHERE book_id = 1")));
+    expect(saved).toEqual([
+      { noteId: stale, reason: "The trip ended." },
+      { noteId: old, reason: "Kept more than 56 days ago." },
+    ]);
   });
 
   it("refuses a viewer, and an item of another book", async () => {

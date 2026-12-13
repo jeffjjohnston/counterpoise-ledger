@@ -20,7 +20,10 @@
 //! highest level that those checks accepted with the answer
 //! (`book_auth::record_levels`, migration 0026), and a replay asks for that
 //! level again. An owner who became an editor thus gets the route's own
-//! refusal, not the stored answer. The key
+//! refusal, not the stored answer. When either check fails for another cause
+//! (a database error), the middleware answers with that error and does not
+//! run the route, because the route's own check could pass and run the
+//! request a second time. The key
 //! belongs to the user that the authentication found, with the precedence of
 //! `auth::principal` (the session cookie, then the bearer key). A request
 //! without the header, a request that does not authenticate, and every
@@ -29,7 +32,7 @@
 use axum::{
     body::{Body, Bytes, to_bytes},
     extract::{Request, State},
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    http::{HeaderValue, Method, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -78,20 +81,19 @@ fn book_of(path: &str) -> Option<&str> {
     (!book.is_empty() && !rest.is_empty()).then_some(book)
 }
 
-/// The scope of the request's keys: the user that the routes' own
-/// authentication finds with write access to the book, or `None`, when the
-/// request passes on to the route untouched.
-async fn scope_of(state: &AppState, path: &str, headers: &HeaderMap) -> Option<String> {
-    let book = book_of(path)?;
-    let authenticated = authenticate_book(state, headers, book, AccessLevel::Write, CHECK_FAILURE)
-        .await
-        .ok()?;
-    Some(format!("user:{}", authenticated.user_id()))
+/// A refusal passes to the route. Internal errors stop the request before
+/// either a claim or a replay so a retry cannot bypass the key.
+const CHECK_FAILURE: &str = "Failed to check the Idempotency-Key";
+
+/// True when a book check refused the caller (no session or key, no access
+/// to the book, too low a level), not when the check itself failed.
+fn is_refusal(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+    )
 }
 
-/// The failure message of the middleware's own book checks. It is never
-/// sent: a failed check passes the request on to the route.
-const CHECK_FAILURE: &str = "Failed to check the Idempotency-Key";
 fn request_hash(method: &Method, target: &str, body: &[u8]) -> String {
     let mut digest = Sha256::new();
     digest.update(method.as_str().as_bytes());
@@ -206,9 +208,15 @@ pub(crate) async fn layer(State(state): State<AppState>, request: Request, next:
     // Copies: the request itself is not `Sync`, so the future may not hold a
     // reference to it across the await.
     let (path, headers) = (request.uri().path().to_owned(), request.headers().clone());
-    let Some(scope) = scope_of(&state, &path, &headers).await else {
+    let Some(book) = book_of(&path) else {
         return next.run(request).await;
     };
+    let scope =
+        match authenticate_book(&state, &headers, book, AccessLevel::Write, CHECK_FAILURE).await {
+            Ok(authenticated) => format!("user:{}", authenticated.user_id()),
+            Err(failure) if is_refusal(failure.status()) => return next.run(request).await,
+            Err(failure) => return failure.into_response(),
+        };
     let database = state.database.clone();
     let (parts, body) = request.into_parts();
     let Ok(bytes) = to_bytes(body, MAX_BODY).await else {
@@ -226,21 +234,24 @@ pub(crate) async fn layer(State(state): State<AppState>, request: Request, next:
     let claim_id = match claim(&database, &scope, &key, &hash) {
         Ok(Claim::Claimed(claim_id)) => claim_id,
         Ok(Claim::Replay(response, level)) => {
-            // `scope_of` proved write access. A route that accepted the
+            // The initial check proved write access. A route that accepted the
             // caller at a higher level (an owner-only route) needs that
-            // level again now. When the caller no longer has it, the
+            // level again now. When the check refuses the caller, the
             // request goes on to the route, which refuses it with its own
-            // answer. The route's answer is not stored.
-            if let Some(level) = level.filter(|level| *level > AccessLevel::Write) {
-                let book = book_of(&path).unwrap_or_default();
-                if authenticate_book(&state, &headers, book, level, CHECK_FAILURE)
-                    .await
-                    .is_err()
-                {
+            // answer. The route's answer is not stored. Another failure of
+            // the check (an internal error) is not a refusal: the route's
+            // own check can pass, and then the request runs a second time.
+            // Thus that error is the answer, and the route does not run.
+            if let Some(level) = level.filter(|level| *level > AccessLevel::Write)
+                && let Err(failure) =
+                    authenticate_book(&state, &headers, book, level, CHECK_FAILURE).await
+            {
+                if is_refusal(failure.status()) {
                     return next
                         .run(Request::from_parts(parts, Body::from(bytes)))
                         .await;
                 }
+                return failure.into_response();
             }
             return response;
         }
@@ -358,6 +369,24 @@ mod tests {
         Ok(Json(json!({"secret": run_value()})))
     }
 
+    /// The runs of `counted_owner_route`. It has its own counter, because the
+    /// tests run in parallel.
+    static COUNTED_RUNS: AtomicU64 = AtomicU64::new(0);
+
+    /// An owner-only route that counts each run before its check. Thus a test
+    /// sees that the route ran, also when its check failed.
+    async fn counted_owner_route(
+        State(state): State<AppState>,
+        Path(book): Path<String>,
+        headers: HeaderMap,
+    ) -> Result<Json<Value>, ApiError> {
+        let run = COUNTED_RUNS.fetch_add(1, Ordering::SeqCst);
+        authenticate_book(&state, &headers, &book, AccessLevel::Owner, "Failed").await?;
+        Ok(Json(
+            json!({"hostedLinkUrl": format!("https://link.example.test/{run}")}),
+        ))
+    }
+
     /// An ordinary ledger create: write access.
     async fn write_route(
         State(state): State<AppState>,
@@ -405,6 +434,7 @@ mod tests {
             .route("/api/b/{book}/owner", post(owner_route))
             .route("/api/b/{book}/owner-in-memory", post(owner_in_memory))
             .route("/api/b/{book}/write", post(write_route))
+            .route("/api/b/{book}/counted-owner", post(counted_owner_route))
             .with_state(state.clone())
             .layer(from_fn_with_state(state.clone(), layer));
         (router, state)
@@ -522,6 +552,100 @@ mod tests {
         let kept = send(&router, "/api/b/7/write", "second", Some("create")).await;
         assert!(kept.replayed);
         assert_eq!(kept.body, owned.body);
+    }
+
+    #[tokio::test]
+    async fn an_internal_error_before_claim_stops_the_write() {
+        let (router, state) = app();
+        let path = "/api/b/7/write";
+        state
+            .database
+            .exec_batch(
+                "PRAGMA ignore_check_constraints = ON;
+             UPDATE book_members SET role = 'unknown' WHERE book_id = 7 AND user_id = 3;",
+            )
+            .unwrap();
+        let failed = send(&router, path, "editor", Some("create")).await;
+        assert_eq!(failed.status, StatusCode::INTERNAL_SERVER_ERROR);
+        // The route itself would give "Failed" if it ran.
+        assert_eq!(
+            failed.body,
+            json!({"error": "Failed to check the Idempotency-Key"})
+        );
+        let keys: i64 = state
+            .database
+            .query_row("SELECT COUNT(*) FROM idempotency_keys", &[])
+            .unwrap();
+        assert_eq!(keys, 0);
+        state
+            .database
+            .exec_batch(
+                "PRAGMA ignore_check_constraints = OFF;
+             UPDATE book_members SET role = 'editor' WHERE book_id = 7 AND user_id = 3;",
+            )
+            .unwrap();
+        let first = send(&router, path, "editor", Some("create")).await;
+        assert_eq!(first.status, StatusCode::OK);
+        assert!(!first.replayed);
+        let retry = send(&router, path, "editor", Some("create")).await;
+        assert!(retry.replayed);
+        assert_eq!(retry.body, first.body);
+    }
+
+    /// An internal error in the check before a replay is not a refusal. The
+    /// middleware gives that error and does not run the route: the route's
+    /// own check can pass, and then the request runs a second time.
+    #[tokio::test]
+    async fn an_internal_error_before_a_replay_does_not_run_the_route() {
+        let (router, state) = app();
+        let path = "/api/b/7/counted-owner";
+        let first = send(&router, path, "owner", Some("link")).await;
+        assert_eq!(first.status, StatusCode::OK);
+        assert_eq!(stored_level(&state, "link").as_deref(), Some("owner"));
+        let runs = COUNTED_RUNS.load(Ordering::SeqCst);
+
+        // The claim of a replay gives the owner's member row a role that the
+        // server does not know. The write check of the middleware ran before
+        // the claim, so only the check before the replay fails (500).
+        state
+            .database
+            .exec_batch(
+                "PRAGMA ignore_check_constraints = ON;
+                 CREATE TRIGGER break_role BEFORE INSERT ON idempotency_keys
+                 WHEN EXISTS (SELECT 1 FROM idempotency_keys
+                              WHERE scope = NEW.scope AND idempotency_key = NEW.idempotency_key)
+                 BEGIN
+                   UPDATE book_members SET role = 'unknown' WHERE book_id = 7 AND user_id = 1;
+                 END;",
+            )
+            .unwrap();
+        let failed = send(&router, path, "owner", Some("link")).await;
+        assert_eq!(failed.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!failed.replayed);
+        assert_eq!(
+            failed.body,
+            json!({"error": "Failed to check the Idempotency-Key"})
+        );
+        assert_eq!(
+            COUNTED_RUNS.load(Ordering::SeqCst),
+            runs,
+            "the route must not run"
+        );
+
+        // The stored answer stays. When the check passes again, it replays.
+        state
+            .database
+            .exec_batch(
+                "DROP TRIGGER break_role;
+                 PRAGMA ignore_check_constraints = OFF;
+                 UPDATE book_members SET role = 'owner' WHERE book_id = 7 AND user_id = 1;",
+            )
+            .unwrap();
+        let again = send(&router, path, "owner", Some("link")).await;
+        assert_eq!(again.status, StatusCode::OK);
+        assert!(again.replayed);
+        assert_eq!(again.body, first.body);
+        assert_eq!(COUNTED_RUNS.load(Ordering::SeqCst), runs);
     }
 
     /// A row from before migration 0026 has no level: write access is

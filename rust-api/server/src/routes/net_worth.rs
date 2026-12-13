@@ -39,7 +39,10 @@ pub(crate) async fn net_worth_history(
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Read, FAILURE).await?;
     let params = first_query_values(raw_query.as_deref());
     let start_date = query_date_param(&params, "startDate")?;
-    let today = local_today();
+    // The caller's today. The dashboard sends the browser-local date, as its
+    // endDate, so that the last point and the gate on its price compare
+    // dates of one zone. Without it, the server's today in the app's zone.
+    let today = query_date_param(&params, "today")?.unwrap_or_else(local_today);
     let end_date = query_date_param(&params, "endDate")?.unwrap_or_else(|| today.clone());
     let by_account = match params.get("groupBy").map(String::as_str) {
         None => false,

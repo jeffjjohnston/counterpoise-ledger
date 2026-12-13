@@ -5,6 +5,7 @@ import { useBookId } from "@/hooks/useBookId";
 import { useLatestRequest } from "@/hooks/useLatestRequest";
 import { useLiveReload } from "@/components/BookChangesProvider";
 import { apiGet } from "@/lib/api-client";
+import { bookAccountsUrl } from "@/lib/first-requests";
 import type { AccountWithBalance } from "@/types";
 
 /** The hint tables after which the account list is read again. */
@@ -59,7 +60,7 @@ function useAccountsLoader(enabled: boolean): BookAccounts {
     if (!enabled || !bookId) return;
     const isLatest = startRequest();
     try {
-      const data = await apiGet<AccountWithBalance[]>(`/api/b/${bookId}/accounts?includeInactive=true`);
+      const data = await apiGet<AccountWithBalance[]>(bookAccountsUrl(bookId));
       if (!isLatest()) return;
       setState({ bookId, accounts: Array.isArray(data) ? data : [], loading: false });
     } catch {

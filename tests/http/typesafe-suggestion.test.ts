@@ -7,7 +7,7 @@ import {
 } from "../helpers/db-utils";
 import { sessionHttpClient, startHttpTestServer } from "../helpers/http-parity";
 import { exec, insert, row, rows, scalar } from "../helpers/sql";
-import { typesafeReply } from "../helpers/typesafe";
+import { restoreFirstClefEvaluation, typesafeReply } from "../helpers/typesafe";
 
 type Client = Awaited<ReturnType<typeof sessionHttpClient>>;
 type Picks = Parameters<typeof typesafeReply>[1];
@@ -165,6 +165,22 @@ describe("TypeSafe suggestion HTTP parity", () => {
     expect(await shown.json()).toEqual(result);
   });
 
+  it("preserves the original Clef evaluation and reuses only the Clef 2 answer", async () => {
+    const body = { reconciliationId: data.matchRow.id };
+    const suggest = async () => (await client.request(path(), json("POST", body))).json();
+    expect(await suggest()).toMatchObject({ status: "ready" });
+    await restoreFirstClefEvaluation("typesafe_evaluations");
+
+    const fresh = await suggest();
+    expect(fresh).toMatchObject({ status: "ready" });
+    expect(await suggest()).toEqual(fresh);
+    expect(mock.requests).toHaveLength(2);
+    expect(await scalar(
+      "SELECT count(*) FROM typesafe_evaluations WHERE status = 'ready' AND json_extract(snapshot, '$.model') = 'clef'"
+    )).toBe(1);
+    expect(JSON.parse(mock.requests[1].body).model).toBe("clef-2");
+  });
+
   it("confirms a proposal as a new transaction", async () => {
     mock.pick({ payee: "new_from_merchant", category: "Food:Dining" });
     const made = await (await client.request(path(), json("POST", { reconciliationId: data.newRow.id }))).json();
@@ -219,7 +235,7 @@ describe("TypeSafe suggestion HTTP parity", () => {
 
     for (const [reply, code] of [
       [() => ({ status: 200, body: JSON.stringify({ result: { model: "other", answers: {} }, success: true }) }), "invalid_response_model"],
-      [() => ({ status: 200, body: JSON.stringify({ result: { model: "clef", answers: {} }, success: true }) }), "invalid_response_missing"],
+      [() => ({ status: 200, body: JSON.stringify({ result: { model: "clef-2", answers: {} }, success: true }) }), "invalid_response_missing"],
       [() => ({ status: 200, body: "not json" }), "invalid_response_json"],
       [() => ({ status: 500, body: "{}" }), "provider_error"],
       [(text: string) => typesafeReply({ body: text }).text().then((body) => ({ status: 200, body: body.replace('"none":0', '"none":0.5') })), "invalid_response_sum"],

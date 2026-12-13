@@ -4,6 +4,32 @@ import { render, screen, fireEvent, act } from "@testing-library/react";
 import { NoteIndicator, placeNoteTooltip } from "@/components/transactions/NoteIndicator";
 
 describe("NoteIndicator", () => {
+  it("opens from the keyboard and dismisses with Escape", () => {
+    render(<NoteIndicator notes="Keyboard note" />);
+    const button = screen.getByRole("button", { name: "Has notes" });
+    fireEvent.click(button);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Keyboard note");
+    fireEvent.keyDown(button, { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("keeps a click and a right-click in the popup from the register row", () => {
+    // The popup is in a portal, but React sends its events to the row.
+    const onClick = vi.fn();
+    const onContextMenu = vi.fn();
+    render(
+      <div onClick={onClick} onContextMenu={onContextMenu}>
+        <NoteIndicator notes={"See [the site](https://example.com)"} />
+      </div>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Has notes" }));
+    const link = screen.getByRole("link", { name: "the site" });
+    fireEvent.click(link);
+    fireEvent.contextMenu(link);
+    expect(onClick).not.toHaveBeenCalled();
+    expect(onContextMenu).not.toHaveBeenCalled();
+  });
+
   it("renders the note icon", () => {
     render(<NoteIndicator notes="A note" />);
     expect(screen.getByLabelText("Has notes")).toBeInTheDocument();
@@ -19,6 +45,7 @@ describe("NoteIndicator", () => {
   });
 
   it("hides tooltip on mouse leave", () => {
+    vi.useFakeTimers();
     render(<NoteIndicator notes="Hello world" />);
 
     const wrapper = screen.getByLabelText("Has notes").closest("span")!;
@@ -26,6 +53,8 @@ describe("NoteIndicator", () => {
     expect(screen.getByText("Hello world")).toBeInTheDocument();
 
     fireEvent.mouseLeave(wrapper);
+    void act(() => { vi.advanceTimersByTime(250); });
+    vi.useRealTimers();
     expect(screen.queryByText("Hello world")).not.toBeInTheDocument();
   });
 });
@@ -33,6 +62,16 @@ describe("NoteIndicator", () => {
 describe("NoteIndicator popup position", () => {
   const viewport = { width: 1024, height: 768 };
   const icon = (top: number, left: number) => ({ top, bottom: top + 16, left, right: left + 16 });
+
+  it("styles the Markdown with the note-content rules, not with prose classes", () => {
+    // The typography plugin is not installed: `prose` made no CSS, so links
+    // and lists looked like plain text. app/globals.css has `.note-content`.
+    render(<NoteIndicator notes={"See [the site](https://example.com)\n\n- one\n- two"} />);
+    fireEvent.mouseEnter(screen.getByLabelText("Has notes").closest("span")!);
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip.className).not.toMatch(/\bprose/);
+    expect(tooltip.querySelector(".note-content")).not.toBeNull();
+  });
 
   it("renders the popup outside a container that clips its content", () => {
     const { container } = render(

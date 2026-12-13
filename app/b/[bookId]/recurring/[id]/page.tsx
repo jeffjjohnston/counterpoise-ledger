@@ -30,6 +30,7 @@ import type {
 } from "@/types";
 import { useConfirm } from "@/components/ui/ConfirmProvider";
 import { useTransactionEditor } from "@/hooks/useTransactionEditor";
+import { usePageTitle } from "@/hooks/usePageTitle";
 
 /**
  * Twelve, with a Load more rather than an infinite scroll. A rule's history is
@@ -114,6 +115,7 @@ export default function RecurringRuleDetailPage() {
   const ruleId = Number(params.id);
 
   const [rule, setRule] = useState<RecurringRuleWithSplits | null>(null);
+  usePageTitle(rule?.name);
   const [accounts, setAccounts] = useState<AccountWithBalance[]>([]);
   const [transactions, setTransactions] = useState<TransactionWithSplits[]>([]);
   const [totalCount, setTotalCount] = useState(0);

@@ -64,7 +64,7 @@ fn dump_hash(database: &Database, book_id: i32) -> String {
         "SELECT m.name FROM sqlite_master m
          WHERE m.type = 'table'
            AND m.name NOT IN ('transaction_changes', 'plaid_link_sessions', 'weekly_reviews', 'weekly_review_items',
-                              'typesafe_entry_evaluations', 'typesafe_entry_outcomes')
+                              'weekly_review_notes', 'typesafe_entry_evaluations', 'typesafe_entry_outcomes')
            AND EXISTS (SELECT 1 FROM pragma_table_info(m.name) p WHERE p.name = 'book_id')
          ORDER BY m.name",
             &[],

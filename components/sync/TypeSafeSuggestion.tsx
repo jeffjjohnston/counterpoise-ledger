@@ -101,14 +101,14 @@ export function TypeSafeSuggestion({
       ) : result.transactionId === null ? (
         <p className="text-sm text-fg-secondary">
           {candidates.length
-            ? "Clef found no clear match among these candidates."
-            : "Clef has no suggestion for this transaction."}
+            ? "Clef 2 found no clear match among these candidates."
+            : "Clef 2 has no suggestion for this transaction."}
         </p>
       ) : candidate ? (
         <>
           {isBest ? (
             <p className="text-sm text-fg-secondary">
-              Clef also suggests the best match shown below.
+              Clef 2 also suggests the best match shown below.
             </p>
           ) : (
             <p className="text-sm text-fg-secondary">

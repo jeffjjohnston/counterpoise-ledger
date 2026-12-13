@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Input } from "@/components/ui/Input";
+import { PasswordInput } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
+import { FormError, useFormError } from "@/components/ui/FormError";
 import { ApiKeyManager } from "@/components/account/ApiKeyManager";
 import { ConnectedApps } from "@/components/account/ConnectedApps";
 import { ChangeUsernameForm } from "@/components/account/ChangeUsernameForm";
@@ -21,7 +22,8 @@ export function AccountSettings() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [isLoadingUser, setIsLoadingUser] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
-  const [error, setError] = useState("");
+  const formError = useFormError<"current" | "new" | "confirm">();
+  const { show: showError } = formError;
   const [success, setSuccess] = useState("");
 
   useEffect(() => {
@@ -30,7 +32,7 @@ export function AccountSettings() {
         const data = await apiGet<User>("/api/auth/me");
         setUser(data);
       } catch (err) {
-        setError(toMessage(err, "Failed to load account"));
+        showError(toMessage(err, "Failed to load account"));
       } finally {
         setIsLoadingUser(false);
       }
@@ -38,25 +40,29 @@ export function AccountSettings() {
 
     // loadUser handles its own errors internally.
     void loadUser();
-  }, []);
+  }, [showError]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError("");
+    formError.clear();
     setSuccess("");
 
     if (!currentPassword || !newPassword || !confirmPassword) {
-      setError("All password fields are required");
+      // The first empty field gets the focus.
+      formError.show(
+        "All password fields are required",
+        !currentPassword ? "current" : !newPassword ? "new" : "confirm"
+      );
       return;
     }
 
     if (newPassword.length < 8) {
-      setError("New password must be at least 8 characters");
+      formError.show("New password must be at least 8 characters", "new");
       return;
     }
 
     if (newPassword !== confirmPassword) {
-      setError("New password and confirmation do not match");
+      formError.show("New password and confirmation do not match", "confirm");
       return;
     }
 
@@ -69,7 +75,7 @@ export function AccountSettings() {
       setConfirmPassword("");
       setSuccess("Password updated successfully");
     } catch (err) {
-      setError(toMessage(err, "Failed to update password"));
+      formError.show(toMessage(err, "Failed to update password"));
     } finally {
       setIsSaving(false);
     }
@@ -92,44 +98,49 @@ export function AccountSettings() {
       <section id="security" className="scroll-mt-24 pt-6 border-t border-border">
         <h3 className="text-base font-semibold text-fg">Password</h3>
         <form onSubmit={handleSubmit} className="space-y-4 mt-4">
-            {error && (
-              <div className="bg-danger-subtle border border-border text-fg-danger px-4 py-3 rounded-lg text-sm">
-                {error}
-              </div>
-            )}
+            <FormError {...formError.props} />
             {success && (
               <div className="bg-success-subtle border border-border text-fg-success px-4 py-3 rounded-lg text-sm">
                 {success}
               </div>
             )}
 
-            <Input
+            <PasswordInput
               id="current-password"
               label="Current password"
-              type="password"
               value={currentPassword}
-              onChange={(e) => setCurrentPassword(e.target.value)}
+              {...formError.field("current")}
+              onChange={(e) => {
+                formError.changed("current");
+                setCurrentPassword(e.target.value);
+              }}
               autoComplete="current-password"
               required
             />
 
-            <Input
+            <PasswordInput
               id="new-password"
               label="New password"
-              type="password"
               value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
+              {...formError.field("new")}
+              onChange={(e) => {
+                formError.changed("new");
+                setNewPassword(e.target.value);
+              }}
               autoComplete="new-password"
               minLength={8}
               required
             />
 
-            <Input
+            <PasswordInput
               id="confirm-password"
               label="Confirm new password"
-              type="password"
               value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
+              {...formError.field("confirm")}
+              onChange={(e) => {
+                formError.changed("confirm");
+                setConfirmPassword(e.target.value);
+              }}
               autoComplete="new-password"
               minLength={8}
               required

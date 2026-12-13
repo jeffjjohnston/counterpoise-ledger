@@ -81,6 +81,7 @@ describe("TransactionFilters", () => {
     expect(dialog).toBeInTheDocument();
     expect(screen.getByLabelText("From")).toBeInTheDocument();
     expect(screen.getByLabelText("To")).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Payee" })).toBeInTheDocument();
 
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();

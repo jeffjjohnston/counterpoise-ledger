@@ -1,7 +1,9 @@
 "use client";
 
+import { useRef, useState } from "react";
 import { useBookId } from "@/hooks/useBookId";
 import { apiPost, toMessage } from "@/lib/api-client";
+import { isImeComposing } from "@/lib/ime";
 import { useToast } from "@/components/ui/ToastProvider";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -56,6 +58,10 @@ export function NewExpenseSubflow({
 }) {
   const bookId = useBookId();
   const toast = useToast();
+  const nameRef = useRef<HTMLInputElement>(null);
+  // An empty name failed the check. The name stays marked invalid until the
+  // user changes it.
+  const [nameInvalid, setNameInvalid] = useState(false);
 
   if (!isOpen) return null;
 
@@ -65,6 +71,8 @@ export function NewExpenseSubflow({
     if (isCreating) return;
     if (!name.trim()) {
       toast.error("Please enter an expense name");
+      setNameInvalid(true);
+      nameRef.current?.focus();
       return;
     }
 
@@ -95,20 +103,33 @@ export function NewExpenseSubflow({
     >
       <div className="grid grid-cols-2 gap-3">
         <Input
+          ref={nameRef}
           type="text"
           label="New Expense Name"
-          id="newExpense"
           size={compact ? "compact" : undefined}
           value={name}
-          onChange={(e) => onNameChange(e.target.value)}
+          aria-invalid={nameInvalid || undefined}
+          onChange={(e) => {
+            setNameInvalid(false);
+            onNameChange(e.target.value);
+          }}
           placeholder="e.g., Coffee, Gas, Utilities"
           onKeyDown={(e) => {
+            // Enter confirms an IME candidate and Escape cancels the
+            // composition. Neither creates the account or closes the panel,
+            // and the Enter must not go on to submit the form.
+            if (isImeComposing(e)) {
+              if (e.key === "Enter") e.preventDefault();
+              return;
+            }
             if (e.key === "Enter") {
               e.preventDefault();
               // handleCreateExpense already catches its own errors
               // in a try/finally; it cannot reject.
               void handleCreateExpense();
             } else if (e.key === "Escape") {
+              // The key closes this panel and not the modal.
+              e.preventDefault();
               onToggle();
               onNameChange("");
               onParentIdChange(null);

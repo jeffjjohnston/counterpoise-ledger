@@ -7,6 +7,7 @@ import { formatDate } from "@/lib/wasm-client";
 import { useBookId } from "@/hooks/useBookId";
 import { useBookResource } from "@/hooks/useBookResource";
 import { apiGet } from "@/lib/api-client";
+import { usePageTitle } from "@/hooks/usePageTitle";
 
 type PayeeSummary = {
   id: number;
@@ -26,6 +27,7 @@ const compareNames = (a: string, b: string) =>
   a.localeCompare(b, undefined, { sensitivity: "base" });
 
 export default function PayeesPage() {
+  usePageTitle("Payees");
   const bookId = useBookId();
   return <PayeesList key={bookId} bookId={bookId} />;
 }
@@ -96,7 +98,7 @@ function PayeesList({ bookId }: { bookId: string }) {
   };
 
   const getAriaSort = (column: SortColumn) => {
-    if (sortColumn !== column) return "none";
+    if (sortColumn !== column) return undefined;
     return sortDirection === "asc" ? "ascending" : "descending";
   };
 

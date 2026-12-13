@@ -261,9 +261,10 @@ describe("ApiKeyManager", () => {
     // Submit without entering a name
     fireEvent.click(screen.getByRole("button", { name: "Create key" }));
 
-    await waitFor(() => {
-      expect(screen.getByText("Key name is required")).toBeInTheDocument();
-    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Key name is required");
+    const name = screen.getByLabelText("New API key");
+    expect(name).toHaveAttribute("aria-invalid", "true");
+    expect(document.activeElement).toBe(name);
 
     // Should not have made a POST request
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -291,9 +292,9 @@ describe("ApiKeyManager", () => {
     fireEvent.change(input, { target: { value: "My Key" } });
     fireEvent.click(screen.getByRole("button", { name: "Create key" }));
 
-    await waitFor(() => {
-      expect(screen.getByText("Server error creating key")).toBeInTheDocument();
-    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Server error creating key");
+    // A server error names no field.
+    expect(screen.getByLabelText("New API key")).not.toHaveAttribute("aria-invalid");
   });
 
   it("deletes a key and removes it from the list", async () => {
@@ -401,5 +402,9 @@ describe("ApiKeyManager", () => {
     await waitFor(() => {
       expect(clipboardWriteMock).toHaveBeenCalledWith("cpk_testkey");
     });
+    expect(await screen.findByText("Copied")).toHaveAttribute("role", "status");
+    clipboardWriteMock.mockRejectedValueOnce(new Error("Denied"));
+    fireEvent.click(copyButton);
+    expect(await screen.findByText(/Copy failed/)).toHaveAttribute("role", "status");
   });
 });

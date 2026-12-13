@@ -119,7 +119,7 @@ describe("Rust MCP transport", () => {
       tokenHash: createHash("sha256").update(token).digest("hex"),
       expiresAt: new Date(Date.now() + 60 * 60 * 1000),
     });
-    expect((await post({ cookie: `counterpoise_session=${token}` })).status).toBe(401);
+    expect((await post({ cookie: `__Host-counterpoise_session=${token}` })).status).toBe(401);
   });
 
   it("refuses an Origin of another host", async () => {

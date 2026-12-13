@@ -100,6 +100,37 @@ describe("MCP Recurring Tools", () => {
       expect(create?.inputSchema.required).not.toContain("endDate");
     });
 
+    it("refuses an interval below 1 and writes nothing", async () => {
+      // A schedule with an interval below 1 does not advance. The schema
+      // refuses a number below 1, and the route refuses the same value as
+      // text.
+      const { checking, rent } = await fixture();
+      const { tools } = await mcp.client.listTools();
+      const create = tools.find((t) => t.name === "create_recurring_rule");
+      expect(create?.inputSchema.properties?.interval).toMatchObject({ minimum: 1 });
+
+      const args = (interval: unknown) => ({
+        bookId,
+        name: "Never",
+        frequency: "daily",
+        interval,
+        startDate: "2020-01-01",
+        templateSplits: [
+          { accountId: rent.id, amount: 100 },
+          { accountId: checking.id, amount: -100 },
+        ],
+      });
+      for (const interval of [0, -1]) {
+        const result = await mcp.client.callTool({ name: "create_recurring_rule", arguments: args(interval) });
+        expect(result.isError).toBe(true);
+        expect(JSON.stringify(result.content)).toContain("/interval: interval must be at least 1");
+      }
+      const { data, isError } = await callTool("create_recurring_rule", args("-1"));
+      expect(isError).toBe(true);
+      expect(data.error).toBe("interval must be at least 1");
+      expect(await rows("SELECT * FROM recurring_rules")).toEqual([]);
+    });
+
     it("takes an empty endDate as no end, as the create form sends it", async () => {
       // zod preprocesses "" to null. The published JSON Schema cannot say
       // so and refuses "", so the Rust server applies the same preprocess
@@ -152,6 +183,29 @@ describe("MCP Recurring Tools", () => {
       // satisfied by a tool that errors for the wrong reason.
       const still = await row<RecurringRule>("SELECT * FROM recurring_rules WHERE id = $1", [theirs.id]);
       expect(still.name).toBe("Theirs");
+    });
+
+    it("refuses an interval below 1 and leaves the rule unchanged", async () => {
+      const { rule } = await seedRule();
+      const { tools } = await mcp.client.listTools();
+      const update = tools.find((t) => t.name === "update_recurring_rule");
+      expect(update?.inputSchema.properties?.interval).toMatchObject({ minimum: 1 });
+
+      const result = await mcp.client.callTool({
+        name: "update_recurring_rule",
+        arguments: { bookId, ruleId: rule.id, interval: 0 },
+      });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain("/interval: interval must be at least 1");
+      const { data, isError } = await callTool("update_recurring_rule", {
+        bookId,
+        ruleId: rule.id,
+        interval: "0",
+      });
+      expect(isError).toBe(true);
+      expect(data.error).toBe("interval must be at least 1");
+      const still = await row<RecurringRule>("SELECT * FROM recurring_rules WHERE id = $1", [rule.id]);
+      expect(still.interval).toBe(1);
     });
 
     it("returns isError with a message for a null nextDate, instead of throwing", async () => {

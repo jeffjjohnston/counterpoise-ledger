@@ -24,6 +24,7 @@ use ledger_db::{
     sql,
     store::{self, params},
 };
+use serde_json::{Value, json};
 use std::collections::HashSet;
 
 /// Each book keeps its newest reviews and their items.
@@ -49,7 +50,11 @@ negative normal balances. A card purchase is a positive expense split and a nega
 liability split. A floating transaction has today as its date; its date is not an error.
 - history: monthly totals in cents for the 13 months before the week, per payee and per \
 income or expense account.
-- recurringRules: each active recurring rule, with its next date and its amounts.
+- recurringRules: each active recurring rule, with its next date, its expected date \
+(the next date moved to a business day when the rule asks for that) and its amounts.
+- notes: facts that the owner wrote, or kept from an alert. Each has an id, a text, \
+appliesUntil (the last day it applies, or null), writtenOn and fromAlert (the alert it \
+came from, or null).
 
 Write a summary of the week in 1 to 3 sentences.
 
@@ -68,6 +73,15 @@ Rules:
 name at least one of them. Use null for recurringRuleId when no rule applies.
 - The title names the payee or the category and the amount in dollars, in less than \
 80 characters. The detail has 1 or 2 plain sentences that say why the item matters.
+- A payment of a rule is due on its expectedDate. A rule whose expectedDate is after \
+the end of the period is not missed.
+- A note is a fact from the owner. Do not raise an item that a note explains. This holds \
+for new transactions too. Raise the item when the data differs from what the note says: \
+another amount, another payee, or a date after appliesUntil. Then name the close note in \
+the detail.
+- List in staleNotes a note that the data shows no longer applies. Each entry is \
+{noteId, reason}: the id of the note, and a reason of one sentence. Never list a note \
+only because nothing this week was about it.
 - Do not list an item only because a transaction exists. When nothing needs \
 attention, return an empty list.";
 
@@ -163,11 +177,11 @@ pub(crate) async fn run(
     review_id: i64,
 ) -> bool {
     let book_id = access.book_id();
-    let outcome = ask(database, book_id, review_id).await;
+    let (outcome, sent_notes) = ask(database, book_id, review_id).await;
     if let Err(code) = &outcome {
         tracing::warn!(book_id, review_id, error = code, "Weekly review failed");
     }
-    match save(database, &access, review_id, outcome) {
+    match save(database, &access, review_id, outcome, &sent_notes) {
         Ok(complete) => complete,
         Err(cause) => {
             tracing::error!(book_id, review_id, error = %cause, "Could not save a weekly review");
@@ -178,7 +192,23 @@ pub(crate) async fn run(
     }
 }
 
-async fn ask(database: &Database, book_id: i32, review_id: i64) -> Outcome {
+/// The outcome of the call, and the IDs of the notes that the call sent
+/// (empty when the input failed).
+async fn ask(database: &Database, book_id: i32, review_id: i64) -> (Outcome, Vec<i64>) {
+    let data = match review_input(database, book_id, review_id) {
+        Ok(data) => data,
+        Err(reason) => return (Err(reason), Vec::new()),
+    };
+    let sent_notes = input::sent_note_ids(&data);
+    let outcome = anthropic::ask(SYSTEM_PROMPT, &input::document(&data), &output::schema()).await;
+    (outcome, sent_notes)
+}
+
+fn review_input(
+    database: &Database,
+    book_id: i32,
+    review_id: i64,
+) -> Result<input::ReviewInput, &'static str> {
     let period: Option<(String, String)> = database
         .query_optional(
             "SELECT period_start, period_end FROM weekly_reviews WHERE id = ?1 AND book_id = ?2",
@@ -186,11 +216,10 @@ async fn ask(database: &Database, book_id: i32, review_id: i64) -> Outcome {
         )
         .map_err(|_| "database_error")?;
     let (start, end) = period.ok_or("discarded")?;
-    let data = input::load(database, book_id, &start, &end).map_err(|cause| {
+    input::load(database, book_id, &start, &end).map_err(|cause| {
         tracing::error!(book_id, review_id, error = %cause, "Could not read the data of a weekly review");
         "database_error"
-    })?;
-    anthropic::ask(SYSTEM_PROMPT, &input::document(&data), &output::schema()).await
+    })
 }
 
 fn save(
@@ -198,6 +227,7 @@ fn save(
     access: &BookAccess<'_, Write>,
     review_id: i64,
     outcome: Outcome,
+    sent_notes: &[i64],
 ) -> Result<bool, store::Error> {
     let book_id = access.book_id();
     let complete = database.transaction(|tx| -> Result<Option<bool>, store::Error> {
@@ -253,6 +283,21 @@ fn save(
                 )?;
                 let dismissed: HashSet<String> = dismissed.into_iter().collect();
                 let items = output::checked(answer.items, &transactions, &rules, &dismissed);
+                // A note is eligible when this review sent it, the book still
+                // has it, and the owner did not keep it lately.
+                let eligible: Vec<i64> = tx.query(
+                    &format!(
+                        "SELECT id FROM weekly_review_notes
+                         WHERE book_id = ?1 AND id {} AND (kept_at IS NULL OR kept_at < ?3)",
+                        sql::in_integers("?2")
+                    ),
+                    &params![book_id, sql::json_array(sent_notes), now - output::KEEP_QUIET],
+                )?;
+                let eligible: HashSet<i64> = eligible.into_iter().collect();
+                let stale: Vec<Value> = output::checked_stale(answer.stale_notes, &eligible)
+                    .into_iter()
+                    .map(|note| json!({ "noteId": note.note_id, "reason": note.reason }))
+                    .collect();
                 for (position, item) in items.iter().enumerate() {
                     tx.execute(
                         &format!(
@@ -277,10 +322,13 @@ fn save(
                     )?;
                 }
                 tx.execute(
-                    "UPDATE weekly_reviews
-                     SET status = 'complete', summary = ?3, model = ?4, input_tokens = ?5,
-                         output_tokens = ?6, completed_at = ?7
-                     WHERE id = ?1 AND book_id = ?2",
+                    &format!(
+                        "UPDATE weekly_reviews
+                         SET status = 'complete', summary = ?3, model = ?4, input_tokens = ?5,
+                             output_tokens = ?6, completed_at = ?7, stale_notes = {}
+                         WHERE id = ?1 AND book_id = ?2",
+                        sql::json("?8")
+                    ),
                     &params![
                         review_id,
                         book_id,
@@ -288,7 +336,8 @@ fn save(
                         &reply.model,
                         reply.input_tokens,
                         reply.output_tokens,
-                        now
+                        now,
+                        Value::Array(stale).to_string()
                     ],
                 )?;
             }

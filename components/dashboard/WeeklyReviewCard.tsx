@@ -1,9 +1,11 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "@/lib/navigation";
 import { useBookRole } from "@/components/BookRoleProvider";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
+import { useConfirm } from "@/components/ui/ConfirmProvider";
+import { WeeklyReviewNoteForm } from "@/components/dashboard/WeeklyReviewNoteForm";
 import { apiFetch, apiGet, toMessage } from "@/lib/api-client";
 import {
   WEEKLY_REVIEW_SETTINGS_EVENT,
@@ -12,17 +14,29 @@ import {
   readHidden,
   writeHidden,
 } from "@/lib/weekly-review";
-import type { WeeklyReviewItem, WeeklyReviewState } from "@/types";
+import type { WeeklyReviewNote, WeeklyReview, WeeklyReviewItem, WeeklyReviewState } from "@/types";
 
 const POLL_MS = 5000;
+const LOAD_ERROR = "Could not load the weekly review.";
 
 export function WeeklyReviewCard({ bookId }: { bookId: string }) {
   const { canWrite } = useBookRole();
+  const confirm = useConfirm();
   const [state, setState] = useState<WeeklyReviewState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
-  // Undo belongs to the review that held the item.
-  const [undo, setUndo] = useState<{ item: WeeklyReviewItem; reviewId: number } | null>(null);
+  // Undo belongs to the review that held the item. noteId is the note that
+  // "Add note" made: Undo also deletes it. restore is true when that request
+  // dismissed the item. When another tab dismissed it first, Undo does not
+  // restore it, because that dismissal is not ours to undo.
+  const [undo, setUndo] = useState<{
+    item: WeeklyReviewItem;
+    reviewId: number;
+    noteId: number | null;
+    restore: boolean;
+  } | null>(null);
+  // The item whose "Add note" form is open.
+  const [noteItemId, setNoteItemId] = useState<number | null>(null);
   const [hidden, setHidden] = useState(() => readHidden(bookId));
   const url = `/api/b/${bookId}/weekly-review`;
   // The book that the card shows now. An answer for another book is late
@@ -38,9 +52,13 @@ export function WeeklyReviewCard({ bookId }: { bookId: string }) {
       const value = await apiGet<WeeklyReviewState>(url, { cache: "no-store" });
       if (currentUrl.current !== url || mutations.current !== started) return;
       setState(value);
-      setError(null);
+      setNoteItemId(id => value.configured && value.enabled && value.latest?.items.some(item => item.id === id)
+        ? id : null);
+      // A read removes only its own error. The error of an action stays: the
+      // read in its finally block must not hide it.
+      setError((current) => (current === LOAD_ERROR ? null : current));
     } catch {
-      if (currentUrl.current === url) setError("Could not load the weekly review.");
+      if (currentUrl.current === url) setError(LOAD_ERROR);
     }
   }, [url]);
 
@@ -48,6 +66,8 @@ export function WeeklyReviewCard({ bookId }: { bookId: string }) {
     currentUrl.current = url;
     setState(null);
     setUndo(null);
+    setNoteItemId(null);
+    setError(null);
     setHidden(readHidden(bookId));
     void load();
     const onFocus = () => void load();
@@ -61,6 +81,10 @@ export function WeeklyReviewCard({ bookId }: { bookId: string }) {
       window.removeEventListener(WEEKLY_REVIEW_SETTINGS_EVENT, onSettings);
     };
   }, [load, bookId, url]);
+
+  useEffect(() => {
+    if (!canWrite) setNoteItemId(null);
+  }, [canWrite]);
 
   const running = state?.running != null;
   useEffect(() => {
@@ -82,19 +106,31 @@ export function WeeklyReviewCard({ bookId }: { bookId: string }) {
     }
   }
 
+  /** Changes the list of the review reviewId. A newer review may now show: do not change it. */
+  function changeLatest(reviewId: number, change: (latest: WeeklyReview) => WeeklyReview) {
+    setState((current) => {
+      if (!current?.latest || current.latest.id !== reviewId) return current;
+      return { ...current, latest: change(current.latest) };
+    });
+  }
+
+  function removeItem(item: WeeklyReviewItem, reviewId: number) {
+    setNoteItemId(id => id === item.id ? null : id);
+    changeLatest(reviewId, (latest) => ({ ...latest, items: latest.items.filter((other) => other.id !== item.id) }));
+  }
+
+  function returnItem(item: WeeklyReviewItem, reviewId: number) {
+    changeLatest(reviewId, (latest) => ({ ...latest, items: [...latest.items, item].sort((a, b) => a.id - b.id) }));
+  }
+
   async function setDismissed(item: WeeklyReviewItem, dismissed: boolean, reviewId: number) {
     mutations.current += 1;
+    setError(null);
     try {
       await apiFetch(`${url}/items/${item.id}/${dismissed ? "dismiss" : "restore"}`, { method: "POST" });
-      setUndo(dismissed ? { item, reviewId } : null);
-      setState((current) => {
-        // The list may now be of a newer review: do not put the item in it.
-        if (!current?.latest || current.latest.id !== reviewId) return current;
-        const items = dismissed
-          ? current.latest.items.filter((other) => other.id !== item.id)
-          : [...current.latest.items, item].sort((a, b) => a.id - b.id);
-        return { ...current, latest: { ...current.latest, items } };
-      });
+      setUndo(dismissed ? { item, reviewId, noteId: null, restore: true } : null);
+      if (dismissed) removeItem(item, reviewId);
+      else returnItem(item, reviewId);
     } catch (err) {
       setError(toMessage(err, "Could not change the item."));
     } finally {
@@ -104,8 +140,83 @@ export function WeeklyReviewCard({ bookId }: { bookId: string }) {
     }
   }
 
+  /** Saves a note from the item. The server also dismisses the item. Returns false on a failure. */
+  async function saveNote(item: WeeklyReviewItem, text: string, appliesUntil: string | null, reviewId: number) {
+    mutations.current += 1;
+    setError(null);
+    try {
+      const answer = await apiFetch<{ note: WeeklyReviewNote; dismissedItemId: number | null }>(`${url}/notes`, {
+        method: "POST",
+        body: { text, appliesUntil, itemId: item.id },
+      });
+      setUndo({ item, reviewId, noteId: answer.note.id, restore: answer.dismissedItemId === item.id });
+      removeItem(item, reviewId);
+      return true;
+    } catch (err) {
+      setError(toMessage(err, "Could not save the note."));
+      return false;
+    } finally {
+      void load();
+    }
+  }
+
+  /**
+   * Undo of "Add note": delete the note, then restore the item if the note
+   * request dismissed it. When the delete fails, nothing changed and the Undo
+   * offer stays. When only the restore fails, the note is gone: the error
+   * says so.
+   */
+  async function undoNote(item: WeeklyReviewItem, reviewId: number, noteId: number, restore: boolean) {
+    mutations.current += 1;
+    setError(null);
+    try {
+      try {
+        await apiFetch(`${url}/notes/${noteId}`, { method: "DELETE" });
+      } catch (err) {
+        setError(toMessage(err, "Could not undo the note."));
+        return;
+      }
+      setUndo(null);
+      if (!restore) return;
+      try {
+        await apiFetch(`${url}/items/${item.id}/restore`, { method: "POST" });
+        returnItem(item, reviewId);
+      } catch {
+        setError("The note is deleted, but the item could not be restored.");
+      }
+    } finally {
+      void load();
+    }
+  }
+
+  /** Delete or Keep of a note that may be out of date. Delete asks for a confirmation first. */
+  async function resolveStale(noteId: number, text: string, keep: boolean, reviewId: number) {
+    if (!keep) {
+      const confirmed = await confirm({
+        title: "Delete note?",
+        body: `Delete the note "${text}"? Later reviews do not get it.`,
+        confirmLabel: "Delete note",
+      });
+      if (!confirmed) return;
+    }
+    mutations.current += 1;
+    setError(null);
+    try {
+      await apiFetch(`${url}/notes/${noteId}${keep ? "/keep" : ""}`, { method: keep ? "POST" : "DELETE" });
+      changeLatest(reviewId, (latest) => ({
+        ...latest,
+        staleNotes: latest.staleNotes.filter((note) => note.noteId !== noteId),
+      }));
+    } catch (err) {
+      setError(toMessage(err, keep ? "Could not keep the note." : "Could not delete the note."));
+    } finally {
+      void load();
+    }
+  }
+
   function toggleHidden() {
     writeHidden(bookId, !hidden);
+    setNoteItemId(null);
     setHidden(!hidden);
   }
 
@@ -129,6 +240,16 @@ export function WeeklyReviewCard({ bookId }: { bookId: string }) {
   const range = period ? formatPeriod(period.periodStart, period.periodEnd) : null;
   const checks = latest?.items.filter((item) => item.kind === "check") ?? [];
   const insights = latest?.items.filter((item) => item.kind === "insight") ?? [];
+  const staleNotes = latest?.staleNotes ?? [];
+  const itemProps: { bookId: string } & ItemActions = {
+    bookId,
+    canWrite,
+    noteItemId,
+    onDismiss: (item) => latest && void setDismissed(item, true, latest.id),
+    onOpenNote: (item) => setNoteItemId(item.id),
+    onCloseNote: () => setNoteItemId(null),
+    onSaveNote: async (item, text, appliesUntil) => (latest ? saveNote(item, text, appliesUntil, latest.id) : false),
+  };
 
   return (
     <Card className="mb-6 md:mb-8">
@@ -171,12 +292,36 @@ export function WeeklyReviewCard({ bookId }: { bookId: string }) {
           {latest && checks.length === 0 && insights.length === 0 && (
             <p className="text-fg-secondary">Nothing to check this week.</p>
           )}
-          <ItemGroup heading="Check" items={checks} bookId={bookId} canWrite={canWrite} onDismiss={(item) => latest && void setDismissed(item, true, latest.id)} />
-          <ItemGroup heading="Insights" items={insights} bookId={bookId} canWrite={canWrite} onDismiss={(item) => latest && void setDismissed(item, true, latest.id)} />
+          <ItemGroup heading="Check" items={checks} {...itemProps} />
+          <ItemGroup heading="Insights" items={insights} {...itemProps} />
+          {latest && staleNotes.length > 0 && (
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-tertiary mb-2">These notes may be out of date</h3>
+              <ul className="space-y-3">
+                {staleNotes.map((note) => (
+                  <StaleNoteRow
+                    key={note.noteId}
+                    text={note.text}
+                    reason={note.reason}
+                    canWrite={canWrite}
+                    onResolve={(keep) => void resolveStale(note.noteId, note.text, keep, latest.id)}
+                  />
+                ))}
+              </ul>
+            </div>
+          )}
           {undoItem && (
-            <p className="text-xs text-fg-secondary">
-              Item dismissed.{" "}
-              <button type="button" className="text-fg-accent font-medium" onClick={() => void setDismissed(undoItem.item, false, undoItem.reviewId)}>
+            <p role="status" className="text-xs text-fg-secondary">
+              {undoItem.noteId === null ? "Item dismissed." : "Note saved."}{" "}
+              <button
+                type="button"
+                className="text-fg-accent font-medium"
+                onClick={() =>
+                  void (undoItem.noteId === null
+                    ? setDismissed(undoItem.item, false, undoItem.reviewId)
+                    : undoNote(undoItem.item, undoItem.reviewId, undoItem.noteId, undoItem.restore))
+                }
+              >
                 Undo
               </button>
             </p>
@@ -188,59 +333,151 @@ export function WeeklyReviewCard({ bookId }: { bookId: string }) {
   );
 }
 
+type ItemActions = {
+  canWrite: boolean;
+  noteItemId: number | null;
+  onDismiss: (item: WeeklyReviewItem) => void;
+  onOpenNote: (item: WeeklyReviewItem) => void;
+  onCloseNote: () => void;
+  onSaveNote: (item: WeeklyReviewItem, text: string, appliesUntil: string | null) => Promise<boolean>;
+};
+
 function ItemGroup({
   heading,
   items,
   bookId,
-  canWrite,
-  onDismiss,
-}: {
-  heading: string;
-  items: WeeklyReviewItem[];
-  bookId: string;
-  canWrite: boolean;
-  onDismiss: (item: WeeklyReviewItem) => void;
-}) {
+  ...actions
+}: { heading: string; items: WeeklyReviewItem[]; bookId: string } & ItemActions) {
   if (items.length === 0) return null;
   return (
     <div>
       <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-tertiary mb-2">{heading}</h3>
       <ul className="space-y-3">
         {items.map((item) => (
-          <li key={item.id} className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <p className="font-medium text-fg">{item.title}</p>
-              <p className="text-fg-secondary">{item.detail}</p>
-              <p className="mt-1 flex flex-wrap gap-x-3 text-xs">
-                {item.transactions.map(({ id, accountId }) => (
-                  <Link
-                    key={id}
-                    href={`/b/${bookId}/transactions?${accountId === null ? "" : `accountId=${accountId}&`}highlight=${id}`}
-                    className="text-fg-accent"
-                  >
-                    Transaction {id}
-                  </Link>
-                ))}
-                {item.recurringRuleId !== null && (
-                  <Link href={`/b/${bookId}/recurring/${item.recurringRuleId}`} className="text-fg-accent">
-                    Recurring rule
-                  </Link>
-                )}
-              </p>
-            </div>
-            {canWrite && (
-              <button
-                type="button"
-                aria-label={`Dismiss ${item.title}`}
-                className="text-xs text-fg-tertiary hover:text-fg"
-                onClick={() => onDismiss(item)}
-              >
-                Dismiss
-              </button>
-            )}
-          </li>
+          <ItemRow key={item.id} item={item} bookId={bookId} {...actions} />
         ))}
       </ul>
     </div>
+  );
+}
+
+function ItemRow({
+  item,
+  bookId,
+  canWrite,
+  noteItemId,
+  onDismiss,
+  onOpenNote,
+  onCloseNote,
+  onSaveNote,
+}: { item: WeeklyReviewItem; bookId: string } & ItemActions) {
+  const formId = useId();
+  const addNote = useRef<HTMLButtonElement>(null);
+  const noteOpen = noteItemId === item.id;
+
+  function closeNote() {
+    onCloseNote();
+    addNote.current?.focus();
+  }
+
+  return (
+    <li>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="font-medium text-fg">{item.title}</p>
+          <p className="text-fg-secondary">{item.detail}</p>
+          <p className="mt-1 flex flex-wrap gap-x-3 text-xs">
+            {item.transactions.map(({ id, accountId }) => (
+              <Link
+                key={id}
+                href={`/b/${bookId}/transactions?${accountId === null ? "" : `accountId=${accountId}&`}highlight=${id}`}
+                className="text-fg-accent"
+              >
+                Transaction {id}
+              </Link>
+            ))}
+            {item.recurringRuleId !== null && (
+              <Link href={`/b/${bookId}/recurring/${item.recurringRuleId}`} className="text-fg-accent">
+                Recurring rule
+              </Link>
+            )}
+          </p>
+        </div>
+        {canWrite && (
+          <div className="flex shrink-0 gap-3 whitespace-nowrap">
+            <button
+              ref={addNote}
+              type="button"
+              aria-label={`Add note to ${item.title}`}
+              aria-expanded={noteOpen}
+              aria-controls={noteOpen ? formId : undefined}
+              className="text-xs text-fg-tertiary hover:text-fg"
+              onClick={() => (noteOpen ? closeNote() : onOpenNote(item))}
+            >
+              Add note
+            </button>
+            <button
+              type="button"
+              aria-label={`Dismiss ${item.title}`}
+              className="text-xs text-fg-tertiary hover:text-fg"
+              onClick={() => onDismiss(item)}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+      </div>
+      {canWrite && noteOpen && (
+        <WeeklyReviewNoteForm
+          id={formId}
+          label={`Note on ${item.title}`}
+          onSave={(text, appliesUntil) => onSaveNote(item, text, appliesUntil)}
+          onCancel={closeNote}
+        />
+      )}
+    </li>
+  );
+}
+
+/** A note that the review thinks is out of date. Each button is described by the text of the note. */
+function StaleNoteRow({
+  text,
+  reason,
+  canWrite,
+  onResolve,
+}: {
+  text: string;
+  reason: string;
+  canWrite: boolean;
+  onResolve: (keep: boolean) => void;
+}) {
+  const textId = useId();
+  return (
+    <li className="flex items-start justify-between gap-3">
+      <div className="min-w-0">
+        <p id={textId} className="text-fg">{text}</p>
+        <p className="text-fg-secondary">{reason}</p>
+      </div>
+      {canWrite && (
+        <div className="flex shrink-0 gap-3 whitespace-nowrap">
+          <button
+            type="button"
+            aria-describedby={textId}
+            className="text-xs text-fg-tertiary hover:text-fg"
+            onClick={() => onResolve(false)}
+          >
+            Delete
+          </button>
+          <button
+            type="button"
+            aria-describedby={textId}
+            className="text-xs text-fg-tertiary hover:text-fg"
+            onClick={() => onResolve(true)}
+          >
+            Keep
+          </button>
+        </div>
+      )}
+    </li>
   );
 }

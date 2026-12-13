@@ -21,6 +21,7 @@
 
 mod call;
 mod http;
+mod schema;
 mod tools;
 pub(crate) mod webmcp;
 
@@ -59,7 +60,7 @@ pub(crate) const PATH: &str = "/api/mcp";
 /// input schema.
 struct Registry {
     tools: Vec<Tool>,
-    validators: HashMap<String, jsonschema::Validator>,
+    validators: HashMap<String, schema::Schema>,
     /// The top-level property names of each input schema.
     properties: HashMap<String, Vec<String>>,
 }
@@ -77,9 +78,7 @@ fn registry() -> &'static Registry {
             if !tools::IMPLEMENTED.contains(&name.as_str()) {
                 continue;
             }
-            let validator = jsonschema::options()
-                .should_validate_formats(true)
-                .build(&entry["inputSchema"])
+            let validator = schema::Schema::compile(&entry["inputSchema"])
                 .unwrap_or_else(|cause| panic!("input schema of {name}: {cause}"));
             let keys = entry["inputSchema"]["properties"]
                 .as_object()
@@ -151,6 +150,16 @@ const ZOD_MESSAGES: &[(&str, &str, &str)] = &[
     ),
     ("reconcile_plaid_transaction", "/action", "Invalid action"),
     (
+        "create_recurring_rule",
+        "/interval",
+        crate::recurring_input::INTERVAL_BELOW_ONE,
+    ),
+    (
+        "update_recurring_rule",
+        "/interval",
+        crate::recurring_input::INTERVAL_BELOW_ONE,
+    ),
+    (
         "list_pending_plaid_transactions",
         "/accountId",
         "Invalid accountId",
@@ -177,6 +186,24 @@ fn zod_message(tool: &str, path: &str) -> Option<&'static str> {
         .map(|(_, _, message)| *message)
 }
 
+/// The failures of a tool's arguments, as `path: message`, with the zod
+/// message in place of the schema message where `ZOD_MESSAGES` gives one.
+fn argument_problems(name: &str, schema: &schema::Schema, arguments: &Value) -> Vec<String> {
+    schema
+        .check(arguments)
+        .into_iter()
+        .map(|problem| {
+            if problem.path.is_empty() {
+                problem.message
+            } else if let Some(message) = zod_message(name, &problem.path) {
+                format!("{}: {message}", problem.path)
+            } else {
+                format!("{}: {}", problem.path, problem.message)
+            }
+        })
+        .collect()
+}
+
 /// Validates a tool's arguments as the TypeScript SDK and zod do, then runs
 /// the tool as `caller`. The HTTP transport and WebMCP both call this.
 pub(crate) async fn call_tool(
@@ -192,27 +219,7 @@ pub(crate) async fn call_tool(
     if let Some(refused) = tools::precheck(name, &arguments) {
         return refused;
     }
-    let value = Value::Object(arguments.clone());
-    let problems: Vec<String> = validator
-        .iter_errors(&value)
-        .map(|problem| {
-            let mut path = problem.instance_path().to_string();
-            // A missing property is a failure of that property, as zod
-            // reports it.
-            if let jsonschema::error::ValidationErrorKind::Required { property } = problem.kind()
-                && let Some(property) = property.as_str()
-            {
-                path = format!("{path}/{property}");
-            }
-            if path.is_empty() {
-                problem.to_string()
-            } else if let Some(message) = zod_message(name, &path) {
-                format!("{path}: {message}")
-            } else {
-                format!("{path}: {problem}")
-            }
-        })
-        .collect();
+    let problems = argument_problems(name, validator, &Value::Object(arguments.clone()));
     if !problems.is_empty() {
         return call::invalid_arguments(name, &problems);
     }

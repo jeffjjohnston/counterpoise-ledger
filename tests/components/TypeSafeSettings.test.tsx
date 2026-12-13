@@ -24,7 +24,7 @@ describe("TypeSafe Settings", () => {
     const text = (await screen.findByText(/^Sends merchant descriptions/))
       .textContent!.replace(/\s+/g, " ");
     expect(text).toContain(
-      "Sends merchant descriptions, amounts, dates, candidate payee names and income and expense account names to Cloudflare Workers AI (the Clef model) to suggest an existing transaction or a new one. You confirm every change.",
+      "Sends merchant descriptions, amounts, dates, candidate payee names and income and expense account names to Cloudflare Workers AI (the Clef 2 model) to suggest an existing transaction or a new one. You confirm every change.",
     );
   });
 

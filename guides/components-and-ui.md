@@ -26,20 +26,25 @@ it to the build.
 
 ## UI Component Library
 Located in `/components/ui/`:
-- `Button.tsx`, `Input.tsx`, `Select.tsx`, `Tabs.tsx` - Form controls
-- `Modal.tsx` - Dialog container: `role="dialog"`, `aria-modal`, the title as its label, focus on its first field (or on the dialog with `initialFocus="dialog"`), Tab kept inside, focus back to the opener on close. With `confirmDiscard`, Escape, the backdrop and ✕ ask "Discard changes?" once a field changed, a custom control reported a pick (`useMarkModalTouched()`), or a button in the body was clicked (mark a button that changes nothing `data-modal-neutral`). While any Modal is open, keyboard shortcuts stand down except those with `inModal: true` (`isModalOpen()`)
+- `Button.tsx`, `Input.tsx`, `Select.tsx`, `Tabs.tsx` - Form controls. Each form control has an accessible name: give `Input`, `Select`, `Textarea` and the autocompletes a `label`, with `labelHidden` when a visible text (a column name, a group title) already names the control for sighted users. A placeholder is not a name. In a row of a list or table, put the row in the name ("Debit, line 2", "New price for VTI"). Do not give a control a fixed `id`: `Input`, `Select` and `Textarea` make their own, and the register keeps two transaction forms mounted (the quick-entry row and the edit modal), where two equal ids make a label point to the wrong field
+- **A row that opens on a click also has a button.** A click handler on a row, with no control in it, is a mouse-only path. Put a real `<button>` in the row (with `aria-expanded` when it opens and closes a group, or an `aria-label` that has the row in it, such as "Edit price of Dec 7, 2026"), keep the row click as a pointer shortcut, and stop the click of the button from reaching the row. A control that shows only on hover must also show when it has the focus and where the device cannot hover, and must not take a pointer event while it is invisible: `ReportTable.tsx`, the price and stock split rows of the security page, and the Inactive checkbox of the Chart of Accounts are the examples
+- **Each page sets its document title.** A page calls `usePageTitle(name)` from `/hooks/usePageTitle.ts` with the same name as its main heading; the title is then "name | book | Counterpoise". A page that waits for the name (an account, a payee) gives `undefined` until it has one. The book layout puts the book name into `lib/page-title.ts`, which imports nothing, because the login page is in the first chunk. A test fails for a page without the call
+- **Do not remove an outline.** A focus ring that is a box-shadow keeps a transparent outline (`outline: 2px solid transparent`, or the Tailwind utility that the primitives use): forced colors mode removes the box-shadow and paints the outline
+- `Modal.tsx` - Native `<dialog>` opened with `showModal()`, the title as its label, focus on its first field (or on the dialog with `initialFocus="dialog"`), Tab kept inside, focus back to the opener on close. With `confirmDiscard`, Escape, the backdrop and ✕ ask "Discard changes?" once a field changed, a custom control reported a pick (`useMarkModalTouched()`), or a button in the body was clicked (mark a button that changes nothing `data-modal-neutral`). The backdrop closes only on a press that starts and ends on it (`useBackdropDismiss.ts`): a drag that selects text in a field and ends on the backdrop does not close. A new overlay with a backdrop uses that hook, not a bare `onClick` target test. Escape closes the modal only when no control in it used the key: a control that closes its own list, calendar or panel on Escape calls `preventDefault()`, and the modal reads `defaultPrevented`; it also ignores the Escape that cancels an IME composition. While any Modal is open, keyboard shortcuts stand down except those with `inModal: true` (`isModalOpen()`)
+- `Drawer.tsx` - A panel that slides in from a side on the phone layout (the mobile menu, the accounts list of the register). It is a native `<dialog>` opened with `showModal()`: the browser makes the page inert, keeps Tab in the panel, closes on Escape and gives the focus back to the opener. The keyboard shortcuts stand down while one is open (`isDrawerOpen()`). Give it a `label` and a `closeLabel`. The `<dialog>` element stays mounted while closed, because `close()` gives the focus back only for a dialog that is in the document. Close the drawer when the layout leaves the phone range; do not hide it with a breakpoint class, or the page stays inert behind a dialog that nobody can see. jsdom has no `showModal()`: `tests/setup-dom.ts` has a stand-in, and the inert page and the Tab trap need a real browser to check
 - `Card.tsx` - Card layout
-- `Toast.tsx` - Notification toasts. A failure that the user did not see happen (a row change that reverts, a "load more") gets `toast.error(toMessage(error, "Failed to ..."))`, not only `console.error`; a delete gets `toast.success`. `toast.success(message, { label, onAction })` adds a button and keeps the toast 8 s; a transaction delete uses it for Undo (`useTransactionUndo`, which posts `recreateBody()` of the deleted transaction: a new ID, no Plaid link)
+- `Toast.tsx` - Error notifications stay until dismissed. Hovering or focusing a timed notification pauses dismissal. The notification stack moves inside an open dialog. A failure that the user did not see happen (a row change that reverts, a "load more") gets `toast.error(toMessage(error, "Failed to ..."))`, not only `console.error`; a delete gets `toast.success`. `toast.success(message, { label, onAction })` adds a button and keeps the toast 8 s; a transaction delete uses it for Undo (`useTransactionUndo`, which posts `recreateBody()` of the deleted transaction: a new ID, no Plaid link)
 - `ConfirmProvider.tsx` - `const confirm = useConfirm(); if (!(await confirm({ title, body, confirmLabel }))) return;`. It opens `ConfirmModal` above any open Modal. Do not use `window.confirm`: it ignores the theme and cannot format what it is about to destroy. Outside the provider (a component test that renders bare) it falls back to `window.confirm`, so such a test can stub that; an e2e test clicks the button in the dialog by its title
 - `DateRangeFilter.tsx` - Date range filtering
-- `DateInput.tsx` - Date input field
+- `DateInput.tsx` - Date input field. Its calendar opens above the field when the space below is too small (`lib/dropdown-placement.ts`)
 - `Skeleton.tsx` - Loading skeleton placeholders
 - `EmptyState.tsx` - Empty state displays
 - `Textarea.tsx` - Multi-line text input
+- `FieldError.tsx` - The error state of `Input`, `Select` and `Textarea` (see [Errors in forms](#errors-in-forms)) and `ErrorMark`, the icon and the hidden words "Error:" that mark an error message without color
 - `AccountAutocomplete.tsx` - Account selection with type-ahead search
 - `PayeeAutocomplete.tsx` - Payee selection with search
 - `SecurityAutocomplete.tsx` - Security selection with search
-- `useCombobox.ts` - The keyboard, focus and ARIA of the three autocompletes: the input is a `combobox` that names the highlighted option with `aria-activedescendant`; the options are `role="option"` with `tabIndex={-1}`, so Tab goes to the next field and a press on an option keeps the focus in the input; the highlighted option scrolls into view; a blur closes the list after 200 ms unless the focus comes back. A test finds an option with `getByRole("option", { name })` and the field with `getByRole("combobox")` or its label (the list is "<label> options"). A new autocomplete uses this hook
+- `useCombobox.ts` - The keyboard, focus and ARIA of the three autocompletes: the input is a `combobox` that names the highlighted option with `aria-activedescendant`; the options are `role="option"` with `tabIndex={-1}`, so Tab goes to the next field and a press on an option keeps the focus in the input; the highlighted option scrolls into view; a blur closes the list after 200 ms unless the focus comes back. The list opens above the input when the space below, to the screen edge or to the edge of a scroll container such as the modal body, is too small (`measureDropdown()` in `lib/dropdown-placement.ts`); the component reads `combobox.placement` for its classes, and no caller chooses the side. A test finds an option with `getByRole("option", { name })` and the field with `getByRole("combobox")` or its label (the list is "<label> options"). A new autocomplete uses this hook
 - `CategoryIcon.tsx` - Renders a resolved category icon in a fixed-width box; the only component that knows an icon is an emoji
 
 ## Feature Components
@@ -61,6 +66,43 @@ Organized by domain:
 - `/components/ReportIssueModal.tsx` - In-app issue reporting (writes to the `issue_reports` table, which is read when triaging reports)
 - `/components/transactions/PlaidBanner.tsx` - Banner shown on transactions linked to a Plaid reconciliation row
 
+## Errors in forms
+
+A user who cannot see the color red, and a screen reader user, must also get
+each error. These rules apply:
+
+- **A field error is linked to its field.** Give `error` to `Input`, `Select`
+  or `Textarea`. The primitive gives the message an id from `useId()`, sets
+  `aria-invalid` on the control, and adds the id after the caller's
+  `aria-describedby` (it does not replace it: the Amount field of the
+  register names its range hint there). The message starts with `ErrorMark`.
+  A field that is wrong but has no message of its own (the message is in a
+  toast or in the form's error block) gets `aria-invalid` from the caller;
+  the primitive then shows the error border. Remove the mark when the user
+  changes the field.
+- **A failed check moves the focus to the field.** A toast goes away, and the
+  focus stays on the submit button. So the transaction form keeps its toast,
+  and also moves the focus to the field that the check names (From, To,
+  Amount, or line 1 of a journal entry that does not balance) and marks it
+  invalid until its next change: `buildSimpleEntry()` returns the `field`
+  with the message. `AccountAutocomplete` takes `invalid` and a `ref`, and
+  `SplitEditor` takes `invalid` and `firstAmountRef` for this. The fields
+  are disabled while a submit runs, so the focus moves in an effect after
+  `saving` is false, as the focus after a save does. A check of the
+  investment entry gives a toast only: it names no single field.
+
+- **A form error is an alert.** The error of a submit, a load or a panel
+  goes in `FormError` (`components/ui/FormError.tsx`): a `role="alert"`
+  that mounts with its message, with `ErrorMark`. Clear the message when
+  the next submit starts, so that the same message mounts again and a screen
+  reader says it again. `useFormError()` holds the message, and with
+  `show(message, field)` it also marks the field that a check names,
+  links it to the alert in `aria-describedby`, and moves the focus to it;
+  `changed(field)` removes the mark. The sign-in, registration, password,
+  username, API key, connected apps, price edit and reconciliation errors
+  use it. `RenamePayeeDialog` and the settings of the book features have
+  their own `role="alert"` text.
+
 ## The register keyboard
 
 The register's desktop table is one tab stop: the row that last had the focus,
@@ -72,6 +114,22 @@ back to the row. A row ignores a key with Cmd, Ctrl or Alt, and a key that a
 page shortcut took (`defaultPrevented`, such as the R of "g r"). The editor of
 a Simple transaction can change to Journal; no other mode change is allowed in
 an edit, because it could drop splits.
+
+A row has `scroll-mt-11`, because the sticky header covers the top of the
+scroll area: without the margin, Up puts the focused row behind the header.
+If the header gets taller, the margin must grow with it.
+
+## Key handlers and IME composition
+
+A `keydown` handler on a text field that acts on Enter, Escape or an arrow key
+must first call `isImeComposing()` from `lib/ime.ts`. A user who types
+Japanese, Chinese or Korean confirms a candidate with Enter, and that Enter
+must not save, select or submit. `isComposing` alone is not sufficient: Safari
+reports it as false on the confirming Enter, so the helper also reads key code
+229. A handler in a form calls `preventDefault()` on that Enter, so that the
+form does not submit. A shortcut with a modifier (Cmd+Enter, Alt+Enter) needs
+no check. `useCombobox`, `NewExpenseSubflow`, `SplitEditor`, `PriceEntryPill`
+and `DateInput` have the check.
 
 ### Register rendering
 
@@ -110,7 +168,20 @@ the report builder its whole config. The register also keeps, per book,
 account and filter set, the rows it loaded and its scroll offset in
 sessionStorage (`registerView:*`, `useTransactionsPageData`): Back, a
 reload or a return to an account loads that many rows (at most 500) and
-scrolls back. A highlight link (`?highlight=`) scrolls to its row instead. A component test of such a page mocks
+scrolls back. The hook scrolls in a layout effect after the commit that shows
+the rows. Do not move this step to an animation frame: a frame can come before
+that commit, while the page still shows its loading state, and the offset is
+then lost. At `pagehide` the page saves the offset of the
+register element itself, because the scroll event of the last scroll can come
+after `pagehide`. A highlight link (`?highlight=`) scrolls to its row instead. The
+register asks for its rows with `registerAccountId`: the server adds the cash
+account of an investment account, so the request starts with the account list
+and does not wait for it. Do not make that request depend on the account list
+again; on a slow connection that costs one more round trip. The register and
+the book providers get their request URLs from `lib/first-requests.ts`,
+because the route loader starts the same requests early
+([architecture.md](architecture.md)). Do not build one of those URLs in
+place: a different text gets no early answer. A component test of such a page mocks
 the router with `memoryLocation()` from `tests/helpers/navigation.tsx`.
 ## Shared calculations in the browser
 
@@ -123,8 +194,8 @@ return directly from their stored value; floating dates send only their date
 and floating flag to WASM. Currency and investment values that cannot be
 represented by Rust `i64` use the pure TypeScript format or arithmetic helper,
 so editing an amount never throws during render.
-The WASM binary is encoded in the client chunk and instantiated synchronously
-when the module loads, before the first component renders. Amount fields can
+The book loader starts streaming a hashed WASM file. Initialization finishes
+before the first component that imports the core renders. Amount fields can
 therefore validate each keystroke without waiting for a network request. The
 Rust server links the same `ledger-core` crate, so the browser and the API
 calculate with one implementation.

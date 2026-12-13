@@ -62,7 +62,7 @@ describe("KeyboardShortcutOverlay", () => {
 
     fireEvent.click(screen.getByText("Open shortcuts"));
 
-    expect(screen.getByText("Keyboard Shortcuts")).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Keyboard Shortcuts" })).toHaveFocus();
   });
 
   it("renders shortcut descriptions from context", () => {
@@ -159,7 +159,7 @@ describe("KeyboardShortcutOverlay", () => {
     fireEvent.click(screen.getByText("Open shortcuts"));
     expect(screen.getByText("Keyboard Shortcuts")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close dialog" }));
 
     expect(screen.queryByText("Keyboard Shortcuts")).not.toBeInTheDocument();
   });

@@ -62,10 +62,11 @@ describe("PriceHistoryEditForm", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
-    await waitFor(() => {
-      expect(
-        screen.getByText("Please enter a valid price greater than zero")
-      ).toBeInTheDocument();
-    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Please enter a valid price greater than zero"
+    );
+    const price = screen.getByLabelText("Price");
+    expect(price).toHaveAttribute("aria-invalid", "true");
+    expect(document.activeElement).toBe(price);
   });
 });

@@ -12,6 +12,20 @@ describe("MenuButton", () => {
     expect(trigger).toHaveAttribute("aria-expanded", "false");
   });
 
+  it("moves focus past disabled items and back to the trigger", () => {
+    render(<MenuButton items={["First", "Locked", "Last"].map(label => ({
+      label, disabled: label === "Locked", onSelect: vi.fn(),
+    }))} />);
+    const trigger = screen.getByRole("button");
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    const first = screen.getByText("First");
+    expect(first).toHaveFocus();
+    fireEvent.keyDown(first, { key: "ArrowDown" });
+    expect(screen.getByText("Last")).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(trigger).toHaveFocus();
+  });
+
   it("opens on click and runs the selected item, then closes", () => {
     const onSelect = vi.fn();
     render(<MenuButton items={[{ label: "Reset", onSelect }]} />);

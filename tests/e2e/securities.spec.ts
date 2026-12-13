@@ -143,8 +143,8 @@ test.describe("securities", () => {
     await page.getByRole("link", { name: "Vanguard Total Stock Market" }).click();
     await expect(page).toHaveURL(new RegExp(`/b/${bookId}/securities/\\d+`));
 
-    // Price History tab is active by default (rendered as a button)
-    await expect(page.getByRole("button", { name: "Price History" })).toBeVisible();
+    // Price History tab is active by default
+    await expect(page.getByRole("tab", { name: "Price History" })).toBeVisible();
 
     // Seed data has one price entry — $250.00 (in the price history table cell)
     await expect(page.getByRole("cell", { name: "$250.00" })).toBeVisible();
@@ -180,8 +180,8 @@ test.describe("securities", () => {
     await page.getByRole("link", { name: "Vanguard Total Stock Market" }).click();
     await expect(page).toHaveURL(new RegExp(`/b/${bookId}/securities/\\d+`));
 
-    // Switch to Transactions tab (rendered as a button)
-    await page.getByRole("button", { name: "Transactions" }).click();
+    // Switch to Transactions tab
+    await page.getByRole("tab", { name: "Transactions" }).click();
 
     // Seed data has a Buy transaction for VTI
     await expect(page.getByText("Buy")).toBeVisible();

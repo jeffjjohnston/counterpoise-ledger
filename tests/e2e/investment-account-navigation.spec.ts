@@ -34,7 +34,7 @@ test.describe("investment account navigation - no flickering", () => {
     expect(isStillInDocument).toBe(true);
   });
 
-  test("positions section shows stale data instead of loading skeleton when switching between investment accounts", async ({
+  test("reserves space without showing the previous account’s holdings", async ({
     page,
   }) => {
     await page.goto("/b/1/transactions");
@@ -48,28 +48,21 @@ test.describe("investment account navigation - no flickering", () => {
       page.getByTestId("investment-positions-loading")
     ).not.toBeVisible({ timeout: 10000 });
 
-    // Block positions requests so loading state is sustained
-    await page.route("**/investments/positions**", () => {
-      // Intentionally never resolved — keeps positionsLoading=true
+    const section = page.getByTestId("investment-positions-section");
+    await expect(section.getByText("Vanguard Total Stock Market")).toBeVisible();
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/investments/positions**", async route => {
+      await pending;
+      await route.continue();
     });
-
-    // Wait for the blocked request to be intercepted (proves the fetch effect ran
-    // and setPositionsLoading(true) has been called)
-    const blockedRequest = page.waitForRequest("**/investments/positions**");
-
-    // Navigate to second investment account
+    const requested = page.waitForRequest("**/investments/positions**");
     await page.getByRole("link", { name: "Retirement" }).click();
-    await blockedRequest;
-
-    // With stale-while-revalidate, the loading skeleton must NOT appear because
-    // positions from the previous account are still displayed
-    await expect(
-      page.getByTestId("investment-positions-loading")
-    ).not.toBeVisible();
-    await expect(
-      page.getByTestId("investment-positions-section")
-    ).toBeVisible();
-
-    await page.unroute("**/investments/positions**");
+    await requested;
+    const skeleton = page.getByTestId("investment-positions-loading");
+    await expect(skeleton).toBeVisible();
+    await expect(section.getByText("Vanguard Total Stock Market")).toHaveCount(0);
+    release();
+    await expect(skeleton).toBeHidden();
   });
 });

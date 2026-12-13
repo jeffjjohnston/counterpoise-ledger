@@ -306,6 +306,19 @@ unit test fails when it differs from the manifest.
   server validates the arguments against the schema before a handler runs,
   with the `MCP error -32602: Input validation error: ...` prefix of the MCP
   SDK.
+- **Schema check:** `mcp/schema.rs` does the check, not a JSON Schema
+  library. It supports only the draft-07 keywords that the manifest uses:
+  `type`, `properties`, `required`, `items` (one schema), `minItems`, `enum`
+  (strings), `minimum`, `exclusiveMinimum`, `maximum`, `minLength`,
+  `pattern`, `format` (`date` and `date-time`) and `anyOf`; it ignores
+  `description`, `default` and `$schema`. `Schema::compile` refuses any other
+  keyword, type or format, so the server stops at startup and
+  `every_manifest_schema_compiles` fails in CI. A new keyword therefore needs
+  code and a test in `schema.rs` first. The messages have the words of the
+  `jsonschema` crate, which did this check before. When the crate was
+  removed, a comparison on 21,273 generated arguments for all 64 tools gave
+  the same problems, messages and order. The crate brought 23 crates to the
+  server and 1.4 MB to the Worker wasm.
 - **Handlers:** a tool checks the key and the book role itself, then sends its
   requests through the Rust router in the same process, with the caller's
   bearer header (or, for WebMCP, the session cookie). The routes validate and
@@ -554,7 +567,7 @@ open book. The Rust server serves its endpoint from the same registry as
 - `reconcile_plaid_transaction` — Resolve one staged bank transaction: match it to an existing transaction, match and rewrite that transaction's amount, create a new transaction from it, ignore it, keep what you already have, or unlink an already-resolved row (which also un-reconciles its transaction unless another bank row still matches it). Linking a row that is already linked is refused. The state of the row decides which actions apply: see the transition table in [plaid-sync.md](plaid-sync.md#transition-table)
 
 **Weekly review** (require `bookId`):
-- `get_weekly_review` — The newest weekly review of a book: its summary, the items that are not dismissed, whether the server is configured and the book opted in, a running review, and the newest failure. It cannot start a review: that is a paid AI call that the user starts in the app
+- `get_weekly_review` — The newest weekly review of a book: its summary, the items that are not dismissed, whether the server is configured and the book opted in, a running review, the newest failure, and the owner's notes (`notes`). It cannot start a review: that is a paid AI call that the user starts in the app
 
 ## Changing a Tool
 
@@ -564,7 +577,9 @@ open book. The Rust server serves its endpoint from the same registry as
 2. Change the handler in `rust-api/server/src/mcp/tools/`. A new tool also
    needs its dispatch arm and its name in `IMPLEMENTED` in `tools/mod.rs`.
 3. Where the schema cannot hold a rule (a trim, a coercion, a custom
-   message), add it to `prepare()`, `precheck()` or `ZOD_MESSAGES`.
+   message), add it to `prepare()`, `precheck()` or `ZOD_MESSAGES`. A schema
+   keyword that `mcp/schema.rs` does not support stops the server: add it
+   there first, with a test.
 4. Add the tool to `EXPECTED_ANNOTATIONS` in `tests/mcp/annotations.test.ts`,
    to `ROUTE_TOOLS` or `TOOLS_WITHOUT_ROUTES` in `tests/mcp/route-coverage.ts`,
    and to `WEB_EXCLUDED_TOOLS` in `mcp/webmcp.rs` when the browser must not

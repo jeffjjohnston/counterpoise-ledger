@@ -9,8 +9,17 @@ describe("Tabs", () => {
     { id: "three", label: "Tab Three", content: <div>Content Three</div> },
   ];
 
+  it("wraps left from the first tab and activates the focused tab", () => {
+    const change = vi.fn();
+    render(<Tabs tabs={tabs} activeTab="one" onTabChange={change} />);
+    fireEvent.keyDown(screen.getByRole("tab", { selected: true }), { key: "ArrowLeft" });
+    expect(screen.getByText("Tab Three")).toHaveFocus();
+    expect(change).toHaveBeenCalledWith("three");
+  });
+
   it("renders all tab labels", () => {
     render(<Tabs tabs={tabs} activeTab="one" onTabChange={vi.fn()} />);
+    expect(screen.getByRole("tab", { selected: true })).toHaveTextContent("Tab One");
     expect(screen.getByText("Tab One")).toBeInTheDocument();
     expect(screen.getByText("Tab Two")).toBeInTheDocument();
     expect(screen.getByText("Tab Three")).toBeInTheDocument();

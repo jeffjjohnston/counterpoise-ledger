@@ -15,6 +15,7 @@ import { computeNetWorth, effectiveBalance } from "@/lib/net-worth";
 import { apiGet } from "@/lib/api-client";
 import type { AccountWithBalance, TransactionWithSplits } from "@/types";
 import type { AccountMarketValue } from "@/lib/investments";
+import { usePageTitle } from "@/hooks/usePageTitle";
 
 // The tables whose rows the dashboard shows: the accounts and their balances
 // (the splits), the recent transactions with their payees, and the market
@@ -52,6 +53,7 @@ function registerHref(bookId: string, transaction: TransactionWithSplits): strin
 }
 
 export default function HomePage() {
+  usePageTitle("Dashboard");
   const bookId = useBookId();
   const loadDashboard = useCallback(async (): Promise<DashboardData> => {
     const today = toDateString(new Date());

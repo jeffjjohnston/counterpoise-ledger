@@ -37,7 +37,9 @@ test.describe("book management", () => {
 
     await page.getByLabel("Book name").clear();
     await page.getByLabel("Book name").fill(updatedName);
-    await page.getByRole("button", { name: "Rename" }).click();
+    // Exact: the book menu button now has the book name in its accessible
+    // name, and this book is "Book To Rename".
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
     await expect(page.getByRole("heading", { name: `This book: ${updatedName}` })).toBeVisible();
 
     await page.goto("/");

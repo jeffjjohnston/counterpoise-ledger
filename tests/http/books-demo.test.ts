@@ -88,7 +88,7 @@ describe("demo book HTTP parity", () => {
     expect((await client.anonymous("/api/books/demo", { method: "POST" })).status).toBe(401);
     // A cookie gets past the Node proxy, so the handler itself refuses it.
     const expired = await client.anonymous("/api/books/demo", {
-      method: "POST", headers: { cookie: "counterpoise_session=expired" },
+      method: "POST", headers: { cookie: "__Host-counterpoise_session=expired" },
     });
     expect(expired.status).toBe(401);
     await expect(expired.json()).resolves.toEqual({ error: "Not authenticated" });

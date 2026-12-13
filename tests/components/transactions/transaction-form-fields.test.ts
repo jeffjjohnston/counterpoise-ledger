@@ -303,12 +303,15 @@ describe("buildSimpleEntry", () => {
   });
 
   it("asks for both accounts before it looks at the amount", () => {
-    expect(buildSimpleEntry("bad", null, 4)).toEqual({ error: "Please select both accounts" });
-    expect(buildSimpleEntry("bad", 3, null)).toEqual({ error: "Please select both accounts" });
+    // The field is the first empty account, which the form then focuses.
+    expect(buildSimpleEntry("bad", null, 4)).toEqual({ error: "Please select both accounts", field: "from" });
+    expect(buildSimpleEntry("bad", null, null)).toEqual({ error: "Please select both accounts", field: "from" });
+    expect(buildSimpleEntry("bad", 3, null)).toEqual({ error: "Please select both accounts", field: "to" });
   });
 
   it("refuses a zero amount", () => {
-    expect(buildSimpleEntry("0", 3, 4)).toEqual({ error: "Please enter an amount" });
+    expect(buildSimpleEntry("0", 3, 4)).toEqual({ error: "Please enter an amount", field: "amount" });
+    expect(buildSimpleEntry("12+", 3, 4)).toEqual({ error: "Please enter a valid amount", field: "amount" });
   });
 
   it("refuses the same account in From and To", () => {
@@ -316,6 +319,7 @@ describe("buildSimpleEntry", () => {
     // same message.
     expect(buildSimpleEntry("12.34", 3, 3)).toEqual({
       error: "From and To must be different accounts.",
+      field: "to",
     });
   });
 });

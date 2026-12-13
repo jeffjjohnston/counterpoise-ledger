@@ -1,9 +1,11 @@
 //! What a weekly review sends to Claude. `load` reads it from the book in
 //! one read transaction. `document` makes the JSON document. Every name and
-//! memo passes `redact_text`, as the text that goes to TypeSafe does.
+//! memo passes `redact_text`, as the text that goes to TypeSafe does. The
+//! text of a note, and the title and payees of its alert, pass
+//! `redact_unbounded`.
 
-use crate::typesafe_questions::redact_text;
-use chrono::Datelike;
+use crate::typesafe_questions::{redact_text, redact_unbounded};
+use chrono::{Datelike, NaiveDateTime};
 use ledger_db::{
     Database, Sql,
     sql::EFFECTIVE_DATE,
@@ -70,6 +72,7 @@ pub(crate) struct RuleRow {
     pub(crate) frequency: String,
     pub(crate) interval: i64,
     pub(crate) next_date: String,
+    pub(crate) business_days_only: bool,
 }
 
 #[derive(Debug, Clone, ledger_db::store::FromRow)]
@@ -77,6 +80,19 @@ pub(crate) struct TemplateRow {
     pub(crate) recurring_rule_id: i64,
     pub(crate) account_id: i64,
     pub(crate) amount: i64,
+}
+
+/// An owner note that applies to this review.
+#[derive(Debug, Clone, ledger_db::store::FromRow)]
+pub(crate) struct NoteRow {
+    pub(crate) id: i64,
+    pub(crate) text: String,
+    pub(crate) applies_until: Option<String>,
+    /// JSON: the alert that the note came from, or NULL.
+    pub(crate) source: Option<String>,
+    /// UTC: the time of the last edit (the time of creation for a note
+    /// that has no edit).
+    pub(crate) updated_at: NaiveDateTime,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -92,6 +108,7 @@ pub(crate) struct ReviewInput {
     pub(crate) account_history: Vec<HistoryRow>,
     pub(crate) rules: Vec<RuleRow>,
     pub(crate) templates: Vec<TemplateRow>,
+    pub(crate) notes: Vec<NoteRow>,
 }
 
 /// Reads the data of one review. The history covers the 13 calendar months
@@ -177,7 +194,8 @@ fn load_in(
     let account_history: Vec<HistoryRow> = tx.query(&history("", "a.name"), &window)?;
 
     let rules: Vec<RuleRow> = tx.query(
-        "SELECT r.id, r.name, p.name AS payee, r.frequency, r.\"interval\" AS interval, r.next_date
+        "SELECT r.id, r.name, p.name AS payee, r.frequency, r.\"interval\" AS interval, r.next_date,
+                r.business_days_only
          FROM recurring_rules r LEFT JOIN payees p ON p.id = r.payee_id
          WHERE r.book_id = ?1 AND r.is_active = 1 ORDER BY r.id",
         &params![book_id],
@@ -188,6 +206,16 @@ fn load_in(
          JOIN recurring_rules r ON r.id = s.recurring_rule_id AND r.book_id = s.book_id
          WHERE s.book_id = ?1 AND r.is_active = 1 ORDER BY s.id",
         &params![book_id],
+    )?;
+
+    // A note applies until its last day. It reaches this review when that day
+    // is not before the first day of the period.
+    let notes: Vec<NoteRow> = tx.query(
+        "SELECT id, text, applies_until, source, updated_at
+         FROM weekly_review_notes
+         WHERE book_id = ?1 AND (applies_until IS NULL OR applies_until >= ?2)
+         ORDER BY id",
+        &params![book_id, period_start],
     )?;
 
     let (splits, investments) = kept_rows(&transactions, splits, investments);
@@ -203,6 +231,7 @@ fn load_in(
         account_history,
         rules,
         templates,
+        notes,
     })
 }
 
@@ -248,6 +277,51 @@ fn text(value: Option<&str>) -> Option<String> {
 /// A name that goes to Claude: redacted; empty when nothing is left.
 fn name(value: &str) -> String {
     text(Some(value)).unwrap_or_default()
+}
+
+/// The IDs of the notes that `document` sends.
+pub(crate) fn sent_note_ids(input: &ReviewInput) -> Vec<i64> {
+    input.notes.iter().map(|note| note.id).collect()
+}
+
+/// The local date of a UTC timestamp.
+fn local_day(at: NaiveDateTime, zone: ledger_db::clock::Tz) -> String {
+    at.and_utc().with_timezone(&zone).date_naive().to_string()
+}
+
+/// The keys of the alert record that go to Claude. No other key does.
+const ALERT_KEYS: [&str; 6] = [
+    "kind",
+    "category",
+    "title",
+    "payees",
+    "recurringRuleId",
+    "periodStart",
+];
+
+/// The alert of a note: only the keys in `ALERT_KEYS`; its title and payees
+/// are redacted. `null` when the note has no alert or the record is not an
+/// object.
+fn from_alert(source: Option<&str>) -> Value {
+    let Some(Value::Object(stored)) = source.and_then(|text| serde_json::from_str(text).ok())
+    else {
+        return Value::Null;
+    };
+    let mut alert: serde_json::Map<String, Value> = stored
+        .into_iter()
+        .filter(|(key, _)| ALERT_KEYS.contains(&key.as_str()))
+        .collect();
+    if let Some(Value::String(title)) = alert.get_mut("title") {
+        *title = redact_unbounded(title);
+    }
+    if let Some(Value::Array(payees)) = alert.get_mut("payees") {
+        for payee in payees {
+            if let Value::String(payee) = payee {
+                *payee = redact_unbounded(payee);
+            }
+        }
+    }
+    Value::Object(alert)
 }
 
 /// The user content of the request.
@@ -326,9 +400,27 @@ pub(crate) fn document(input: &ReviewInput) -> Value {
             "frequency": row.frequency,
             "interval": row.interval,
             "nextDate": row.next_date,
+            "businessDaysOnly": row.business_days_only,
+            // A payment of a rule is due on this date, not on `nextDate`.
+            "expectedDate": expected_date(row),
             "amounts": amounts.remove(&row.id).unwrap_or_default(),
         })).collect::<Vec<_>>(),
+        "notes": input.notes.iter().map(|row| json!({
+            "id": row.id,
+            "text": redact_unbounded(&row.text),
+            "appliesUntil": row.applies_until,
+            // An edited note shows the date of its edit.
+            "writtenOn": local_day(row.updated_at, ledger_db::clock::zone()),
+            "fromAlert": from_alert(row.source.as_deref()),
+        })).collect::<Vec<_>>(),
     })
+}
+
+/// The day a payment of the rule is due: the next date, moved to a business
+/// day when the rule asks for that. A date that does not parse stays as it is.
+fn expected_date(row: &RuleRow) -> String {
+    ledger_core::recurring::occurrence_date(&row.next_date, row.business_days_only)
+        .unwrap_or_else(|_| row.next_date.clone())
 }
 
 #[cfg(test)]
@@ -397,13 +489,124 @@ mod tests {
                 frequency: "monthly".into(),
                 interval: 1,
                 next_date: "2026-11-01".into(),
+                business_days_only: false,
             }],
             templates: vec![TemplateRow {
                 recurring_rule_id: 4,
                 account_id: 1,
                 amount: -150000,
             }],
+            notes: vec![],
         }
+    }
+
+    #[test]
+    fn notes_are_sent_with_their_alert() {
+        let mut input = sample();
+        input.notes = vec![NoteRow {
+            id: 7,
+            text: "Flights for the trip, mail a@b.com".into(),
+            applies_until: Some("2026-12-31".into()),
+            source: Some(
+                json!({
+                    "kind": "check",
+                    "title": "United Airlines $412 mail a@b.com",
+                    "payees": ["United Airlines"],
+                })
+                .to_string(),
+            ),
+            updated_at: chrono::NaiveDate::from_ymd_opt(2026, 10, 6)
+                .unwrap()
+                .and_hms_opt(12, 0, 0)
+                .unwrap(),
+        }];
+        assert_eq!(sent_note_ids(&input), vec![7]);
+        let document = document(&input);
+        let note = &document["notes"][0];
+        assert_eq!(note["id"], json!(7));
+        assert_eq!(note["text"], json!("Flights for the trip, mail [email]"));
+        assert_eq!(note["appliesUntil"], json!("2026-12-31"));
+        assert_eq!(note["writtenOn"], json!("2026-10-06"));
+        assert_eq!(note["fromAlert"]["payees"], json!(["United Airlines"]));
+        assert_eq!(
+            note["fromAlert"]["title"],
+            json!("United Airlines $412 mail [email]")
+        );
+    }
+
+    #[test]
+    fn from_alert_sends_only_the_known_keys() {
+        let source = json!({
+            "kind": "check", "category": "duplicate", "title": "t", "payees": ["P"],
+            "recurringRuleId": 3, "periodStart": "2026-10-05",
+            "memo": "secret@example.com", "transactionIds": [1]
+        })
+        .to_string();
+        let alert = from_alert(Some(&source));
+        let mut keys: Vec<&str> = alert
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec![
+                "category",
+                "kind",
+                "payees",
+                "periodStart",
+                "recurringRuleId",
+                "title"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_note_without_an_alert_has_a_null_from_alert() {
+        let mut input = sample();
+        input.notes = vec![NoteRow {
+            id: 1,
+            text: "Rent is paid by check".into(),
+            applies_until: None,
+            source: None,
+            updated_at: chrono::NaiveDate::from_ymd_opt(2026, 10, 6)
+                .unwrap()
+                .and_hms_opt(12, 0, 0)
+                .unwrap(),
+        }];
+        let document = document(&input);
+        assert_eq!(document["notes"][0]["fromAlert"], Value::Null);
+        assert_eq!(document["notes"][0]["appliesUntil"], Value::Null);
+    }
+
+    #[test]
+    fn the_written_on_date_is_local() {
+        let zone: ledger_db::clock::Tz = "America/New_York".parse().unwrap();
+        let late = chrono::NaiveDate::from_ymd_opt(2026, 10, 7)
+            .unwrap()
+            .and_hms_opt(2, 30, 0)
+            .unwrap();
+        assert_eq!(local_day(late, zone), "2026-10-06");
+    }
+
+    #[test]
+    fn a_weekend_rule_sends_the_next_business_day() {
+        let mut input = sample();
+        input.rules[0].business_days_only = true;
+        input.rules.push(RuleRow {
+            business_days_only: false,
+            id: 5,
+            ..input.rules[0].clone()
+        });
+        let document = document(&input);
+        let rules = &document["recurringRules"];
+        assert_eq!(rules[0]["businessDaysOnly"], json!(true));
+        assert_eq!(rules[0]["nextDate"], json!("2026-11-01"));
+        assert_eq!(rules[0]["expectedDate"], json!("2026-11-02"));
+        assert_eq!(rules[1]["businessDaysOnly"], json!(false));
+        assert_eq!(rules[1]["expectedDate"], json!("2026-11-01"));
     }
 
     #[test]

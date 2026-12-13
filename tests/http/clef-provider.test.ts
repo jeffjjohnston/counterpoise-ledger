@@ -5,7 +5,7 @@ import {
 } from "../helpers/db-utils";
 import { sessionHttpClient, startHttpTestServer } from "../helpers/http-parity";
 import { exec, scalar } from "../helpers/sql";
-import { typesafeReply } from "../helpers/typesafe";
+import { restoreFirstClefEvaluation, typesafeReply } from "../helpers/typesafe";
 
 type Client = Awaited<ReturnType<typeof sessionHttpClient>>;
 type Reply = (inner: Record<string, unknown>) => { status: number; body: unknown };
@@ -99,18 +99,35 @@ describe("the request to Clef", () => {
     const answer = await (await client.request(SUGGEST, json("POST", body))).json();
     expect(answer).toMatchObject({ status: "ready", confidence: 1 });
     expect(mock.requests).toHaveLength(1);
-    expect(mock.requests[0].url).toBe("/client/v4/accounts/abc123/ai/run/@cf/cloudflare/clef");
+    expect(mock.requests[0].url).toBe("/client/v4/accounts/abc123/ai/run/@cf/cloudflare/clef-2");
     expect(mock.requests[0].authorization).toBe("Bearer test-cf-token");
     const sent = JSON.parse(mock.requests[0].body);
-    expect(sent.model).toBe("clef");
+    expect(sent.model).toBe("clef-2");
     expect(sent.state.model).toBeUndefined();
     expect(sent.questions.pattern.type).toBe("choice");
     expect(await scalar("SELECT status FROM typesafe_entry_evaluations")).toBe("ready");
   });
 
+  it("preserves the original Clef evaluation and reuses only the Clef 2 answer", async () => {
+    const body = await fixture();
+    const suggest = async () => (await client.request(SUGGEST, json("POST", body))).json();
+    expect(await suggest()).toMatchObject({ status: "ready" });
+    await restoreFirstClefEvaluation("typesafe_entry_evaluations");
+
+    const fresh = await suggest();
+    expect(fresh).toMatchObject({ status: "ready" });
+    expect(await suggest()).toEqual(fresh);
+    expect(mock.requests).toHaveLength(2);
+    expect(await scalar(
+      "SELECT count(*) FROM typesafe_entry_evaluations WHERE status = 'ready' AND json_extract(snapshot, '$.model') = 'clef'"
+    )).toBe(1);
+    expect(JSON.parse(mock.requests[1].body).model).toBe("clef-2");
+  });
+
   it.each<[string, Reply, string]>([
     ["an answer of another model", (result) => ({ status: 200, body: { result: { ...result, model: "jev-1.13.0" }, success: true } }), "invalid_response_model"],
-    ["an answer of the other Clef model", (result) => ({ status: 200, body: { result: { ...result, model: "clef-flash" }, success: true } }), "invalid_response_model"],
+    ["an answer from the original Clef", (result) => ({ status: 200, body: { result: { ...result, model: "clef" }, success: true } }), "invalid_response_model"],
+    ["an answer from Clef Flash", (result) => ({ status: 200, body: { result: { ...result, model: "clef-flash" }, success: true } }), "invalid_response_model"],
     ["an answer without the envelope", (result) => ({ status: 200, body: result }), "provider_error"],
     ["an envelope that reports a failure", (result) => ({ status: 200, body: { result, success: false, errors: [{ code: 1 }] } }), "provider_error"],
     ["an envelope without a result", () => ({ status: 200, body: { success: true } }), "invalid_response_schema"],

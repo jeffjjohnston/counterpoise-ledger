@@ -24,6 +24,7 @@ import type {
   PlaidAccountAssignment,
   PlaidTokenListItem,
 } from "@/types";
+import { usePageTitle } from "@/hooks/usePageTitle";
 
 type NewTokenForm = {
   financialInstitution: string;
@@ -58,6 +59,7 @@ const initialEditFormState: EditTokenForm = {
 };
 
 export default function SyncTokensPage() {
+  usePageTitle("Bank connections");
   const router = useRouter();
   const bookId = useBookId();
   const { isOwner, status: roleStatus } = useBookRole();

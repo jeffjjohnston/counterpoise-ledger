@@ -24,6 +24,8 @@ export function DateRangeFilter({
     <div className="flex items-center gap-2">
       <Input
         type="date"
+        label="Start date"
+        labelHidden
         value={startDate}
         onChange={(e) => onStartDateChange(e.target.value)}
         placeholder="Start date"
@@ -32,6 +34,8 @@ export function DateRangeFilter({
       <span className="text-fg-tertiary">to</span>
       <Input
         type="date"
+        label="End date"
+        labelHidden
         value={endDate}
         onChange={(e) => onEndDateChange(e.target.value)}
         placeholder="End date"

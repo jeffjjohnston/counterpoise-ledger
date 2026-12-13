@@ -85,4 +85,57 @@ describe("useCombobox", () => {
     });
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   });
+
+  it("does not act on Enter or the arrow keys during IME composition", () => {
+    const onChange = vi.fn();
+    render(<PayeeAutocomplete payees={payees} value={null} onChange={onChange} label="Payee" />);
+    const input = screen.getByRole("combobox", { name: "Payee" });
+    fireEvent.focus(input);
+    const options = screen.getAllByRole("option");
+
+    // The IME uses the arrow keys to move through its candidates.
+    fireEvent.keyDown(input, { key: "ArrowDown", isComposing: true });
+    expect(input).toHaveAttribute("aria-activedescendant", options[0].id);
+
+    // The Enter that confirms a candidate does not pick the highlighted
+    // payee, and it does not go on to submit the form.
+    expect(fireEvent.keyDown(input, { key: "Enter", isComposing: true })).toBe(false);
+    // Safari: `isComposing` is false on that Enter, but the key code is 229.
+    expect(fireEvent.keyDown(input, { key: "Enter", keyCode: 229 })).toBe(false);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+
+    // A plain Enter still picks it: the first option, which is still the
+    // highlighted one. The list is in name order, so that is Gas Station.
+    expect(options[0]).toHaveTextContent("Gas Station");
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 13 });
+    expect(onChange).toHaveBeenCalledWith(2);
+  });
+
+  it("opens the list above the input when there is no room below", () => {
+    const rect = (top: number, bottom: number) =>
+      ({ top, bottom, height: bottom - top, left: 0, right: 200, width: 200, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+    // The input is at the bottom of the screen (768 high in jsdom), and the
+    // list wants 320 px.
+    vi.spyOn(HTMLInputElement.prototype, "getBoundingClientRect").mockReturnValue(rect(700, 740));
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(320);
+    try {
+      render(<PayeeAutocomplete payees={payees} value={null} onChange={vi.fn()} label="Payee" />);
+      fireEvent.focus(screen.getByRole("combobox"));
+      const listbox = screen.getByRole("listbox");
+      expect(listbox).toHaveAttribute("data-placement", "top");
+      expect(listbox).toHaveClass("bottom-full");
+      expect(listbox).not.toHaveClass("mt-1");
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("opens the list below the input when there is room", () => {
+    render(<PayeeAutocomplete payees={payees} value={null} onChange={vi.fn()} label="Payee" />);
+    fireEvent.focus(screen.getByRole("combobox"));
+    const listbox = screen.getByRole("listbox");
+    expect(listbox).toHaveAttribute("data-placement", "bottom");
+    expect(listbox).toHaveClass("mt-1");
+  });
 });

@@ -229,7 +229,7 @@ describe("TransactionForm entry fill", () => {
     await act(async () => { mock.answer({ status: "ready", evaluationId: 5, choice: "6:in", confidence: 0.8 }); });
     expect(screen.getByLabelText("To Account")).toHaveValue("Household");
     expect(screen.getByLabelText("Amount")).toHaveValue("90.00");
-    expect(screen.getByRole("button", { name: /Filled from: Household · \$90\.00 \(Clef\)/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Filled from: Household · \$90\.00 \(Clef 2\)/ })).toBeInTheDocument();
   });
 
   it("does not apply the TypeSafe pick after the user edits the amount", async () => {
@@ -263,7 +263,7 @@ describe("TransactionForm entry fill", () => {
     await elapseSuggestionDelay();
     expect(mock.suggestions).toHaveLength(1);
     await act(async () => { mock.answer({ status: "ready", evaluationId: 5, choice: null, confidence: 0.4 }); });
-    const chip = screen.getByRole("button", { name: /Clef was not sure/ });
+    const chip = screen.getByRole("button", { name: /Clef 2 was not sure/ });
     fireEvent.click(chip);
     fireEvent.click(screen.getByRole("button", { name: /Household · \$90\.00 · 2 uses/ }));
     expect(screen.getByLabelText("To Account")).toHaveValue("Household");

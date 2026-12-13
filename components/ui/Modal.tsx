@@ -1,7 +1,11 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { ToastHost } from "./ToastHost";
+
+import { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
+import { isImeComposing } from "@/lib/ime";
+import { useBackdropDismiss } from "@/components/ui/useBackdropDismiss";
 
 interface ModalProps {
   isOpen: boolean;
@@ -24,7 +28,7 @@ interface ModalProps {
 }
 
 type OpenModal = {
-  overlay: React.RefObject<HTMLDivElement | null>;
+  overlay: React.RefObject<HTMLDialogElement | null>;
   close: () => void;
 };
 
@@ -33,9 +37,7 @@ type OpenModal = {
  *
  * Modals nest: PlaidBanner's unlink confirmation renders inside
  * TransactionForm, which the transactions page renders inside a Modal of its
- * own. Two things have to be decided across the whole set rather than per
- * instance — which one Escape closes, and when page scroll is safe to unlock —
- * so the set lives at module scope.
+ * own. Only the innermost modal should act on Escape.
  */
 const openModals: OpenModal[] = [];
 
@@ -86,6 +88,21 @@ export function useMarkModalTouched(): () => void {
   return useCallback(() => mark?.(), [mark]);
 }
 
+/**
+ * Calls `onTouch` for each pick that a control below it reports with
+ * `useMarkModalTouched()`, and gives the pick to the enclosing Modal too.
+ * A form that must know each change of the user (not only in a Modal) uses
+ * it, together with an input and a change listener on its own element.
+ */
+export function TouchListener({ onTouch, children }: { onTouch: () => void; children: React.ReactNode }) {
+  const outer = useContext(ModalTouchContext);
+  const mark = useCallback(() => {
+    outer?.();
+    onTouch();
+  }, [outer, onTouch]);
+  return <ModalTouchContext.Provider value={mark}>{children}</ModalTouchContext.Provider>;
+}
+
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -100,6 +117,19 @@ function focusables(root: HTMLElement): HTMLElement[] {
   );
 }
 
+// An ancestor can be opened before its own effect runs. Remember the
+// opener at the first showModal call, including across forced reopenings.
+const openers = new WeakMap<HTMLDialogElement, Element | null>();
+
+// Layout effects run child first. Enter the top layer outside-in even when
+// an editor and its confirmation mount in the same commit.
+function showInOrder(dialog: HTMLDialogElement) {
+  const parent = dialog.parentElement?.closest<HTMLDialogElement>("dialog[data-modal]");
+  if (parent && !parent.open) showInOrder(parent);
+  if (!openers.has(dialog)) openers.set(dialog, document.activeElement);
+  dialog.showModal();
+}
+
 export function Modal({
   isOpen,
   onClose,
@@ -109,8 +139,7 @@ export function Modal({
   confirmDiscard = false,
   initialFocus = "first",
 }: ModalProps) {
-  const overlayRef = useRef<HTMLDivElement>(null);
-  const dialogRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   // Whether the user has typed or changed a field since the modal opened.
   const touchedRef = useRef(false);
@@ -149,33 +178,37 @@ export function Modal({
     onCloseRef.current();
   });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isOpen) return;
     touchedRef.current = false;
     setAskingToDiscard(false);
 
-    // Focus moves into the dialog, and back to where it was when it closes.
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // A child may already have opened this dialog. Leave focus in the child.
     const dialog = dialogRef.current;
-    if (dialog && !dialog.contains(document.activeElement)) {
+    if (dialog && !dialog.open) {
+      showInOrder(dialog);
       const body = dialog.querySelector<HTMLElement>("[data-modal-body]");
       const first =
         initialFocusRef.current === "first" && body ? focusables(body)[0] : undefined;
       first?.focus();
       // A control that cannot take focus leaves it outside: then the dialog.
-      if (!dialog.contains(document.activeElement)) dialog.focus();
+      if (!first || !dialog.contains(document.activeElement)) dialog.focus();
     }
 
     const entry: OpenModal = {
-      overlay: overlayRef,
+      overlay: dialogRef,
       close: () => requestCloseRef.current(),
     };
     openModals.push(entry);
-    document.body.style.overflow = "hidden";
 
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      // A control in the modal used the key (an open list or calendar closed
+      // on it), or the key cancels an IME composition. React handlers run at
+      // the root container, before this listener on `document`.
+      if (e.defaultPrevented || isImeComposing(e)) return;
       if (topmostModal() !== entry) return;
+      e.preventDefault();
       e.stopPropagation();
       entry.close();
     };
@@ -186,52 +219,43 @@ export function Modal({
       document.removeEventListener("keydown", handleEscape);
       const index = openModals.indexOf(entry);
       if (index !== -1) openModals.splice(index, 1);
-      // The page behind a still-open modal must not start scrolling again.
-      if (openModals.length === 0) {
-        document.body.style.overflow = "";
+      if (dialog) {
+        // React may already have detached the dialog, in which case close()
+        // will not return focus to the opener.
+        const opener = openers.get(dialog);
+        openers.delete(dialog);
+        dialog.close();
+        if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
       }
-      if (previous?.isConnected) previous.focus();
     };
   }, [isOpen]);
 
-  // Tab and Shift+Tab stay inside the dialog.
-  const trapTab = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== "Tab" || !dialogRef.current) return;
-    const items = focusables(dialogRef.current);
-    if (items.length === 0) {
-      event.preventDefault();
-      return;
-    }
-    const first = items[0];
-    const last = items[items.length - 1];
-    if (event.shiftKey && (document.activeElement === first || document.activeElement === dialogRef.current)) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  };
+  const backdropProps = useBackdropDismiss(() => requestCloseRef.current());
 
   if (!isOpen) return null;
 
   return (
-    <div
-      ref={overlayRef}
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs"
-      onClick={(e) => {
-        if (e.target === overlayRef.current) {
-          requestCloseRef.current();
+    <dialog
+      ref={dialogRef}
+      data-modal=""
+      onClose={event => {
+        // A repeated platform dismissal can bypass preventDefault. React
+        // owns visibility, so keep a still-mounted editor and its draft alive.
+        const dialog = event.currentTarget;
+        if (event.target === dialog && dialog.isConnected && !dialog.open && dialogRef.current === dialog) {
+          showInOrder(dialog);
         }
       }}
+      aria-labelledby={titleId}
+      onCancel={event => {
+        event.preventDefault();
+        event.stopPropagation();
+        requestCloseRef.current();
+      }}
+      className="fixed inset-0 m-0 h-dvh max-h-none w-screen max-w-none items-end justify-center overflow-hidden border-0 bg-transparent p-0 text-fg outline-none open:flex backdrop:bg-black/60 backdrop:backdrop-blur-xs sm:items-center"
+      {...backdropProps}
     >
       <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        tabIndex={-1}
-        onKeyDown={trapTab}
         onInputCapture={() => {
           touchedRef.current = true;
         }}
@@ -254,7 +278,7 @@ export function Modal({
         }}
         className={cn(
           "outline-none",
-          "bg-surface-elevated shadow-xl max-h-[85vh] sm:max-h-[90vh] overflow-auto animate-modal-enter",
+          "bg-surface-elevated shadow-xl max-h-[85vh] sm:max-h-[90vh] overflow-auto overscroll-contain animate-modal-enter",
           "w-full rounded-t-xl sm:rounded-lg sm:mx-4",
           {
             "sm:max-w-sm": size === "sm",
@@ -328,7 +352,8 @@ export function Modal({
             {children}
           </div>
         </ModalTouchContext.Provider>
+        <ToastHost />
       </div>
-    </div>
+    </dialog>
   );
 }

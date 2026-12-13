@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, act, fireEvent } from "@testing-library/react";
 import { ToastProvider, useToast } from "@/components/ui/ToastProvider";
+import { Modal } from "@/components/ui/Modal";
 import { readFileSync } from "node:fs";
 
 function Harness({ onReady }: { onReady: (api: ReturnType<typeof useToast>) => void }) {
@@ -15,6 +16,23 @@ describe("ToastProvider", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("keeps the live region and dismissal inside the open dialog", () => {
+    let api!: ReturnType<typeof useToast>;
+    render(
+      <ToastProvider>
+        <Modal isOpen onClose={vi.fn()} title="Test">
+          <Harness onReady={(a) => (api = a)} />
+        </Modal>
+      </ToastProvider>
+    );
+    act(() => api.error("Invalid account"));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.querySelector('[aria-live="assertive"]')).toHaveTextContent("Invalid account");
+    expect(dialog).toContainElement(screen.getByRole("button", { name: "Dismiss notification" }));
+    act(() => api.clear());
+    expect(screen.queryByText("Invalid account")).toBeNull();
   });
 
   it("renders an error message raised through the hook", () => {
@@ -44,6 +62,9 @@ describe("ToastProvider", () => {
       vi.advanceTimersByTime(5000);
     });
     const undo = screen.getByRole("button", { name: "Undo" });
+    fireEvent.focus(undo);
+    act(() => { vi.advanceTimersByTime(9000); });
+    expect(undo).toBeInTheDocument();
     fireEvent.click(undo);
     expect(onAction).toHaveBeenCalledOnce();
     expect(screen.queryByText("Transaction deleted")).not.toBeInTheDocument();
@@ -84,7 +105,7 @@ describe("ToastProvider", () => {
     expect(screen.queryByText("3 prices saved")).not.toBeInTheDocument();
   });
 
-  it("gives an error toast longer on screen than a success toast", () => {
+  it("keeps errors until dismissed", () => {
     let api!: ReturnType<typeof useToast>;
     render(
       <ToastProvider>
@@ -102,6 +123,8 @@ describe("ToastProvider", () => {
     act(() => {
       vi.advanceTimersByTime(3000);
     });
+    expect(screen.getByText("Something broke")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss notification" }));
     expect(screen.queryByText("Something broke")).not.toBeInTheDocument();
   });
 
@@ -114,16 +137,16 @@ describe("ToastProvider", () => {
     );
 
     act(() => {
-      api.error("First");
+      api.success("First");
     });
     act(() => {
       vi.advanceTimersByTime(1000);
     });
     act(() => {
-      api.error("Second"); // must not restart First's timer
+      api.success("Second"); // must not restart First's timer
     });
     act(() => {
-      vi.advanceTimersByTime(4000); // First is now 5000ms old
+      vi.advanceTimersByTime(1000); // First is now 2000ms old
     });
     expect(screen.queryByText("First")).not.toBeInTheDocument();
     expect(screen.getByText("Second")).toBeInTheDocument();

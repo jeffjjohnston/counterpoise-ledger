@@ -123,6 +123,58 @@ describe("apiFetch", () => {
     await expect(apiFetch("/api/x")).resolves.toBeNull();
   });
 
+  // Safari (WebKit) rejects res.json() of an empty or non-JSON body with a
+  // DOMException named "SyntaxError", not with a JavaScript SyntaxError.
+  const webKitParseFailure = () => new DOMException("The string did not match the expected pattern.", "SyntaxError");
+
+  it("resolves with null on a 204 in Safari, where the parse failure is a DOMException", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 204,
+        json: async () => {
+          throw webKitParseFailure();
+        },
+      } as unknown as Response)
+    );
+
+    await expect(apiFetch("/api/x", { method: "DELETE" })).resolves.toBeNull();
+  });
+
+  it("gives the status message for an HTML 500 in Safari", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 500,
+        json: async () => {
+          throw webKitParseFailure();
+        },
+      } as unknown as Response)
+    );
+
+    const err = await apiFetch("/api/x").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).message).toBe("Request failed (500)");
+  });
+
+  it("re-throws a DOMException AbortError from a body read, unwrapped", async () => {
+    const abortErr = new DOMException("The operation was aborted.", "AbortError");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => {
+          throw abortErr;
+        },
+      } as unknown as Response)
+    );
+
+    await expect(apiFetch("/api/x")).rejects.toBe(abortErr);
+  });
+
   // A body truncated mid-stream (connection dropped, server died mid-response)
   // makes res.json() reject with a TypeError, not an abort-named error. An
   // allowlist keyed on error name misses this — and Firefox has historically

@@ -1,11 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { measureDropdown, type DropdownMeasure } from "@/lib/dropdown-placement";
+import { isImeComposing } from "@/lib/ime";
 
 /**
  * The shared behavior of the Account, Payee and Security autocompletes: an
  * input with a list that opens below it (the ARIA combobox pattern, as in
  * DateInput).
+ *
+ * - The list opens above the input when the space below is too small: see
+ *   `lib/dropdown-placement.ts`. The component reads `placement` for its
+ *   classes; `listboxProps` carries the height limit.
  *
  * - Focus stays in the input. The input names the highlighted option with
  *   `aria-activedescendant`; each option has `tabIndex={-1}`, so Tab goes to
@@ -17,6 +23,10 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
  *
  * The component keeps its own search text and calls `onClose` to reset it.
  */
+/** The `max-h-80` of the lists, in px. */
+const LIST_MAX_HEIGHT = 320;
+const BELOW: DropdownMeasure = { placement: "bottom", maxHeight: undefined };
+
 export function useCombobox<T>({
   items,
   onSelect,
@@ -74,6 +84,27 @@ export function useCombobox<T>({
     return () => document.removeEventListener("mousedown", handlePress);
   }, [close]);
 
+  // Below the input, or above it when the list does not fit below. The
+  // layout effect runs before the paint, so the list never shows in the
+  // wrong place. `scrollHeight` is the height of all options, which a height
+  // limit from an earlier measure does not change.
+  const [measure, setMeasure] = useState<DropdownMeasure>(BELOW);
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    const list = listRef.current;
+    if (!isOpen || !input || !list) return;
+    // A list that opens above is `bottom-full` of its positioned wrapper,
+    // which also holds the label: the space above is measured from there.
+    const next = measureDropdown(
+      input,
+      Math.min(list.scrollHeight, LIST_MAX_HEIGHT),
+      list.offsetParent ?? input
+    );
+    setMeasure((prev) =>
+      prev.placement === next.placement && prev.maxHeight === next.maxHeight ? prev : next
+    );
+  }, [isOpen, items.length]);
+
   // The highlighted option stays visible while the keyboard moves it.
   useEffect(() => {
     if (!isOpen) return;
@@ -92,6 +123,13 @@ export function useCombobox<T>({
   const highlighted = isOpen && highlightedIndex < items.length ? highlightedIndex : -1;
 
   const onKeyDown = (e: React.KeyboardEvent) => {
+    // The key belongs to the IME: its Enter confirms a candidate and its
+    // arrow keys move through the candidates. The Enter must not go on to
+    // submit the form. Typing opens the list through the change handler.
+    if (isImeComposing(e)) {
+      if (e.key === "Enter") e.preventDefault();
+      return;
+    }
     if (!isOpen && e.key !== "Escape") {
       setIsOpen(true);
       return;
@@ -115,6 +153,9 @@ export function useCombobox<T>({
         if (items[highlightedIndex] !== undefined) select(items[highlightedIndex]);
         break;
       case "Escape":
+        // With the list closed, the key is not used here: it goes on to the
+        // modal, which reads `defaultPrevented`.
+        if (!isOpen) return;
         e.preventDefault();
         close();
         break;
@@ -128,6 +169,8 @@ export function useCombobox<T>({
     highlightedIndex,
     setHighlightedIndex,
     select,
+    /** "top" when the list opens above the input: `bottom-full mb-1`, else `mt-1`. */
+    placement: measure.placement,
     /** The ref of the input. A component with its own ref calls it from that one. */
     setInputElement,
     /** Spread on the input; compose `onFocus`, `onBlur` and `onKeyDown` with the component's own. */
@@ -158,6 +201,8 @@ export function useCombobox<T>({
       ref: setListElement,
       id: listboxId,
       role: "listbox" as const,
+      "data-placement": measure.placement,
+      style: measure.maxHeight === undefined ? undefined : { maxHeight: measure.maxHeight },
       // A press in the list (a group heading, the scroll bar) keeps the focus
       // in the input.
       onMouseDown: (e: React.MouseEvent) => e.preventDefault(),

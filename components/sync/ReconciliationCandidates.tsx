@@ -200,7 +200,7 @@ export function ReconciliationCandidates({ candidates, showOthers, onToggleOther
           </div>
           <div className="flex items-center gap-4 p-3.5">
             <div className="min-w-0 flex-1">
-              <p className="text-[15px] font-semibold text-fg">
+              <p className="text-[0.9375rem] font-semibold text-fg">
                 {bestMatch.payeeName || bestMatch.description || "(No description)"}
               </p>
               <p className="mt-0.5 text-13 text-fg-secondary">

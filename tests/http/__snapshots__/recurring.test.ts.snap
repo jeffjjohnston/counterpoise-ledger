@@ -84,7 +84,7 @@ exports[`recurring HTTP parity > creates a rule with the Node field defaults and
     "endDate": null,
     "frequency": "monthly",
     "id": 5,
-    "interval": -1,
+    "interval": 2,
     "isActive": true,
     "name": "Last",
     "nextDate": "2030-02-28",

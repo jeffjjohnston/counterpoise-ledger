@@ -15,6 +15,7 @@ import { apiGet } from "@/lib/api-client";
 import { dateParam, idParam, useQueryUpdate } from "@/lib/url-state";
 import { useSearchParams } from "@/lib/navigation";
 import { useBookAccounts } from "@/components/BookAccountsProvider";
+import { usePageTitle } from "@/hooks/usePageTitle";
 
 // The tables that the report reads: the sales (investment splits and their
 // transactions), the lots and their allocations (which change with the lots),
@@ -83,6 +84,7 @@ function gainClass(gainCents: number | null): string {
 }
 
 export default function RealizedGainsPage() {
+  usePageTitle("Realized Gains");
   const bookId = useBookId();
   // The range and the account live in the URL, so a reload and Back keep
   // them. A missing or bad date is the current tax year's.

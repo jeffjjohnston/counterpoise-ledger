@@ -51,6 +51,7 @@ step "Build the client" npm run build
 
 # rust-workspace
 if $deny; then
+  step "Refresh the crates.io index" cargo update --dry-run --manifest-path "$manifest"
   step "cargo-deny" cargo deny --manifest-path "$manifest" --locked check
 fi
 step "Rust formatting" cargo fmt --all --check --manifest-path "$manifest"

@@ -51,7 +51,7 @@ use tower::{Layer, Service};
 /// - `connect-src`: the page calls only this origin, the book socket
 ///   included. No script can send data to another host.
 ///
-/// It has no `style-src`: React sets inline styles.
+/// React sets inline styles. Only the Markdown renderer creates trusted HTML.
 pub const SECURITY_HEADERS: [(&str, &str); 5] = [
     ("x-frame-options", "DENY"),
     ("x-content-type-options", "nosniff"),
@@ -65,12 +65,12 @@ pub const SECURITY_HEADERS: [(&str, &str); 5] = [
 
 /// `img-src` and `font-src` allow only this origin (and `data:` images), so
 /// no text in the page, such as a note, can make the browser load a remote
-/// file. There is no `default-src`: it would also govern `style-src`.
+/// file. Other resource types default to denied.
 ///
 /// The `sha256-` source is the hash of the inline theme script in
 /// `index.html`. A change to one character of that script needs the new
 /// value here: a test below computes it from the file and names it.
-const CONTENT_SECURITY_POLICY: &str = "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; img-src 'self' data:; font-src 'self'; script-src 'self' 'sha256-jxtKqttDRtcScKTqB1x/g7RPLO4Ed82ESVjBlkUrs3w=' 'wasm-unsafe-eval'; connect-src 'self'";
+const CONTENT_SECURITY_POLICY: &str = "frame-ancestors 'none'; default-src 'none'; base-uri 'none'; style-src 'self' 'unsafe-inline'; manifest-src 'self'; worker-src 'self'; require-trusted-types-for 'script'; trusted-types note-markdown; form-action 'self'; object-src 'none'; img-src 'self' data:; font-src 'self'; script-src 'self' 'sha256-jxtKqttDRtcScKTqB1x/g7RPLO4Ed82ESVjBlkUrs3w=' 'wasm-unsafe-eval'; connect-src 'self'";
 
 /// Sent only when `ENABLE_HSTS=true`.
 pub const HSTS: (&str, &str) = (
@@ -133,7 +133,14 @@ where
         .layer(middleware::from_fn(require_client_contract))
         .layer(middleware::from_fn(reject_cross_origin_write))
         .layer(middleware::map_response(
-            move |response: Response| async move { with_security_headers(response, hsts) },
+            move |uri: Uri, mut response: Response| async move {
+                if uri.path().starts_with("/api/") {
+                    response
+                        .headers_mut()
+                        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                }
+                with_security_headers(response, hsts)
+            },
         ))
 }
 

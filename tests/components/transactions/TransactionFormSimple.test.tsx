@@ -766,10 +766,8 @@ describe("TransactionForm simple mode", () => {
   // Journal mode: Tab from the last Credit landed on "+ Add Line", so Enter
   // added a split row instead of committing the transaction.
   describe("journal mode", () => {
-    const credits = () =>
-      screen
-        .getAllByPlaceholderText("0.00")
-        .filter((el) => !(el as HTMLInputElement).id);
+    // The Debit and Credit fields of each row, in document order.
+    const credits = () => screen.getAllByLabelText(/^(Debit|Credit), line \d+$/);
 
     it("moves focus from the last Credit to Add Transaction on Tab", () => {
       renderWithToast(

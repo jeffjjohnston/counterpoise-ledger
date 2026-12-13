@@ -263,6 +263,14 @@ writes their references.
     sorted IDs: a dismissed fingerprint keeps the same item out of later
     reviews. Only the server writes these two tables, so they have no
     cross-book triggers.
+  - `weeklyReviewNotes` (migration 0028): an owner note that the weekly
+    review sends to the model. `applies_until` is a local date (the last day
+    the note applies), not a timestamp; NULL means no end. `source` is a
+    copy of the alert that the note came from, not a reference, because the
+    prune deletes old items. `kept_at` is a UTC timestamp. Keep sets it, and
+    an edit of the note sets it too. `weeklyReviews.staleNotes` (same
+    migration) is a JSON array `[{noteId, reason}]` that the server checked
+    against the book.
   - `plaidLinkSessions` (migration 0005): one Plaid Hosted Link session of the
     Sync page. `tokenId` is null for a new connection and names the connection
     in update mode; `resultTokenId` is the connection that the session made or

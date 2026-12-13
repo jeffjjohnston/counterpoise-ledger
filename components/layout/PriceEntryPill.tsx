@@ -10,6 +10,7 @@ import { PRICES_SAVED_EVENT } from "@/lib/events";
 import { apiGet, apiPost, toMessage } from "@/lib/api-client";
 import { useToast } from "@/components/ui/ToastProvider";
 import { onTabReturn } from "@/lib/tab-return";
+import { isImeComposing } from "@/lib/ime";
 
 type DueSecurity = {
   securityId: number;
@@ -225,7 +226,8 @@ export function PriceEntryPill({
                   onKeyDown={(e) => {
                     // handleSave already catches its own errors in a
                     // try/finally; it cannot reject.
-                    if (e.key === "Enter") void handleSave();
+                    // Not the Enter that confirms an IME candidate.
+                    if (e.key === "Enter" && !isImeComposing(e)) void handleSave();
                   }}
                   className="w-24 rounded-md border border-border bg-surface px-2 py-1 text-right text-sm tabular-nums text-fg focus:border-accent focus:outline-hidden"
                   aria-label={`Price for ${s.name}`}

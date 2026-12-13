@@ -380,7 +380,8 @@
           "type": "boolean"
         },
         "interval": {
-          "description": "How many frequency units between occurrences, as a positive integer — 1 means every period. Applied to daily, weekly and monthly rules — weekly with interval 4 is every 4 weeks. A weekly rule uses it only while weekOfMonth is unset or 'every'; an nth-week-of-month pattern ignores it, as do yearly rules. Defaults to 1."
+          "description": "How many frequency units between occurrences — 1 means every period. Applied to daily, weekly and monthly rules — weekly with interval 4 is every 4 weeks. A weekly rule uses it only while weekOfMonth is unset or 'every'; an nth-week-of-month pattern ignores it, as do yearly rules. Defaults to 1.",
+          "minimum": 1
         },
         "daysOfWeek": {
           "description": "For weekly rules: which weekdays it fires on, as an array of integers, Sunday 0 through Saturday 6. Omit or send null to use the weekday of startDate."
@@ -1547,7 +1548,7 @@
   {
     "name": "get_weekly_review",
     "title": "Get Weekly Review",
-    "description": "The newest weekly review of a book, if the book opted in: a summary of the week and items to check (possible duplicates, missed payments, unusual amounts) or insights (price changes, new regular payments, spending changes). Each item names its transaction IDs or its recurring rule ID. Dismissed items are left out. Also says whether the server is configured, whether the book opted in, whether a review is running, and the newest failure. This tool cannot start a review: the user starts one in the app.",
+    "description": "The newest weekly review of a book, if the book opted in: a summary of the week and items to check (possible duplicates, missed payments, unusual amounts) or insights (price changes, new regular payments, spending changes). Each item names its transaction IDs or its recurring rule ID. Dismissed items are left out. Also says whether the server is configured, whether the book opted in, whether a review is running, and the newest failure. This tool cannot start a review: the user starts one in the app. Also lists the owner's notes, which tell the review what not to flag again.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2774,7 +2775,8 @@
           "type": "boolean"
         },
         "interval": {
-          "description": "How many frequency units between occurrences, as a positive integer — 1 means every period. Applied to daily, weekly and monthly rules — weekly with interval 4 is every 4 weeks. A weekly rule uses it only while weekOfMonth is unset or 'every'; an nth-week-of-month pattern ignores it, as do yearly rules. Defaults to 1."
+          "description": "How many frequency units between occurrences — 1 means every period. Applied to daily, weekly and monthly rules — weekly with interval 4 is every 4 weeks. A weekly rule uses it only while weekOfMonth is unset or 'every'; an nth-week-of-month pattern ignores it, as do yearly rules. Defaults to 1.",
+          "minimum": 1
         },
         "daysOfWeek": {
           "description": "For weekly rules: which weekdays it fires on, as an array of integers, Sunday 0 through Saturday 6. Omit or send null to use the weekday of startDate."

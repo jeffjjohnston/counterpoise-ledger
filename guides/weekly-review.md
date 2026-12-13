@@ -16,7 +16,8 @@ them as a card.
   `new_recurring`, `spending_change` or `other`.
 
 Each item names the transactions or the recurring rule that it is about, and
-the card links to them. The review only suggests. It never writes a
+the card links to them. An editor or an owner can attach a note to an item
+([Notes](#notes)). The review only suggests. It never writes a
 transaction, a rule or a payee: the user fixes a problem through the usual
 pages and routes.
 
@@ -49,7 +50,15 @@ One request per review. The user content is one JSON document
   and per account. The days of the period's month before the period are not
   sent: a part of a month would look low next to whole months.
 - `recurringRules`: each active rule with its payee, frequency, interval, next
-  date and template amounts.
+  date, `businessDaysOnly`, `expectedDate` and template amounts.
+  `expectedDate` is the next date moved to a business day when the rule asks
+  for that (`occurrence_date()`). The model must not call a payment missed
+  before its `expectedDate`.
+- `notes`: each note of the book whose `applies_until` is NULL or on or after
+  the first day of the period. A note has `id`, `text`, `appliesUntil`,
+  `writtenOn` (the local date of its last edit, from `updated_at`) and `fromAlert` (or null). The
+  `fromAlert` object has only keys from an allowlist: `kind`, `category`,
+  `title`, `payees`, `recurringRuleId` and `periodStart`.
 
 Memos and real account names are sent: the owner chose that for a better
 review. Every name, description and memo passes `redact_text()`
@@ -57,6 +66,9 @@ review. Every name, description and memo passes `redact_text()`
 `[email]`, a run of 7 or more digits becomes `[reference]`, and the text is
 cut to 160 UTF-16 units. Plaid IDs, bank descriptions and Plaid account
 numbers are not sent.
+
+A note passes `redact_unbounded()`: the same email and digit redaction, with no
+cut to 160 units. The save route limits a note to 500 units.
 
 ## The call
 
@@ -98,7 +110,8 @@ raw HTTP: Anthropic has no Rust SDK.
    - it drops a check item that names no valid ID;
    - it drops an item whose fingerprint (kind, category, sorted IDs) matches
      an item that a user dismissed; an item with no ID cannot be matched;
-   - it keeps the first 12.
+   - it keeps the first 12;
+   - it checks `staleNotes` ([Notes](#notes)).
 4. `prune()` keeps the newest 12 reviews of the book. Their items go with them.
    "Newest" is the order of the ids, here and in the read route. `started_at`
    is the system clock, and a clock that steps back gives a later review an
@@ -180,11 +193,53 @@ one call, and requires `CRON_SECRET`; its answer counts `booksReviewed`
 | `POST /api/b/{bookId}/weekly-review/run` (202) | Write |
 | `POST /api/b/{bookId}/weekly-review/items/{id}/dismiss` | Write |
 | `POST /api/b/{bookId}/weekly-review/items/{id}/restore` | Write |
+| `GET /api/b/{bookId}/weekly-review/notes` | Read |
+| `POST /api/b/{bookId}/weekly-review/notes` | Write |
+| `PATCH /api/b/{bookId}/weekly-review/notes/{id}` | Write |
+| `DELETE /api/b/{bookId}/weekly-review/notes/{id}` | Write |
+| `POST /api/b/{bookId}/weekly-review/notes/{id}/keep` | Write |
 | `GET /api/cron/weekly-review` | `CRON_SECRET` |
 
-The MCP tool `get_weekly_review` reads the GET route. The other routes have
-waivers in `tests/mcp/route-coverage.ts`: a run is a paid AI call that an AI
-client must not start, and a dismissal is the user's judgment in the card.
+The note routes are in `routes/weekly_review_notes.rs` (handlers
+`weeklyreview.notes`, `.createnote`, `.updatenote`, `.deletenote` and
+`.keepnote`).
+
+The MCP tool `get_weekly_review` reads the GET route, and it also returns
+`notes`. The other routes have waivers in `tests/mcp/route-coverage.ts`: a run
+is a paid AI call that an AI client must not start, a dismissal is the user's
+judgment in the card, and a note is the user's judgment, as a dismissal is.
+
+## Notes
+
+A dismissal hides only an item with the same fingerprint. A new transaction
+makes a new ID, and the same item comes back. A note is the reason of an editor or an owner that
+the model reads in every later review, so that it does not raise an item that
+the note explains.
+
+- Table `weekly_review_notes` (migration 0028) and the column
+  `weekly_reviews.stale_notes`. See [schema.md](schema.md).
+- Limits: a note has 1 to 500 UTF-16 units after a trim, and a book has at
+  most 50 notes (409 past that). `applies_until` is a local date or NULL.
+  A new end date must be today or later in the app's zone. A note that
+  expires stays in settings but no longer goes to the model. A `PATCH` may
+  send the stored past date again: the edit form sends the date with the
+  text, and the text of an expired note must stay editable. Only a changed
+  date must be today or later.
+- `POST` with an `itemId` dismisses that item in the same transaction, and
+  copies `{kind, category, title, payees, recurringRuleId, periodStart}` of the
+  item into `source`. A copy is needed because the prune deletes old items.
+  The answer is `{note, dismissedItemId}`. `dismissedItemId` is the item ID
+  only when this request dismissed the item; for an item that was already
+  dismissed it is null.
+- `PATCH` sets `kept_at`: an edit counts as Keep. `POST .../keep` sets it too.
+- The model answers `staleNotes: [{noteId, reason}]`: notes that the data shows
+  as out of date. `save()` keeps an entry only when the note was sent in this
+  review, is still in the book, and has `kept_at` NULL or older than 56 days.
+  It keeps at most 5 entries.
+- `GET /weekly-review` gives `latest.staleNotes = [{noteId, text, reason}]`,
+  without a note that was deleted or kept since the review.
+- A clear (`DELETE .../settings/weekly-review`) deletes the notes. Turning the
+  feature off keeps them.
 
 ## Client
 
@@ -198,6 +253,18 @@ client must not start, and a dismissal is the user's judgment in the card.
   it opens the favorite account and loses `highlight`. A viewer can hide it (local storage). The invitation to turn
   it on opens the book settings with the window event
   `counterpoise:open-book-settings`.
+- On the card, an editor or an owner has "Add note" on each item. The form is
+  `components/dashboard/WeeklyReviewNoteForm.tsx`. Save dismisses the item and
+  stores the note. Undo deletes the note, then restores the item if that
+  request dismissed it (another tab can dismiss it first). When the
+  delete fails, nothing changed and Undo stays. When only the restore fails,
+  the error says that the note is deleted. The "Note saved. Undo" line is a
+  live region (`role="status"`). Under the items, the stale list "These notes
+  may be out of date" has Delete, which asks for a confirmation, and Keep.
+- In the book settings, `WeeklyReviewSettings.tsx` has a "Review notes" list
+  for editors and owners. A viewer does not see it: `BookFeaturesSettings` hides
+  the Features section from a viewer. A viewer reads the notes through
+  `get_weekly_review`.
 - After a save, the settings section sends the window event
   `counterpoise:weekly-review-settings`, and the card loads again. The card
   ignores an answer for a book that it no longer shows, and Undo belongs to
@@ -215,5 +282,8 @@ No test calls the real API.
   409s, the revision check, a clear during a run, a restart, dismissals,
   retention, access levels and the cron route, with its retries of a failed
   scheduled review and their limit.
+- `tests/http/weekly-review-notes.test.ts` covers the note routes, the access
+  levels, the source copy, the data sent, the stale list, Keep, the clear and
+  the limit of 50.
 - `tests/db/weekly-review-schema.test.ts`, the component tests, and
   `tests/mcp/mcp-weekly-review-tools.test.ts`.

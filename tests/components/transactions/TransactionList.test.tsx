@@ -2304,6 +2304,25 @@ describe("TransactionList", () => {
     }
   });
 
+  it("keeps a row that scrolls into view clear of the sticky header", () => {
+    // `scrollIntoView` on ArrowUp aligns the row with the top of the scroll
+    // area, where the sticky header is. The scroll margin (44px) must be at
+    // least the height of the header (40.5px).
+    const { container } = render(
+      <TransactionList
+        transactions={oneRow}
+        accounts={mockAccounts}
+        selectedAccountId={1}
+        onEdit={vi.fn()}
+        isLoading={false}
+      />
+    );
+
+    const rows = [...container.querySelectorAll("tr[data-row-id]")];
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) expect(row).toHaveClass("scroll-mt-11");
+  });
+
   it("does not wrap the register in a scroll container", () => {
     // Any overflow value other than `visible` makes the wrapper a scroll
     // container, and the sticky header would pin to it rather than to the

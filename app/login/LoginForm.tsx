@@ -2,8 +2,9 @@
 
 import { useEffect, useState } from "react";
 import { Link, useRouter, useSearchParams } from "@/lib/navigation";
-import { Input } from "@/components/ui/Input";
+import { Input, PasswordInput } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
+import { FormError, useFormError } from "@/components/ui/FormError";
 import { apiPost, toMessage } from "@/lib/api-client";
 import { useRegistrationOpen } from "@/hooks/useRegistrationOpen";
 
@@ -24,7 +25,7 @@ export function LoginForm() {
   const registrationOpen = useRegistrationOpen();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
+  const formError = useFormError();
   const [loading, setLoading] = useState(false);
   const [hydrated, setHydrated] = useState(false);
 
@@ -34,14 +35,14 @@ export function LoginForm() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError("");
+    formError.clear();
     setLoading(true);
 
     try {
       await apiPost("/api/auth/login", { username, password });
       router.push(returnPath(next));
     } catch (err) {
-      setError(toMessage(err, "An error occurred. Please try again."));
+      formError.show(toMessage(err, "An error occurred. Please try again."));
     } finally {
       setLoading(false);
     }
@@ -65,15 +66,10 @@ export function LoginForm() {
               </span>
             </div>
             <h1 className="text-2xl font-bold text-fg">Counterpoise</h1>
-            <p className="text-fg-tertiary mt-1 text-sm">Personal finance, simply tracked</p>
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
-            {error && (
-              <div className="bg-danger-subtle text-fg-danger px-4 py-3 rounded-lg text-sm">
-                {error}
-              </div>
-            )}
+            <FormError {...formError.props} />
 
             <Input
               id="username"
@@ -84,12 +80,16 @@ export function LoginForm() {
               required
               autoFocus
               autoComplete="username"
+              // A phone must not change the username: the server compares it
+              // with letter case.
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
             />
 
-            <Input
+            <PasswordInput
               id="password"
               label="Password"
-              type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               required

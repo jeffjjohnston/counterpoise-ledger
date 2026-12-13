@@ -1,5 +1,6 @@
 "use client";
 
+import { ChartValues } from "@/components/charts/ChartValues";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChartCard } from "@/components/charts/ChartCard";
 import { ReportBars } from "@/components/reports/ReportChart";
@@ -86,9 +87,7 @@ function MonthlyBars({ bookId, range, revision, activeAccountIds, onTooShort }: 
   return (
     <>
       <ReportBars data={data} verticalHeight={MONTHLY_HEIGHT} />
-      {/* The accessible form of the chart data. The account cards show no totals by month or year.
-          The div clips the table, so that a wide table cannot make the page scroll sideways. */}
-      <div className="sr-only">
+      <ChartValues>
         <table>
           <caption>Income and expense by {data.unit}</caption>
           <thead>
@@ -110,7 +109,7 @@ function MonthlyBars({ bookId, range, revision, activeAccountIds, onTooShort }: 
             ))}
           </tbody>
         </table>
-      </div>
+      </ChartValues>
     </>
   );
 }

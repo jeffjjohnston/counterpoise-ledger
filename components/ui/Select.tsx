@@ -1,10 +1,14 @@
 "use client";
 
 import { cn } from "@/lib/utils";
-import { SelectHTMLAttributes, forwardRef } from "react";
+import { SelectHTMLAttributes, forwardRef, useId } from "react";
+import { useFieldError } from "@/components/ui/FieldError";
 
 interface SelectProps extends Omit<SelectHTMLAttributes<HTMLSelectElement>, "size"> {
   label?: string;
+  /** Render the label as screen-reader-only text, for a control that a
+   *  visible text next to it already names. */
+  labelHidden?: boolean;
   error?: string;
   options: Array<{ value: string | number; label: string; disabled?: boolean }>;
   placeholder?: string;
@@ -12,14 +16,33 @@ interface SelectProps extends Omit<SelectHTMLAttributes<HTMLSelectElement>, "siz
 }
 
 export const Select = forwardRef<HTMLSelectElement, SelectProps>(
-  ({ className, label, error, id, options, placeholder, size = "default", ...props }, ref) => {
+  (
+    {
+      className,
+      label,
+      labelHidden,
+      error,
+      id: idProp,
+      options,
+      placeholder,
+      size = "default",
+      "aria-invalid": ariaInvalid,
+      "aria-describedby": ariaDescribedBy,
+      ...props
+    },
+    ref
+  ) => {
     const isCompact = size === "compact";
+    // A caller that gives no id still gets a label that names the control.
+    const ownId = useId();
+    const id = idProp ?? ownId;
+    const fieldError = useFieldError(error, ariaInvalid, ariaDescribedBy);
     return (
       <div className="w-full">
         {label && (
           <label
             htmlFor={id}
-            className={cn(
+            className={labelHidden ? "sr-only" : cn(
               "block",
               isCompact
                 ? "text-xs font-medium text-fg-tertiary mb-0 leading-tight"
@@ -35,9 +58,10 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
           className={cn(
             "block w-full rounded-md border border-border text-fg bg-surface-inset focus:border-border-focus focus:outline-hidden focus:ring-1 focus:ring-border-focus text-sm",
             isCompact ? "px-2 py-0 h-[30px]" : "px-3 py-2",
-            error && "border-border-danger focus:border-border-danger focus:ring-border-danger",
+            fieldError.invalid && "border-border-danger focus:border-border-danger focus:ring-border-danger",
             className
           )}
+          {...fieldError.controlProps}
           {...props}
         >
           {placeholder && (
@@ -55,7 +79,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
             </option>
           ))}
         </select>
-        {error && <p className="mt-1 text-sm text-fg-danger">{error}</p>}
+        {fieldError.message}
       </div>
     );
   }

@@ -5,7 +5,9 @@ import { useBookChanges } from "@/components/BookChangesProvider";
 import { useToast } from "@/components/ui/ToastProvider";
 import { useBookId } from "@/hooks/useBookId";
 import { apiGet } from "@/lib/api-client";
+import { bookMembersUrl, booksUrl, currentUserUrl } from "@/lib/first-requests";
 import { roleSatisfies, type BookRole } from "@/lib/book-roles";
+import { setTitleBookName } from "@/lib/page-title";
 import { UpcomingDaysSaves } from "@/components/settings/UpcomingDaysSettings";
 
 export type BookSummary = { id: number; name: string; upcomingDays: number; userId: number; role?: BookRole };
@@ -86,7 +88,7 @@ export function BookRoleProvider({ children }: { children: ReactNode }) {
       membersErrorShown = true;
       toast.error("Could not load the members of this book.");
     };
-    const booksRead = apiGet<BookSummary[]>("/api/books");
+    const booksRead = apiGet<BookSummary[]>(booksUrl());
     booksRead
       .then((d) => { if (active) { loadedOnce.current = true; setBooks(d); setStatus("ready"); } })
       .catch(() => {
@@ -94,7 +96,7 @@ export function BookRoleProvider({ children }: { children: ReactNode }) {
         setStatus("error");
         toast.error("Could not load your role in this book. The controls that change data stay hidden.");
       });
-    apiGet<BookMemberSummary[]>(`/api/books/${bookId}/members`)
+    apiGet<BookMemberSummary[]>(bookMembersUrl(bookId))
       .then((d) => { if (active) setMembers(d); })
       .catch(() => {
         // A book that the books list no longer has was deleted (for
@@ -105,7 +107,7 @@ export function BookRoleProvider({ children }: { children: ReactNode }) {
           membersFailed,
         );
       });
-    apiGet<{ id: number }>("/api/auth/me")
+    apiGet<{ id: number }>(currentUserUrl())
       .then((d) => { if (active) setCurrentUserId(d.id); })
       .catch(membersFailed);
     return () => { active = false; };
@@ -129,6 +131,13 @@ export function BookRoleProvider({ children }: { children: ReactNode }) {
       members, refresh, applyBook, upcomingSaves,
     };
   }, [applyBook, upcomingSaves, books, bookId, currentUserId, members, refresh, status]);
+
+  // The document title of each book page has the book name (usePageTitle).
+  const currentBookName = value.currentBook?.name ?? null;
+  useEffect(() => {
+    setTitleBookName(currentBookName);
+    return () => setTitleBookName(null);
+  }, [currentBookName]);
 
   return <BookRoleContext.Provider value={value}>{children}</BookRoleContext.Provider>;
 }

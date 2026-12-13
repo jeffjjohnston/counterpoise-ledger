@@ -18,6 +18,8 @@ describe("DateRangeFilter", () => {
       />
     );
 
+    expect(screen.getByLabelText("Start date")).toHaveAttribute("type", "date");
+    expect(screen.getByLabelText("End date")).toHaveAttribute("type", "date");
     const dateInputs = screen.getAllByPlaceholderText(/date/i);
     expect(dateInputs).toHaveLength(2);
   });

@@ -1,5 +1,6 @@
 "use client";
 
+import { ChartPlaceholder, ChartValues } from "@/components/charts/ChartValues";
 import { useEffect, useState } from "react";
 import { ChartCard } from "@/components/charts/ChartCard";
 import { LineChart } from "@/components/charts/LineChart";
@@ -56,7 +57,7 @@ function AccountBalanceLine({ bookId, accountId, accountType, refreshKey, range 
 
   if (failedKey === key) return <p className="text-sm text-fg-danger">Could not load the balance history.</p>;
   if (loaded?.key !== key) {
-    return <div data-testid="account-balance-placeholder" className="animate-pulse rounded bg-surface-tertiary" style={{ height }} />;
+    return <ChartPlaceholder testId="account-balance-placeholder" height={height} />;
   }
   const data = toAccountBalanceChart(loaded.points, accountType, range);
   if (!data) return <p className="text-sm text-fg-tertiary">Not enough history to chart yet.</p>;
@@ -64,9 +65,7 @@ function AccountBalanceLine({ bookId, accountId, accountType, refreshKey, range 
   return (
     <>
       <LineChart height={height} ariaLabel={data.ariaLabel} series={data.series} />
-      {/* The accessible form of the chart data. It is not visible.
-          The div clips the table, so that a wide table cannot make the page scroll sideways. */}
-      <div className="sr-only">
+      <ChartValues>
         <table>
           <caption>Balance by date</caption>
           <thead>
@@ -84,7 +83,7 @@ function AccountBalanceLine({ bookId, accountId, accountType, refreshKey, range 
             ))}
           </tbody>
         </table>
-      </div>
+      </ChartValues>
     </>
   );
 }

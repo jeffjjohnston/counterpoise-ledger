@@ -19,6 +19,7 @@ import { apiGet } from "@/lib/api-client";
 import { dateParam, useQueryUpdate } from "@/lib/url-state";
 import { useSearchParams, type SearchParams } from "@/lib/navigation";
 import { useBookAccounts } from "@/components/BookAccountsProvider";
+import { usePageTitle } from "@/hooks/usePageTitle";
 
 // The tables that the report data reads: the splits, their transactions (date
 // and description), the accounts and the payees.
@@ -96,6 +97,7 @@ function configQuery(config: ReportConfig): Record<string, string | null> {
 }
 
 export default function ReportsPage() {
+  usePageTitle("Reports");
   const bookId = useBookId();
   const searchParams = useSearchParams();
   const updateQuery = useQueryUpdate();

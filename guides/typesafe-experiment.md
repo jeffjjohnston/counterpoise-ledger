@@ -1,6 +1,6 @@
 # AI suggestions (the TypeSafe experiment)
 
-Cloudflare's Clef model suggests an existing transaction for an unresolved
+Cloudflare's Clef 2 model suggests an existing transaction for an unresolved
 Plaid row. When no existing transaction matches, it proposes a new
 transaction: a payee and an income or expense category. It never matches or
 creates automatically. The original candidate list and its keyboard shortcuts
@@ -42,7 +42,7 @@ data.
 
 ## The provider
 
-The server sends the questions to the model `clef` through the Workers AI REST
+The server sends the questions to the model `clef-2` through the Workers AI REST
 API. `rust-api/server/src/typesafe_client.rs` holds the request.
 
 - **Settings.** `TYPESAFE_CLEF_ACCOUNT_ID` is the Cloudflare account, and
@@ -54,25 +54,32 @@ API. `rust-api/server/src/typesafe_client.rs` holds the request.
 - **One code path.** Both targets use the REST API, so the Worker and the
   Docker image run the same code. The Worker has no AI binding.
 - **The request.** `POST
-  /client/v4/accounts/<account>/ai/run/@cf/cloudflare/clef` with `model`,
+  /client/v4/accounts/<account>/ai/run/@cf/cloudflare/clef-2` with `model`,
   `state` and `questions`. The answer is in the `result` of the Cloudflare
   envelope. An answer whose `success` is not `true` is `provider_error`.
-- **No version.** The answer names its model as `clef`. The server refuses an
-  answer of another model, but it cannot see a new version of the same model:
-  Cloudflare can change it.
+- **Model identity.** The request and response must both name `clef-2`.
+  The server rejects another model's answer. Both reconciliation and entry
+  include the model in the snapshot fingerprint, so an old `clef` answer
+  stays in history but cannot satisfy a Clef 2 request. The first request
+  for that input uses the normal quota. No database migration is needed.
 - **Rounding.** Clef writes each probability with four decimal places. With
   255 options the sum can be wrong by 0.013, so the sum check allows 0.00005
   for each option, plus 0.001.
 - **Options.** A choice question takes at most 255 options. The category
   question has at most 254 accounts and `none`.
-- **The allowance.** Workers AI gives 10,000 neurons each UTC day for the
-  whole account, about 458,000 input tokens of `clef`. Above it, a Workers
-  Free account gets errors, which the server stores as failed requests.
+- **Cost and allowance.** [Clef 2](https://developers.cloudflare.com/changelog/post/2026-12-11-clef-2-workers-ai/)
+  costs $0.24 per million input tokens. Output tokens are free. The
+  [Workers AI allowance](https://developers.cloudflare.com/workers-ai/platform/pricing/)
+  of 10,000 neurons per UTC day covers about 458,000 input tokens if the
+  account uses it only for Clef 2. Workers Paid bills $0.011 per 1,000
+  neurons above the allowance. Workers Free rejects excess requests.
+  The app's separate limit of 100 attempts per book per UTC day still
+  covers both suggestion features together.
 - **Tests.** `TYPESAFE_CLEF_API_URL` replaces the Cloudflare origin. The HTTP
   tests use it with a local mock (`tests/http/clef-provider.test.ts` checks
   the URL, the token and the envelope).
 
-**Why Clef, and what it cost.** Until 2026-11 the provider was TypeSafe's
+**Historical comparison of the original Clef and Jev.** Until 2026-11 the provider was TypeSafe's
 `jev-1.13.0`. On 2026-11-10, 64 stored production requests of 30 days were
 sent again to Clef. On the reconciliation questions Clef chose Jev's payee on
 18 of 18 and Jev's category on 14 of 18, and was right as often on the rows
@@ -128,7 +135,7 @@ together until the old ones are 30 days old.
   transaction notes, asset and liability account names, account numbers, and
   Plaid IDs/tokens are omitted. Request
   bodies never enter logs or analytics.
-- The HTTP adapter sends the model `clef` and the prompt
+- The HTTP adapter sends the model `clef-2` and the prompt
   `plaid-match-v3`, validates the complete Choice distribution of every answer,
   allows `none`, and times out after five seconds without automatic retry. A
   returned score is not displayed as a percentage of proven accuracy. Each
@@ -219,7 +226,7 @@ settings revision are the same; else it drops it. The form waits 400 ms before t
 typed past (an exact match on the way to a longer name) makes no call.
 
 **The chip.** Under the payee: "Filled from: Groceries · $42.10 (history)",
-"(Clef)", "(Clef was not sure)" for `none`, or "(your pick)". The chip
+"(Clef 2)", "(Clef 2 was not sure)" for `none`, or "(your pick)". The chip
 and the outcome name the fill that the form shows: a dropped answer of the model
 changes neither. Beside the chip, "or" and up to two buttons show the next
 patterns (`QUICK_PICKS` in `EntryPatternChip.tsx`): one click picks one. They

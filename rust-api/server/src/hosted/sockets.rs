@@ -61,7 +61,8 @@ impl Attachment {
     fn headers(&self) -> HeaderMap {
         let cookie = self.session.as_deref().map(|token| {
             format!(
-                "counterpoise_session={}",
+                "{}={}",
+                crate::auth::session_name(),
                 utf8_percent_encode(token, NON_ALPHANUMERIC)
             )
         });
@@ -590,7 +591,7 @@ mod tests {
         );
         keyed.insert(
             "cookie",
-            format!("counterpoise_session={}", "s".repeat(20_000))
+            format!("{}={}", crate::auth::session_name(), "s".repeat(20_000))
                 .parse()
                 .unwrap(),
         );

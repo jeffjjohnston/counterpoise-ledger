@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
+import { FormError, useFormError } from "@/components/ui/FormError";
 import { apiGet, apiPost, apiDelete, toMessage } from "@/lib/api-client";
 import {
   CredentialLimitsFields,
@@ -39,44 +40,45 @@ export function ApiKeyManager() {
   const [newKeyName, setNewKeyName] = useState("");
   const [newKeyValue, setNewKeyValue] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
-  const [error, setError] = useState("");
-  const [copied, setCopied] = useState(false);
+  const formError = useFormError<"name">();
+  const { show: showError } = formError;
+
   const [books, setBooks] = useState<LimitBook[]>([]);
   const [limits, setLimits] = useState<CredentialLimits>(NO_LIMITS);
   const [expiresInDays, setExpiresInDays] = useState("");
 
-  const fetchKeys = async () => {
+  const fetchKeys = useCallback(async () => {
     try {
       const data = await apiGet<ApiKey[]>("/api/auth/api-keys");
       setKeys(data);
     } catch (err) {
-      setError(toMessage(err, "Failed to load API keys"));
+      showError(toMessage(err, "Failed to load API keys"));
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [showError]);
 
   useEffect(() => {
-    // fetchKeys already catches its own errors into `error` in a
+    // fetchKeys already catches its own errors into the form error in a
     // try/finally; it cannot reject.
     void fetchKeys();
     // The books to limit a key to. Without them the form offers all books.
     apiGet<LimitBook[]>("/api/books")
       .then((data) => setBooks(data.map(({ id, name }) => ({ id, name }))))
       .catch(() => setBooks([]));
-  }, []);
+  }, [fetchKeys]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError("");
+    formError.clear();
     setNewKeyValue(null);
     if (!newKeyName.trim()) {
-      setError("Key name is required");
+      formError.show("Key name is required", "name");
       return;
     }
     const invalid = limitsError(limits);
     if (invalid) {
-      setError(invalid);
+      formError.show(invalid);
       return;
     }
 
@@ -92,30 +94,24 @@ export function ApiKeyManager() {
       setNewKeyName("");
       setLimits(NO_LIMITS);
       setExpiresInDays("");
-      // fetchKeys already catches its own errors into `error` in a
+      // fetchKeys already catches its own errors into the form error in a
       // try/finally; it cannot reject.
       void fetchKeys();
     } catch (err) {
-      setError(toMessage(err, "Failed to create API key"));
+      formError.show(toMessage(err, "Failed to create API key"));
     } finally {
       setIsCreating(false);
     }
   };
 
   const handleDelete = async (id: number) => {
+    // A new alert for each failure, also with the same text.
+    formError.clear();
     try {
       await apiDelete(`/api/auth/api-keys/${id}`);
       setKeys(keys.filter((k) => k.id !== id));
     } catch (err) {
-      setError(toMessage(err, "Failed to delete API key"));
-    }
-  };
-
-  const handleCopy = async () => {
-    if (newKeyValue) {
-      await navigator.clipboard.writeText(newKeyValue);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      formError.show(toMessage(err, "Failed to delete API key"));
     }
   };
 
@@ -123,11 +119,7 @@ export function ApiKeyManager() {
 
   return (
     <div className="space-y-4">
-      {error && (
-        <div className="bg-danger-subtle border border-border text-fg-danger px-4 py-3 rounded-lg text-sm">
-          {error}
-        </div>
-      )}
+      <FormError {...formError.props} />
 
       {newKeyValue && (
         <div className="bg-warning-subtle border border-border px-4 py-3 rounded-lg text-sm space-y-2">
@@ -138,14 +130,7 @@ export function ApiKeyManager() {
             <code className="flex-1 bg-surface-inset px-3 py-2 rounded text-xs font-mono break-all">
               {newKeyValue}
             </code>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={handleCopy}
-            >
-              {copied ? "Copied!" : "Copy"}
-            </Button>
+            <CopyKey value={newKeyValue} />
           </div>
         </div>
       )}
@@ -156,7 +141,11 @@ export function ApiKeyManager() {
           label="New API key"
           placeholder="e.g., Claude Desktop"
           value={newKeyName}
-          onChange={(e) => setNewKeyName(e.target.value)}
+          {...formError.field("name")}
+          onChange={(e) => {
+            formError.changed("name");
+            setNewKeyName(e.target.value);
+          }}
         />
         <CredentialLimitsFields books={books} value={limits} onChange={setLimits} idPrefix="api-key" />
         <Select
@@ -218,6 +207,38 @@ export function ApiKeyManager() {
           No API keys yet. Create one to use with the MCP server.
         </p>
       )}
+    </div>
+  );
+}
+
+function CopyKey({ value }: { value: string }) {
+  const [message, setMessage] = useState("");
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const attempt = useRef(0);
+  useEffect(() => () => {
+    attempt.current++;
+    clearTimeout(timer.current);
+  }, []);
+
+  async function copy() {
+    const current = ++attempt.current;
+    clearTimeout(timer.current);
+    setMessage("");
+    let result = "Copied";
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      result = "Copy failed. Select the key and copy it manually.";
+    }
+    if (current !== attempt.current) return;
+    setMessage(result);
+    timer.current = setTimeout(() => setMessage(""), 4000);
+  }
+
+  return (
+    <div className="max-w-40">
+      <Button type="button" variant="secondary" size="sm" onClick={() => void copy()}>Copy</Button>
+      <p role="status" className="text-xs text-fg-secondary">{message}</p>
     </div>
   );
 }

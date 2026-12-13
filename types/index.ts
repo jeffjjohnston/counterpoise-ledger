@@ -251,6 +251,34 @@ export type PlaidLinkData = {
   rawJson: string;
 };
 
+/** A copy of the alert that a note came from. The prune of old reviews does not delete it. */
+export type NoteSource = {
+  kind: string;
+  category: string;
+  title: string;
+  payees: string[];
+  recurringRuleId: number | null;
+  periodStart: string;
+};
+
+/** A note of the owner, which each later review sends to the model. */
+export type WeeklyReviewNote = {
+  id: number;
+  text: string;
+  /** The last day (YYYY-MM-DD) that the note applies. Null: no end. */
+  appliesUntil: string | null;
+  /** Null for a note that was not written from an alert. */
+  source: NoteSource | null;
+  createdAt: string;
+  updatedAt: string;
+  keptAt: string | null;
+  /** True when appliesUntil is before today, in the app's zone. */
+  expired: boolean;
+};
+
+/** A note that the review thinks is out of date, and why. */
+export type StaleNote = { noteId: number; text: string; reason: string };
+
 export type WeeklyReviewKind = "check" | "insight";
 export type WeeklyReviewCategory =
   | "duplicate" | "missed_payment" | "unusual_amount" | "price_change"
@@ -281,6 +309,8 @@ export interface WeeklyReview {
   startedAt: string;
   completedAt: string | null;
   items: WeeklyReviewItem[];
+  /** Notes that the review thinks are out of date. The server removes the notes deleted or kept since. */
+  staleNotes: StaleNote[];
 }
 
 export interface WeeklyReviewState {

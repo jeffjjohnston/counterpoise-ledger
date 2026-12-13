@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import { FormError, useFormError } from "@/components/ui/FormError";
 import { evaluateExpression } from "@/lib/wasm-client";
 import { resolveAmountOnBlur } from "@/lib/wasm-client";
 import { toMessage } from "@/lib/api-client";
@@ -49,20 +50,20 @@ export function PriceHistoryEditForm({
   const [source, setSource] = useState(priceEntry.source ?? "");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const formError = useFormError<"date" | "price">();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
+    formError.clear();
 
     if (!priceDate) {
-      setError("Date is required");
+      formError.show("Date is required", "date");
       return;
     }
 
     const priceMicros = parsePriceInput(priceInput);
     if (priceMicros === null) {
-      setError("Please enter a valid price greater than zero");
+      formError.show("Please enter a valid price greater than zero", "price");
       return;
     }
 
@@ -74,7 +75,7 @@ export function PriceHistoryEditForm({
         source: source.trim() || null,
       });
     } catch (err) {
-      setError(toMessage(err, "Failed to update price"));
+      formError.show(toMessage(err, "Failed to update price"));
       setIsSubmitting(false);
     }
   };
@@ -84,22 +85,20 @@ export function PriceHistoryEditForm({
       return;
     }
 
+    // A new alert for each failure, also with the same text.
+    formError.clear();
     setIsDeleting(true);
     try {
       await onDelete();
     } catch (err) {
-      setError(toMessage(err, "Failed to delete price"));
+      formError.show(toMessage(err, "Failed to delete price"));
       setIsDeleting(false);
     }
   };
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
-      {error && (
-        <div className="bg-danger-subtle border border-border text-fg-danger px-4 py-3 rounded">
-          {error}
-        </div>
-      )}
+      <FormError {...formError.props} />
 
       <div>
         <label htmlFor="priceDate" className="block text-sm font-medium text-fg-secondary mb-1">
@@ -109,7 +108,11 @@ export function PriceHistoryEditForm({
           id="priceDate"
           type="date"
           value={priceDate}
-          onChange={(e) => setPriceDate(e.target.value)}
+          {...formError.field("date")}
+          onChange={(e) => {
+            formError.changed("date");
+            setPriceDate(e.target.value);
+          }}
           required
         />
       </div>
@@ -122,7 +125,11 @@ export function PriceHistoryEditForm({
           id="price"
           type="text"
           value={priceInput}
-          onChange={(e) => setPriceInput(e.target.value)}
+          {...formError.field("price")}
+          onChange={(e) => {
+            formError.changed("price");
+            setPriceInput(e.target.value);
+          }}
           onBlur={() => setPriceInput(resolveAmountOnBlur(priceInput))}
           placeholder="0.00"
           required

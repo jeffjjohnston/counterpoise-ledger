@@ -183,6 +183,63 @@ describe("transaction register HTTP parity", () => {
     expect(normalized(body)).toMatchSnapshot();
   });
 
+  it("gives the register of an account, with the cash account of an investment account", async () => {
+    // A plain account: the same page as accountId.
+    const plain = await page(`registerAccountId=${ids.checking}&limit=3&offset=2`);
+    const byAccount = await page(`accountId=${ids.checking}&limit=3&offset=2`);
+    expect(plain).toEqual(byAccount);
+
+    const brokerage = await createAccount({ name: "Register Brokerage", type: "asset", subtype: "investment" });
+    // An investment account without a cash child is a plain register.
+    const buy = await createTransactionWithSplits({
+      date: "2025-03-01", description: "Register buy",
+      splits: [{ accountId: brokerage.id, amount: 10_000 }, { accountId: ids.checking, amount: -10_000 }],
+    });
+    expect(await page(`registerAccountId=${brokerage.id}`)).toEqual(await page(`accountId=${brokerage.id}`));
+
+    const cash = await createAccount({ name: "Register Cash", type: "asset", subtype: "bank", parentId: brokerage.id, isInvestmentCash: true });
+    await createTransactionWithSplits({
+      date: "2025-03-02", description: "Register deposit",
+      splits: [{ accountId: cash.id, amount: 7_000 }, { accountId: ids.checking, amount: -7_000 }],
+    });
+    await createTransactionWithSplits({
+      date: "2025-03-03", description: "Register fee",
+      splits: [{ accountId: cash.id, amount: -500 }, { accountId: ids.checking, amount: 500 }],
+    });
+    const register = await page(`registerAccountId=${brokerage.id}&limit=1`);
+    expect(register).toEqual(await page(`accountIds=${brokerage.id},${cash.id}&balanceAccountId=${cash.id}&limit=1`));
+    expect(descriptions(register.transactions)).toEqual(["Register fee"]);
+    expect(register.totalCount).toBe(3);
+    // The starting balance is that of the cash account below the page.
+    expect(register.startingBalance).toBe(7_000);
+    // The cash account itself is a plain register.
+    expect((await page(`registerAccountId=${cash.id}`)).totalCount).toBe(2);
+    expect(buy.id).toBeGreaterThan(0);
+    // With two cash children the first in the order of the account list
+    // (type, then name) is used, as in the page, although its id is higher.
+    const second = await createAccount({ name: "A first by name", type: "asset", subtype: "bank", parentId: brokerage.id, isInvestmentCash: true });
+    await createTransactionWithSplits({
+      date: "2025-03-04", description: "Second cash",
+      splits: [{ accountId: second.id, amount: 300 }, { accountId: ids.checking, amount: -300 }],
+    });
+    const two = await page(`registerAccountId=${brokerage.id}&limit=1`);
+    expect(two).toEqual(await page(`accountIds=${brokerage.id},${second.id}&balanceAccountId=${second.id}&limit=1`));
+    expect(descriptions(two.transactions)).toEqual(["Second cash"]);
+    expect(two.totalCount).toBe(2);
+    // The account list, which the page reads, gives the same child first.
+    type Node = { id: number; isInvestmentCash: boolean; children?: Node[] };
+    const find = (nodes: Node[]): Node | undefined => {
+      for (const node of nodes) {
+        if (node.id === brokerage.id) return node;
+        const below = find(node.children ?? []);
+        if (below) return below;
+      }
+      return undefined;
+    };
+    const listed = (await ok("/api/b/1/accounts?includeInactive=true")) as Node[];
+    expect(find(listed)?.children?.find((child) => child.isInvestmentCash)?.id).toBe(second.id);
+  });
+
   it("refuses invalid filters and IDs from another book with the Node bodies", async () => {
     const all = transactionListSchema.parse(await ok("/api/b/1/transactions?limit=0"));
     const cases: Array<[string, number, string]> = [
@@ -190,6 +247,10 @@ describe("transaction register HTTP parity", () => {
       ["accountId=1.5", 400, "Invalid accountId"],
       ["accountIds=a,", 400, "Invalid accountIds"],
       ["balanceAccountId=0", 400, "Invalid balanceAccountId"],
+      ["registerAccountId=0", 400, "Invalid registerAccountId"],
+      [`registerAccountId=${ids.otherAccount}`, 400, "Invalid registerAccountId"],
+      [`registerAccountId=${ids.checking}&accountId=${ids.checking}`, 400, "registerAccountId cannot be used with accountId, accountIds or balanceAccountId"],
+      [`registerAccountId=${ids.checking}&balanceAccountId=${ids.savings}`, 400, "registerAccountId cannot be used with accountId, accountIds or balanceAccountId"],
       ["payeeId=x", 400, "Invalid payeeId"],
       ["recurringRuleId=", 400, "Invalid recurringRuleId"],
       ["startDate=2025-02-30", 400, "Invalid ISO date"],

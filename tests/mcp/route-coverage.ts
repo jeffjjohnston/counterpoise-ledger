@@ -86,6 +86,7 @@ export const ROUTE_TOOLS: Record<string, string[]> = {
   "GET /b/[bookId]/sync/reconcile": ["get_reconcile_candidates"],
   "POST /b/[bookId]/sync/accounts/[id]/reconcile": ["reconcile_plaid_transaction"],
   "GET /b/[bookId]/weekly-review": ["get_weekly_review"],
+  "GET /b/[bookId]/weekly-review/notes": ["get_weekly_review"],
 };
 
 export const ROUTE_WAIVERS: Record<string, string> = {
@@ -109,6 +110,10 @@ export const ROUTE_WAIVERS: Record<string, string> = {
   "POST /b/[bookId]/weekly-review/run": "A paid external AI call; an AI client must not start it. Decided 2026-10-12.",
   "POST /b/[bookId]/weekly-review/items/[id]/dismiss": "Dismissal is the user's judgment in the dashboard card.",
   "POST /b/[bookId]/weekly-review/items/[id]/restore": "Undo of a dismissal in the dashboard card.",
+  "POST /b/[bookId]/weekly-review/notes": "A note is the user's judgment, as a dismissal is.",
+  "PATCH /b/[bookId]/weekly-review/notes/[id]": "A note is the user's judgment, as a dismissal is.",
+  "DELETE /b/[bookId]/weekly-review/notes/[id]": "A note is the user's judgment, as a dismissal is.",
+  "POST /b/[bookId]/weekly-review/notes/[id]/keep": "A note is the user's judgment, as a dismissal is.",
   "GET /cron/weekly-review": "CRON_SECRET machine endpoint for the scheduled job, not a user capability.",
   // Permanent — excluded by the 2026-08-23 parity design.
   "POST /auth/login": "Session auth. MCP authenticates with an API key.",

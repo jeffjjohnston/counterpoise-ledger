@@ -277,10 +277,19 @@ async fn read_text(bucket: &worker::Bucket, key: &str) -> Result<Option<String>>
 /// The request's cookies, as the gate reads them.
 fn cookie_headers(request: &Request) -> Result<http::HeaderMap> {
     let mut headers = http::HeaderMap::new();
-    if let Some(cookie) = request.headers().get("cookie")?
-        && let Ok(value) = http::HeaderValue::from_str(&cookie)
-    {
-        headers.insert(http::header::COOKIE, value);
+    // Keep the browser metadata used to distinguish native cookie clients.
+    for name in [
+        "cookie",
+        "sec-fetch-mode",
+        "sec-fetch-site",
+        "origin",
+        "referer",
+    ] {
+        if let Some(raw) = request.headers().get(name)?
+            && let Ok(value) = http::HeaderValue::from_str(&raw)
+        {
+            headers.insert(name, value);
+        }
     }
     Ok(headers)
 }

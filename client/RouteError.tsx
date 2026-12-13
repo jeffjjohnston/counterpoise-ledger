@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useRouteError } from "react-router";
 import { Button } from "@/components/ui/Button";
+import { usePageTitle } from "@/hooks/usePageTitle";
 import { isChunkLoadError, reloadOnceForStaleChunk } from "./stale-chunk";
 
 /**
@@ -17,6 +18,7 @@ export function RouteError() {
   const chunkError = isChunkLoadError(error);
   // A chunk error shows "Loading" until the effect knows if a reload started.
   const [reloading, setReloading] = useState(chunkError);
+  usePageTitle(reloading ? null : chunkError ? "This page did not load" : "Something went wrong");
 
   useEffect(() => {
     console.error(error);

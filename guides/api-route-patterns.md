@@ -71,7 +71,7 @@ pub(crate) async fn list_payees(
   fields into a write. That is what stops a client setting `book_id`, `id`,
   or any other column it does not own.
 - **Referenced IDs**: an ID that references another row (`parentId`,
-  `payeeId`, `balanceAccountId`, …) must be proved to belong to this book
+  `payeeId`, `balanceAccountId`, `registerAccountId`, …) must be proved to belong to this book
   before use. A validator proves the shape of an ID, not that it is yours.
   `require_account_parent()` in `validation.rs` checks `id` **and** `book_id`;
   follow that pattern.
@@ -238,7 +238,12 @@ liability accounts with a value that is not zero at one or more points,
 ordered by name) and each point adds `groups` (one value for each group, in
 the same order). Each account value, and the market value of an investment
 account, goes to its top-level ancestor. Another `groupBy` value is 400
-`Invalid groupBy`. Without `groupBy`, the response has `points` only. The
+`Invalid groupBy`. Without `groupBy`, the response has `points` only.
+`today` (optional, `YYYY-MM-DD`) is the caller's today: the default of
+`endDate`, and the date from which the last point uses the newest price
+(see [securities-and-prices.md](securities-and-prices.md)). Without it, the
+server's today in the app's zone. The dashboard sends the browser-local date
+as `endDate` and `today`. The
 register chart reads `GET /api/b/[bookId]/accounts/[id]/balance-history`
 (`routes/account_balance.rs`): the balance at each month end and at
 `endDate`, from the month of the later of `startDate` and the first split.
@@ -333,6 +338,8 @@ recurrence math is `ledger_core::recurring`. The routes keep these Node rules:
   `z.unknown()`. Rust keeps each value as sent. A text column stores
   JavaScript `String(value)`, as the Node route wrote it. A day list stores
   `JSON.stringify(value)`. The interval is bound as text, as Node sent it.
+  One rule is not from Node: an interval below 1 gets a 400 before the write
+  (see [recurring-transactions.md](recurring-transactions.md)).
 - A write validates first. Then one database transaction resolves the payee
   and writes the rule and its template splits. A payee that `payeeName`
   creates rolls back with a failed write.

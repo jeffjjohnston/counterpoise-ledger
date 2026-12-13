@@ -1,4 +1,5 @@
 import { ACCESS_REDIRECT, accessExpired, renewAccessSession } from "./access-session";
+import { keepPrefetch, takePrefetch } from "./prefetch";
 
 /**
  * The single client-side entry point for talking to this app's API.
@@ -20,6 +21,11 @@ export class ApiError extends Error {
 }
 
 export type ApiInit = Omit<RequestInit, "body"> & { body?: unknown };
+
+/** A JSON parse failure of a body, in every browser. */
+function isParseFailure(e: unknown): boolean {
+  return e instanceof SyntaxError || (e instanceof DOMException && e.name === "SyntaxError");
+}
 
 export async function apiFetch<T>(url: string, init: ApiInit = {}): Promise<T> {
   const { body, headers, ...rest } = init;
@@ -59,8 +65,9 @@ export async function apiFetch<T>(url: string, init: ApiInit = {}): Promise<T> {
   // Routes used by this helper answer with JSON. The book's live updates use
   // a WebSocket directly and never pass through here. res.json() can
   // still reject, and only a genuine parse failure is tolerable here — a
-  // 500 serving an HTML error page, or an empty body. Both reject with
-  // SyntaxError.
+  // 500 serving an HTML error page, or an empty body (a 204). Both reject
+  // with a SyntaxError. Safari (WebKit) rejects with a DOMException named
+  // "SyntaxError", not with a JavaScript SyntaxError: accept both.
   //
   // Everything else is a transport failure and MUST propagate: an abort or
   // timeout landing mid-body, or a connection dropped mid-stream. Swallowing
@@ -73,7 +80,7 @@ export async function apiFetch<T>(url: string, init: ApiInit = {}): Promise<T> {
   try {
     payload = await res.json();
   } catch (e) {
-    if (!(e instanceof SyntaxError)) throw e;
+    if (!isParseFailure(e)) throw e;
   }
 
   if (!res.ok) {
@@ -90,7 +97,38 @@ export async function apiFetch<T>(url: string, init: ApiInit = {}): Promise<T> {
 }
 
 export function apiGet<T>(url: string, init?: ApiInit): Promise<T> {
+  // A request that started before this caller's code loaded (lib/prefetch.ts).
+  // Only a plain GET takes it: an init with headers or other options asks for
+  // a request of its own. An aborted signal goes to fetch, which rejects.
+  const { signal, ...options } = init ?? {};
+  if (Object.keys(options).length === 0 && !signal?.aborted) {
+    const kept = takePrefetch(url);
+    if (kept) return abortable(kept as Promise<T>, signal ?? undefined);
+  }
   return apiFetch<T>(url, { ...init, method: "GET" });
+}
+
+/**
+ * Starts a GET of `url` now, for the first `apiGet` of the same URL. The
+ * request has no signal: the caller that takes it can stop its wait, but not
+ * the request.
+ */
+export function apiPrefetch(url: string): void {
+  keepPrefetch(url, apiFetch(url, { method: "GET" }));
+}
+
+/**
+ * `promise`, but it rejects with the reason of `signal` when that aborts
+ * first, as a fetch with the signal does. The callers that check
+ * `err.name === "AbortError"` thus see the same error.
+ */
+function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
 }
 
 export function apiPost<T>(url: string, body?: unknown, init?: ApiInit): Promise<T> {

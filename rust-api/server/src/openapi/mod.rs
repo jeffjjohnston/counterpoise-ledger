@@ -184,7 +184,9 @@ pub(crate) fn document() -> OpenApi {
         )
         .security_scheme(
             "cookieAuth",
-            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new("counterpoise_session"))),
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(
+                "__Host-counterpoise_session",
+            ))),
         )
         .build();
     let info = InfoBuilder::new()

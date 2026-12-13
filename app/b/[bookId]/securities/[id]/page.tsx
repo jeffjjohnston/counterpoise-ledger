@@ -19,6 +19,7 @@ import { useLatestRequest } from "@/hooks/useLatestRequest";
 import { ApiError, apiGet, apiPut, apiDelete, toMessage } from "@/lib/api-client";
 import { useToast } from "@/components/ui/ToastProvider";
 import type { Security } from "@/types/db";
+import { usePageTitle } from "@/hooks/usePageTitle";
 
 type SecurityDetail = Security & {
   latestPriceMicros: number | null;
@@ -93,6 +94,10 @@ async function getPages<T>(
     totalCount: pages[pages.length - 1]?.totalCount,
   };
 }
+
+// The edit button of a stock split row and of a price row.
+const ROW_EDIT_BUTTON =
+  "inline-flex h-8 w-8 items-center justify-center rounded-md text-fg-tertiary hover:bg-surface-tertiary hover:text-fg-secondary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-border-focus";
 
 const securityTypeLabels: Record<Security["securityType"], string> = {
   stock: "Stock",
@@ -199,6 +204,7 @@ export default function SecurityDetailPage() {
   const params = useParams<{ id: string }>();
   const securityId = Number(params.id);
   const [security, setSecurity] = useState<SecurityDetail | null>(null);
+  usePageTitle(security?.name);
   const [positionsByAccount, setPositionsByAccount] = useState<PositionByAccount[]>([]);
   const [splits, setSplits] = useState<SecuritySplit[]>([]);
   const [totalSplitsCount, setTotalSplitsCount] = useState(0);
@@ -828,6 +834,11 @@ export default function SecurityDetailPage() {
                   <th className="px-6 py-3 text-left font-medium">Split Ratio</th>
                   <th className="px-6 py-3 text-left font-medium">Account</th>
                   <th className="px-6 py-3 text-left font-medium">Transaction</th>
+                  {canWrite && (
+                    <th className="px-6 py-3">
+                      <span className="sr-only">Actions</span>
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-border-secondary">
@@ -852,6 +863,25 @@ export default function SecurityDetailPage() {
                       <td className="px-6 py-4 text-fg-secondary">
                         {split.transactionDescription || "No description"}
                       </td>
+                      {canWrite && (
+                        <td className="px-6 py-2 text-right">
+                          {/* The keyboard path to the editor. The row click
+                              stays as a pointer shortcut. */}
+                          <button
+                            type="button"
+                            aria-label={`Edit stock split of ${formatDate(split.transactionDate)}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditingSplit(split);
+                            }}
+                            className={ROW_EDIT_BUTTON}
+                          >
+                            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536M9 13l6.5-6.5a2.5 2.5 0 113.536 3.536L12.5 16.5 8 17.5 9 13zM5 20h14" />
+                            </svg>
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))}
               </tbody>
@@ -876,12 +906,17 @@ export default function SecurityDetailPage() {
                         <th className="px-6 py-3 text-left font-medium">Date</th>
                         <th className="px-6 py-3 text-right font-medium">Price</th>
                         <th className="px-6 py-3 text-right font-medium">Source</th>
+                        {canWrite && (
+                          <th className="px-6 py-3">
+                            <span className="sr-only">Actions</span>
+                          </th>
+                        )}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border-secondary">
                       {priceHistory.length === 0 ? (
                         <tr>
-                          <td className="px-6 py-8 text-center text-fg-tertiary" colSpan={3}>
+                          <td className="px-6 py-8 text-center text-fg-tertiary" colSpan={canWrite ? 4 : 3}>
                             No historical prices available.
                           </td>
                         </tr>
@@ -902,6 +937,25 @@ export default function SecurityDetailPage() {
                             <td className="px-6 py-4 text-right text-fg-secondary">
                               {price.source ?? "—"}
                             </td>
+                            {canWrite && (
+                        <td className="px-6 py-2 text-right">
+                          {/* The keyboard path to the editor. The row click
+                              stays as a pointer shortcut. */}
+                          <button
+                            type="button"
+                            aria-label={`Edit price of ${formatDate(price.priceDate)}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditingPrice(price);
+                            }}
+                            className={ROW_EDIT_BUTTON}
+                          >
+                            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536M9 13l6.5-6.5a2.5 2.5 0 113.536 3.536L12.5 16.5 8 17.5 9 13zM5 20h14" />
+                            </svg>
+                          </button>
+                        </td>
+                      )}
                           </tr>
                         ))
                       )}

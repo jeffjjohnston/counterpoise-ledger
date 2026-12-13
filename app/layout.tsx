@@ -1,4 +1,5 @@
-import { Outlet, ScrollRestoration } from "react-router";
+import { useEffect, useRef } from "react";
+import { Outlet, ScrollRestoration, useLocation, useMatches, useNavigationType } from "react-router";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { ToastProvider } from "@/components/ui/ToastProvider";
 import { ConfirmProvider } from "@/components/ui/ConfirmProvider";
@@ -9,12 +10,27 @@ import { UpdateBanner } from "@/client/UpdateBanner";
  * and the body classes are in `index.html`.
  */
 export default function RootLayout() {
+  const { pathname } = useLocation();
+  const navigation = useNavigationType();
+  const previous = useRef(pathname);
+  const inBook = useMatches().some((match) => match.id === "book");
+
+  useEffect(() => {
+    const changed = previous.current !== pathname;
+    previous.current = pathname;
+    if (!changed || navigation === "POP") return;
+    const main = document.getElementById("main-content");
+    if (main && !main.contains(document.activeElement) && !document.activeElement?.closest('[aria-modal="true"]')) {
+      main.focus({ preventScroll: true });
+    }
+  }, [pathname, navigation]);
+
   return (
     <>
       <ThemeProvider>
         <ToastProvider>
           <ConfirmProvider>
-            <Outlet />
+            {inBook ? <Outlet /> : <main id="main-content" tabIndex={-1}><Outlet /></main>}
             <UpdateBanner />
           </ConfirmProvider>
         </ToastProvider>

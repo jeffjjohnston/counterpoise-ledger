@@ -230,6 +230,30 @@ describe("SplitEditor", () => {
     expect(newSplits[2].amount).toBe(-2000);
   });
 
+  it("does not resolve an amount on the Enter that confirms an IME candidate", () => {
+    const splits: SplitInput[] = [
+      { accountId: 1, amount: 0 },
+      { accountId: 2, amount: 0 },
+    ];
+    const onChange = vi.fn();
+
+    render(<SplitEditor splits={splits} onChange={onChange} accounts={mockAccounts} />);
+
+    const debit = screen.getAllByPlaceholderText("0.00")[0];
+    fireEvent.change(debit, { target: { value: "10+5" } });
+    onChange.mockClear();
+
+    // No amount resolves, and the key does not go on to submit the form.
+    expect(fireEvent.keyDown(debit, { key: "Enter", isComposing: true })).toBe(false);
+    expect(fireEvent.keyDown(debit, { key: "Enter", keyCode: 229 })).toBe(false);
+    expect(debit).toHaveValue("10+5");
+    expect(onChange).not.toHaveBeenCalled();
+
+    // A plain Enter resolves the expression.
+    expect(fireEvent.keyDown(debit, { key: "Enter", keyCode: 13 })).toBe(false);
+    expect(debit).toHaveValue("15.00");
+  });
+
   it("does not show remove button when only 2 splits", () => {
     const splits: SplitInput[] = [
       { accountId: 1, amount: 5000 },
@@ -432,5 +456,22 @@ describe("SplitEditor", () => {
     expect(debitInput.selectionStart).toBe(0);
     expect(debitInput.selectionEnd).toBe(debitInput.value.length);
     expect(debitInput.value).not.toBe("");
+  });
+
+  it("gives each control of a row a name with its line number", () => {
+    const splits: SplitInput[] = [
+      { accountId: 1, amount: 100 },
+      { accountId: 2, amount: -60 },
+      { accountId: 2, amount: -40 },
+    ];
+    render(<SplitEditor splits={splits} onChange={vi.fn()} accounts={mockAccounts} />);
+
+    for (const line of [1, 2, 3]) {
+      expect(screen.getByRole("combobox", { name: `Account, line ${line}` })).toBeInTheDocument();
+      expect(screen.getByRole("textbox", { name: `Debit, line ${line}` })).toBeInTheDocument();
+      expect(screen.getByRole("textbox", { name: `Credit, line ${line}` })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: `Remove line ${line}` })).toBeInTheDocument();
+    }
+    expect(screen.getByRole("textbox", { name: "Debit, line 1" })).toHaveValue("1.00");
   });
 });

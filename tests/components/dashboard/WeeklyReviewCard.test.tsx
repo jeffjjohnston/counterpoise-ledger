@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { WeeklyReviewState } from "@/types";
 import { notifyWeeklyReviewSettings } from "@/lib/weekly-review";
 import { useBookRole } from "@/components/BookRoleProvider";
@@ -21,7 +21,19 @@ const review = {
     { id: 2, kind: "insight", category: "spending_change", title: "Groceries up 30%", detail: "Above your average.", transactionIds: [], transactions: [], recurringRuleId: null, dismissedAt: null },
     { id: 3, kind: "check", category: "missed_payment", title: "Rent not seen", detail: "Expected on the 1st.", transactionIds: [], transactions: [], recurringRuleId: 4, dismissedAt: null },
   ],
+  staleNotes: [],
 } as const;
+
+const staleNotes = [
+  { noteId: 5, text: "United charges each ticket on its own.", reason: "The last two United rows were one ticket." },
+  { noteId: 6, text: "Payroll is low until January.", reason: "The deposit is back at the rule amount." },
+];
+
+const savedNote = {
+  id: 5, text: "Two tickets, one per person.", appliesUntil: "2027-01-31",
+  source: { kind: "check", category: "duplicate", title: "Costco $142.10 twice", payees: ["Costco"], recurringRuleId: null, periodStart: "2026-10-05" },
+  createdAt: "2026-10-12T06:00:00Z", updatedAt: "2026-10-12T06:00:00Z", keptAt: null, expired: false,
+};
 
 function state(overrides: Partial<WeeklyReviewState> = {}): WeeklyReviewState {
   return { configured: true, enabled: true, latest: review as unknown as WeeklyReviewState["latest"], running: null, lastFailure: null, ...overrides };
@@ -243,6 +255,273 @@ describe("WeeklyReviewCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Dismiss Costco $142.10 twice" }));
     await waitFor(() => expect(screen.queryByText("Costco $142.10 twice")).toBeNull());
     await act(async () => { release?.(); await Promise.resolve(); });
-    expect(await screen.findByRole("status")).toHaveTextContent(/reviewing/i);
+    // The Undo line of the dismissal is a status too.
+    await waitFor(() => expect(screen.getAllByRole("status").map((status) => status.textContent)).toContain("Reviewing…"));
+  });
+  it("Add note posts the text, date and item ID, removes the item and offers Undo", async () => {
+    const dismissed = new Set<number>();
+    const calls = mockFetch((url, init) => {
+      if (url.endsWith("/notes") && init?.method === "POST") {
+        dismissed.add(1);
+        return { note: savedNote, dismissedItemId: 1 };
+      }
+      return serverState(dismissed);
+    });
+    render(<WeeklyReviewCard bookId="1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add note to Costco $142.10 twice" }));
+    const text = screen.getByLabelText("Note for later reviews");
+    // The form opens with the focus in the text.
+    expect(text).toHaveFocus();
+    expect(text).toHaveAttribute("maxLength", "500");
+    fireEvent.change(text, { target: { value: "  Two tickets, one per person.  " } });
+    fireEvent.change(screen.getByLabelText("Applies until"), { target: { value: "2027-01-31" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByText("Costco $142.10 twice")).not.toBeInTheDocument());
+    const post = calls.find((call) => call.url === "/api/b/1/weekly-review/notes");
+    expect(post?.init?.method).toBe("POST");
+    expect(JSON.parse(String(post?.init?.body))).toEqual({ text: "Two tickets, one per person.", appliesUntil: "2027-01-31", itemId: 1 });
+    expect(screen.getByText(/note saved\./i)).toBeInTheDocument();
+    // A screen reader hears the result: the line is a live region.
+    expect(screen.getByRole("status")).toHaveTextContent("Note saved.");
+    expect(screen.getByRole("button", { name: /undo/i })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Note for later reviews")).not.toBeInTheDocument();
+  });
+
+  it("sends no date when Applies until is empty", async () => {
+    const calls = mockFetch((url, init) => (init?.method === "POST" ? { note: { ...savedNote, appliesUntil: null }, dismissedItemId: 1 } : state()));
+    render(<WeeklyReviewCard bookId="1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add note to Costco $142.10 twice" }));
+    const save = screen.getByRole("button", { name: "Save" });
+    // A note must have text.
+    expect(save).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Note for later reviews"), { target: { value: "Two tickets." } });
+    fireEvent.click(save);
+    await waitFor(() => expect(calls.some((call) => call.init?.method === "POST")).toBe(true));
+    const post = calls.find((call) => call.init?.method === "POST");
+    expect(JSON.parse(String(post?.init?.body))).toEqual({ text: "Two tickets.", appliesUntil: null, itemId: 1 });
+  });
+
+  it("asks before Escape discards a draft", async () => {
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    vi.stubGlobal("confirm", confirm);
+    mockFetch(() => state());
+    render(<WeeklyReviewCard bookId="1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add note to Costco $142.10 twice" }));
+    const field = screen.getByLabelText("Note for later reviews");
+    fireEvent.change(field, { target: { value: "Keep this" } });
+    fireEvent.keyDown(field, { key: "Escape" });
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    expect(field).toHaveValue("Keep this");
+    fireEvent.keyDown(field, { key: "Escape" });
+    await waitFor(() => expect(field).not.toBeInTheDocument());
+  });
+
+  it("Cancel and Escape close the form and give the focus back to Add note", async () => {
+    mockFetch(() => state());
+    render(<WeeklyReviewCard bookId="1" />);
+    const add = await screen.findByRole("button", { name: "Add note to Costco $142.10 twice" });
+    fireEvent.click(add);
+    expect(add).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByLabelText("Note for later reviews")).not.toBeInTheDocument();
+    expect(add).toHaveFocus();
+    expect(add).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(add);
+    fireEvent.keyDown(screen.getByLabelText("Note for later reviews"), { key: "Escape" });
+    expect(screen.queryByLabelText("Note for later reviews")).not.toBeInTheDocument();
+    expect(add).toHaveFocus();
+  });
+
+  it("keeps the form and shows the error when the save fails", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        return { ok: false, status: 409, json: async () => ({ error: "A book can have at most 50 notes." }), headers: new Headers() } as Response;
+      }
+      return { ok: true, status: 200, json: async () => state(), headers: new Headers() } as Response;
+    }));
+    render(<WeeklyReviewCard bookId="1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add note to Costco $142.10 twice" }));
+    fireEvent.change(screen.getByLabelText("Note for later reviews"), { target: { value: "Two tickets." } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("A book can have at most 50 notes.");
+    expect(screen.getByLabelText("Note for later reviews")).toHaveValue("Two tickets.");
+    expect(screen.getByText("Costco $142.10 twice")).toBeInTheDocument();
+  });
+
+  it("removes the error of an action when the card shows another book", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        return { ok: false, status: 409, json: async () => ({ error: "A book can have at most 50 notes." }), headers: new Headers() } as Response;
+      }
+      return { ok: true, status: 200, json: async () => state(), headers: new Headers() } as Response;
+    }));
+    const { rerender } = render(<WeeklyReviewCard bookId="1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add note to Costco $142.10 twice" }));
+    fireEvent.change(screen.getByLabelText("Note for later reviews"), { target: { value: "Two tickets." } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("A book can have at most 50 notes.");
+    rerender(<WeeklyReviewCard bookId="2" />);
+    expect(await screen.findByRole("button", { name: "Add note to Costco $142.10 twice" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Note for later reviews")).not.toBeInTheDocument();
+  });
+
+  it("Undo deletes the note, then restores the item", async () => {
+    const dismissed = new Set<number>();
+    const calls = mockFetch((url, init) => {
+      if (url.endsWith("/notes") && init?.method === "POST") {
+        dismissed.add(1);
+        return { note: savedNote, dismissedItemId: 1 };
+      }
+      if (url.endsWith("/restore")) {
+        dismissed.delete(1);
+        return review.items[0];
+      }
+      if (init?.method === "DELETE") return null;
+      return serverState(dismissed);
+    });
+    render(<WeeklyReviewCard bookId="1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add note to Costco $142.10 twice" }));
+    fireEvent.change(screen.getByLabelText("Note for later reviews"), { target: { value: "Two tickets." } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(await screen.findByRole("button", { name: /undo/i }));
+    await waitFor(() => expect(screen.getByText("Costco $142.10 twice")).toBeInTheDocument());
+    const restore = calls.findIndex((call) => call.url === "/api/b/1/weekly-review/items/1/restore");
+    const remove = calls.findIndex((call) => call.url === "/api/b/1/weekly-review/notes/5" && call.init?.method === "DELETE");
+    expect(remove).toBeGreaterThan(-1);
+    expect(restore).toBeGreaterThan(remove);
+    await waitFor(() => expect(screen.queryByRole("button", { name: /undo/i })).not.toBeInTheDocument());
+  });
+
+  it("Undo does not restore an item that another tab dismissed before the note", async () => {
+    // Another tab dismissed item 1 while the form was open.
+    const dismissed = new Set<number>();
+    const calls = mockFetch((url, init) => {
+      if (url.endsWith("/notes") && init?.method === "POST") {
+        dismissed.add(1);
+        return { note: savedNote, dismissedItemId: null };
+      }
+      if (url.endsWith("/restore")) {
+        dismissed.delete(1);
+        return review.items[0];
+      }
+      if (init?.method === "DELETE") return null;
+      return serverState(dismissed);
+    });
+    render(<WeeklyReviewCard bookId="1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add note to Costco $142.10 twice" }));
+    fireEvent.change(screen.getByLabelText("Note for later reviews"), { target: { value: "Two tickets." } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(await screen.findByRole("button", { name: /undo/i }));
+    await waitFor(() =>
+      expect(calls.some((call) => call.url === "/api/b/1/weekly-review/notes/5" && call.init?.method === "DELETE")).toBe(true),
+    );
+    await waitFor(() => expect(screen.queryByRole("button", { name: /undo/i })).not.toBeInTheDocument());
+    expect(calls.some((call) => call.url.endsWith("/restore"))).toBe(false);
+    expect(screen.queryByText("Costco $142.10 twice")).not.toBeInTheDocument();
+  });
+
+  /**
+   * A fetch that answers the note POST, and fails the requests that `fail`
+   * names. The server state follows the requests that do not fail.
+   */
+  function undoFetch(fail: { remove?: boolean; restore?: boolean }) {
+    const dismissed = new Set<number>();
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      const reply = (status: number, body: unknown) =>
+        ({ ok: status < 400, status, json: async () => body, headers: new Headers() }) as Response;
+      if (url.endsWith("/notes") && init?.method === "POST") {
+        dismissed.add(1);
+        return reply(201, { note: savedNote, dismissedItemId: 1 });
+      }
+      if (init?.method === "DELETE") return fail.remove ? reply(500, { error: "The server failed." }) : reply(204, null);
+      if (url.endsWith("/restore")) {
+        if (fail.restore) return reply(500, { error: "The server failed." });
+        dismissed.delete(1);
+        return reply(200, review.items[0]);
+      }
+      return reply(200, serverState(dismissed));
+    }));
+    return calls;
+  }
+
+  async function saveNoteAndUndo() {
+    render(<WeeklyReviewCard bookId="1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add note to Costco $142.10 twice" }));
+    fireEvent.change(screen.getByLabelText("Note for later reviews"), { target: { value: "Two tickets." } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(await screen.findByRole("button", { name: /undo/i }));
+  }
+
+  it("Undo changes nothing when the delete of the note fails, and keeps the Undo offer", async () => {
+    const calls = undoFetch({ remove: true });
+    await saveNoteAndUndo();
+    expect(await screen.findByRole("alert")).toHaveTextContent("The server failed.");
+    expect(calls.some((call) => call.url.endsWith("/restore"))).toBe(false);
+    expect(screen.queryByText("Costco $142.10 twice")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /undo/i })).toBeInTheDocument();
+  });
+
+  it("Undo says that the note is deleted when only the restore fails", async () => {
+    const calls = undoFetch({ restore: true });
+    await saveNoteAndUndo();
+    expect(await screen.findByRole("alert")).toHaveTextContent("The note is deleted, but the item could not be restored.");
+    expect(calls.some((call) => call.url === "/api/b/1/weekly-review/notes/5" && call.init?.method === "DELETE")).toBe(true);
+    expect(screen.queryByText("Costco $142.10 twice")).not.toBeInTheDocument();
+    // The note is gone, so Undo of "Add note" cannot run again.
+    expect(screen.queryByRole("button", { name: /undo/i })).not.toBeInTheDocument();
+  });
+
+  it("shows notes that may be out of date with Delete and Keep", async () => {
+    let stale = staleNotes;
+    const calls = mockFetch((url, init) => {
+      if (init?.method === "DELETE") stale = stale.filter((note) => note.noteId !== 5);
+      if (url.endsWith("/keep")) stale = stale.filter((note) => note.noteId !== 6);
+      if (init?.method === "DELETE") return null;
+      if (url.endsWith("/keep")) return { ...savedNote, id: 6, keptAt: "2026-10-12T07:00:00Z" };
+      return state({ latest: { ...review, staleNotes: stale } as unknown as WeeklyReviewState["latest"] });
+    });
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    render(<WeeklyReviewCard bookId="1" />);
+    const section = (await screen.findByRole("heading", { name: "These notes may be out of date" })).parentElement as HTMLElement;
+    const [first, second] = within(section).getAllByRole("listitem");
+    expect(first).toHaveTextContent("United charges each ticket on its own.");
+    expect(first).toHaveTextContent("The last two United rows were one ticket.");
+    expect(second).toHaveTextContent("Payroll is low until January.");
+    // Each button names the note that it acts on.
+    expect(within(first).getByRole("button", { name: "Delete" })).toHaveAccessibleDescription("United charges each ticket on its own.");
+    fireEvent.click(within(first).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(screen.queryByText("United charges each ticket on its own.")).not.toBeInTheDocument());
+    expect(calls.some((call) => call.url === "/api/b/1/weekly-review/notes/5" && call.init?.method === "DELETE")).toBe(true);
+    fireEvent.click(within(second).getByRole("button", { name: "Keep" }));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "These notes may be out of date" })).not.toBeInTheDocument());
+    expect(calls.some((call) => call.url === "/api/b/1/weekly-review/notes/6/keep" && call.init?.method === "POST")).toBe(true);
+  });
+
+  it("Delete of a stale note asks for confirmation, and Cancel keeps the note", async () => {
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    const calls = mockFetch(() => state({ latest: { ...review, staleNotes } as unknown as WeeklyReviewState["latest"] }));
+    render(<WeeklyReviewCard bookId="1" />);
+    const section = (await screen.findByRole("heading", { name: "These notes may be out of date" })).parentElement as HTMLElement;
+    const [first] = within(section).getAllByRole("listitem");
+    fireEvent.click(within(first).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    expect(confirm).toHaveBeenCalledWith('Delete the note "United charges each ticket on its own."? Later reviews do not get it.');
+    expect(calls.some((call) => call.init?.method === "DELETE")).toBe(false);
+    expect(screen.getByText("United charges each ticket on its own.")).toBeInTheDocument();
+  });
+
+  it("a viewer sees no Add note, Delete or Keep", async () => {
+    vi.mocked(useBookRole).mockReturnValue({ canWrite: false } as ReturnType<typeof useBookRole>);
+    mockFetch(() => state({ latest: { ...review, staleNotes } as unknown as WeeklyReviewState["latest"] }));
+    render(<WeeklyReviewCard bookId="1" />);
+    expect(await screen.findByText("United charges each ticket on its own.")).toBeInTheDocument();
+    expect(screen.getByText("Costco $142.10 twice")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /add note/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /delete/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /keep/i })).not.toBeInTheDocument();
   });
 });

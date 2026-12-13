@@ -48,6 +48,7 @@ function stubServer() {
     if (url === "/api/books") return { ok: true, json: async () => [book] } as Response;
     if (url === "/api/auth/me") return { ok: true, json: async () => ({ id: 1, username: "alice" }) } as Response;
     if (url === "/api/books/1/members") return { ok: true, json: async () => [] } as Response;
+    if (url.endsWith("/weekly-review/notes")) return { ok: true, json: async () => ({ notes: [] }) } as Response;
     if (url.includes("/settings/")) return { ok: true, json: async () => featureSettings } as Response;
     return { ok: true, json: async () => [] } as Response;
   }));

@@ -31,7 +31,7 @@ describe("auth HTTP parity", () => {
     expect(registered.status).toBe(200);
     expect(await registered.json()).toMatchObject({ username: "alice" });
     const cookie = registered.headers.get("set-cookie")?.split(";")[0];
-    expect(cookie).toMatch(/^counterpoise_session=[a-f0-9]{64}$/);
+    expect(cookie).toMatch(/^__Host-counterpoise_session=[a-f0-9]{64}$/);
     const setCookie = registered.headers.get("set-cookie")!;
     expect(setCookie).toContain("; Secure");
     expect(setCookie).toContain("; HttpOnly");
@@ -41,6 +41,12 @@ describe("auth HTTP parity", () => {
     expect(await (await request("/api/auth/me", { headers: { cookie: cookie! } })).json()).toMatchObject({ username: "alice" });
     const logout = await request("/api/auth/logout", { method: "POST", headers: { cookie: cookie! } });
     expect(await logout.json()).toEqual({ success: true });
+    const cleared = logout.headers.getSetCookie();
+    expect(cleared).toContainEqual(expect.stringMatching(/^__Host-counterpoise_session=;.*Max-Age=0; Secure/));
+    expect(cleared).toContainEqual(expect.stringMatching(/^counterpoise_session=;.*Max-Age=0/));
+    expect(logout.headers.get("clear-site-data")).toBe('"cache"');
+    expect(logout.headers.get("cache-control")).toBe("no-store");
+    expect((await request("/api/auth/me")).headers.get("cache-control")).toBe("no-store");
     expect((await request("/api/auth/me", { headers: { cookie: cookie! } })).status).toBe(401);
   });
 
@@ -298,7 +304,11 @@ describe("auth HTTP parity", () => {
       userId: 1, tokenHash: createHash("sha256").update(token).digest("hex"),
       expiresAt: new Date(Date.now() + 3_600_000),
     });
-    const cookie = `counterpoise_session=${token}`;
+    const cookie = `__Host-counterpoise_session=${token}`;
+    const legacy = await request("/api/auth/me", { headers: { cookie: `counterpoise_session=${token}` } });
+    expect(legacy.status).toBe(Date.now() < Date.UTC(2027, 0, 12) ? 200 : 401);
+    const both = await request("/api/auth/me", { headers: { cookie: cookie + "; counterpoise_session=stale" } });
+    expect(both.status).toBe(200);
     expect(await (await request("/api/auth/me", { headers: { cookie } })).json()).toMatchObject({ id: 1, username: "testuser" });
     const key = generateApiKey();
     await insert("api_keys", { userId: 1, name: "Existing", keyHash: await hashApiKey(key), keyPrefix: key.slice(0, 8) });
@@ -312,11 +322,11 @@ describe("auth HTTP parity", () => {
       expiresAt: new Date(Date.now() + 3_600_000),
     });
     const encoded = `%${token.charCodeAt(0).toString(16)}${token.slice(1)}`;
-    const cookie = `counterpoise_session=stale; counterpoise_session=${encoded}`;
+    const cookie = `__Host-counterpoise_session=stale; __Host-counterpoise_session=${encoded}`;
     expect(await (await request("/api/auth/me", { headers: { cookie } })).json()).toMatchObject({ id: 1 });
     const logout = await request("/api/auth/logout", { method: "POST", headers: { cookie } });
     expect(await logout.json()).toEqual({ success: true });
-    expect((await request("/api/auth/me", { headers: { cookie: `counterpoise_session=${token}` } })).status).toBe(401);
+    expect((await request("/api/auth/me", { headers: { cookie: `__Host-counterpoise_session=${token}` } })).status).toBe(401);
   });
 
   it("keeps auth validation, rate limits, and ownership errors on their current status codes", async () => {

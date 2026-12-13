@@ -25,7 +25,7 @@ vi.mock("@/lib/navigation", async () =>
 
 vi.mock("@/components/ui/ToastProvider", () => ({ useToast: () => toast }));
 
-let bookRoleValue: { canWrite: boolean; isOwner: boolean; role: string } = {
+let bookRoleValue: { status?: string; canWrite: boolean; isOwner: boolean; role: string } = {
   canWrite: true,
   isOwner: true,
   role: "owner",
@@ -697,7 +697,7 @@ describe("TransactionsPage", () => {
         transactionsUrls.push(url);
         // Only the target account holds the highlighted row, so a stale
         // fetch for the previous account cannot satisfy the assertions below.
-        if (url.includes("accountId=42")) {
+        if (url.includes("registerAccountId=42")) {
           return {
             ok: true,
             json: async () => ({
@@ -761,7 +761,7 @@ describe("TransactionsPage", () => {
     await waitFor(() => {
       expect(
         transactionsUrls.some(
-          (url) => url.includes("accountId=42") && url.includes("ensureId=99")
+          (url) => url.includes("registerAccountId=42") && url.includes("ensureId=99")
         )
       ).toBe(true);
       expect(transactionListProps?.highlightTransactionId).toBe(99);
@@ -1730,6 +1730,58 @@ describe("TransactionsPage", () => {
         expect(sentKeys[2]).not.toBe(sentKeys[0]);
         expect(persisted).toHaveLength(2);
       });
+
+      // The desktop form stays on the page, and keeps the entry after a
+      // failed save. The first row was saved, and the user sees it after a
+      // refresh. The user then changes the entry to a second expense with
+      // the same contents: that is a new draft, not a retry.
+      it("sends a new key when the user edits the desktop entry after a lost response", async () => {
+        render(<TransactionsPage />);
+        await screen.findByRole("button", { name: "New transaction" });
+        const desktopSubmit = async (data: unknown) => {
+          let saved: unknown;
+          await act(async () => {
+            saved = await (desktopFormProps!.onSubmit as (data: unknown) => Promise<unknown>)(data);
+          });
+          return saved;
+        };
+
+        expect(await desktopSubmit(coffee)).toBe(false);
+        act(() => (desktopFormProps!.onEdit as (() => void) | undefined)?.());
+        expect(await desktopSubmit(coffee)).toBe(32);
+
+        expect(sentKeys[1]).not.toBe(sentKeys[0]);
+        expect(persisted).toHaveLength(2);
+      });
+
+      it("sends the same key again for a desktop retry with no edit", async () => {
+        render(<TransactionsPage />);
+        await screen.findByRole("button", { name: "New transaction" });
+        const desktopSubmit = async (data: unknown) => {
+          let saved: unknown;
+          await act(async () => {
+            saved = await (desktopFormProps!.onSubmit as (data: unknown) => Promise<unknown>)(data);
+          });
+          return saved;
+        };
+
+        expect(await desktopSubmit(coffee)).toBe(false);
+        expect(await desktopSubmit(coffee)).toBe(31);
+
+        expect(sentKeys[1]).toBe(sentKeys[0]);
+        expect(persisted).toHaveLength(1);
+      });
+
+      it("sends a new key when the user edits the sheet's entry after a lost response", async () => {
+        render(<TransactionsPage />);
+        await openSheet();
+        expect(await submit(coffee)).toBe(false);
+
+        act(() => (mobileFormProps!.onEdit as (() => void) | undefined)?.());
+        expect(await submit(coffee)).toBe(32);
+        expect(sentKeys[1]).not.toBe(sentKeys[0]);
+        expect(persisted).toHaveLength(2);
+      });
     });
 
     it("closes when the create succeeds", async () => {
@@ -1833,6 +1885,91 @@ describe("TransactionsPage", () => {
       expect(await screen.findByRole("heading", { name: "Vanguard 401(k)" })).toBeInTheDocument();
       await waitFor(() => expect(transactionListProps?.isLoading).toBe(false));
       expect(screen.queryByTestId("account-balance-chart")).not.toBeInTheDocument();
+    });
+  });
+
+  // The register keeps its scroll offset in sessionStorage when the view
+  // goes, and scrolls back when the same view mounts again (Back).
+  describe("saved register view", () => {
+    const checking = {
+      id: 3, name: "Checking", type: "asset", subtype: "bank", parentId: null,
+      isFavorite: false, isInvestmentCash: false, icon: null, balance: 0,
+    };
+    const rows = Array.from({ length: 66 }, (_, i) => makeTransaction({ id: i + 1, description: `Row ${i + 1}` }));
+
+    beforeEach(() => {
+      sessionStorage.clear();
+      searchParamsValue = new URLSearchParams("accountId=3");
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.startsWith("/api/b/1/accounts")) {
+          return { ok: true, json: async () => [...accountsPayload, checking] } as Response;
+        }
+        if (url.startsWith("/api/b/1/transactions")) {
+          return { ok: true, json: async () => ({ transactions: rows, startingBalance: 0, totalCount: rows.length }) } as Response;
+        }
+        const standard = standardFetchResponse(url);
+        if (standard) return standard;
+        throw new Error(`Unexpected fetch url: ${url}`);
+      }));
+    });
+    afterEach(() => { sessionStorage.clear(); });
+
+    /** The scroll container of the register, after the rows are on the screen. */
+    async function shownRegister() {
+      await waitFor(() => expect(transactionListProps?.transactions).toHaveLength(rows.length));
+      const list = await screen.findByTestId("transaction-list");
+      return list.parentElement!;
+    }
+
+    function savedScrollTop() {
+      const key = Object.keys(sessionStorage).find((name) => name.startsWith("registerView:"));
+      return key ? (JSON.parse(sessionStorage.getItem(key)!) as { scrollTop: number }).scrollTop : null;
+    }
+
+    it("scrolls back after Back, also when a frame comes before the rows render", async () => {
+      // A browser can run the next animation frame before React commits the
+      // snapshot. Here each frame comes at once, before that commit.
+      vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+        queueMicrotask(() => callback(performance.now()));
+        return 1;
+      });
+      vi.stubGlobal("cancelAnimationFrame", () => {});
+      const first = render(<TransactionsPage />);
+      const register = await shownRegister();
+      register.scrollTop = 600;
+      fireEvent.scroll(register);
+      first.unmount();
+      expect(savedScrollTop()).toBe(600);
+
+      render(<TransactionsPage />);
+      const restored = await shownRegister();
+      await waitFor(() => expect(restored.scrollTop).toBe(600));
+    });
+
+    it("waits for the role gate before restoring a saved register", async () => {
+      const first = render(<TransactionsPage />);
+      const register = await shownRegister();
+      register.scrollTop = 600;
+      fireEvent.scroll(register);
+      first.unmount();
+      bookRoleValue.status = "loading";
+      const restored = render(<TransactionsPage />);
+      await act(async () => {});
+      expect(screen.queryByTestId("transaction-list")).toBeNull();
+      bookRoleValue.status = "ready";
+      restored.rerender(<TransactionsPage />);
+      expect((await shownRegister()).scrollTop).toBe(600);
+    });
+
+    it("saves the offset that the register shows when the page hides before the scroll event", async () => {
+      render(<TransactionsPage />);
+      const register = await shownRegister();
+      // The browser sends the scroll event with the next frame. A navigation
+      // can hide the page before that frame.
+      register.scrollTop = 600;
+      act(() => { window.dispatchEvent(new Event("pagehide")); });
+      expect(savedScrollTop()).toBe(600);
     });
   });
 });

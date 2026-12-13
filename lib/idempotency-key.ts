@@ -22,8 +22,10 @@ export function newIdempotencyKey(): string {
  * `keyFor(body)` gives the key to send with the body. A second submission of
  * the same body gets the same key, so a retry after a lost response cannot
  * make a second row. A changed body gets a new key. Call `clear()` when the
- * draft ends (it is saved, or the user discards it): the next entry is a new
- * draft and gets a new key, also when its contents are the same.
+ * draft ends (it is saved, or the user discards it) and when the user changes
+ * the entry after a failed save: the next entry is a new draft and gets a new
+ * key, also when its contents are the same. Only a submit with no change
+ * between is a retry.
  */
 export class DraftIdempotencyKey {
   private sent: { key: string; body: string } | null = null;

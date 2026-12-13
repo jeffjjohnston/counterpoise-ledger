@@ -236,8 +236,12 @@ export function TransactionFilters({
             </div>
 
             <div>
-              <span className="mb-1 block text-xs font-medium text-fg-tertiary">Payee</span>
+              {/* The visible text is for sighted users; the field has the
+                  same name as a hidden label. */}
+              <span className="mb-1 block text-xs font-medium text-fg-tertiary" aria-hidden="true">Payee</span>
               <PayeeAutocomplete
+                label="Payee"
+                labelHidden
                 payees={payees}
                 value={selectedPayeeId}
                 onChange={onPayeeChange}

@@ -1,5 +1,6 @@
 "use client";
 
+import { ChartPlaceholder, ChartValues } from "@/components/charts/ChartValues";
 import { useEffect, useMemo, useState } from "react";
 import { ChartCard } from "@/components/charts/ChartCard";
 import { ReportBars } from "@/components/reports/ReportChart";
@@ -65,15 +66,13 @@ function PayeeSpendingBars({ bookId, payeeId, refreshKey }: { bookId: string; pa
   // A failed refresh keeps the bars that the chart shows.
   if (failed && loaded === null) return <p className="text-sm text-fg-danger">Could not load spending by month.</p>;
   if (loaded === null) {
-    return <div data-testid="payee-spending-placeholder" className="animate-pulse rounded bg-surface-tertiary" style={{ height }} />;
+    return <ChartPlaceholder testId="payee-spending-placeholder" height={height} />;
   }
   if (!data) return <p className="text-sm text-fg-tertiary">No income or expense in the last 12 months.</p>;
   return (
     <>
       <ReportBars data={data} verticalHeight={PAYEE_HEIGHT} />
-      {/* The accessible form of the chart data. The transaction list shows no monthly totals.
-          The div clips the table, so that a wide table cannot make the page scroll sideways. */}
-      <div className="sr-only">
+      <ChartValues>
         <table>
           <caption>Spending by month</caption>
           <thead>
@@ -95,7 +94,7 @@ function PayeeSpendingBars({ bookId, payeeId, refreshKey }: { bookId: string; pa
             )}
           </tbody>
         </table>
-      </div>
+      </ChartValues>
     </>
   );
 }

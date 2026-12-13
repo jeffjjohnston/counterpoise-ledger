@@ -28,16 +28,16 @@ use ledger_db::{
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
-const FAILURE: &str = "The weekly review is temporarily unavailable";
+pub(crate) const FAILURE: &str = "The weekly review is temporarily unavailable";
 const UNAVAILABLE: &str = "The weekly review is unavailable on this installation";
-const ITEM_NOT_FOUND: &str = "Review item not found";
+pub(crate) const ITEM_NOT_FOUND: &str = "Review item not found";
 
-fn failed(cause: impl std::fmt::Display) -> ApiError {
+pub(crate) fn failed(cause: impl std::fmt::Display) -> ApiError {
     tracing::error!(error = %cause, "Weekly review request failed");
     error(StatusCode::INTERNAL_SERVER_ERROR, FAILURE)
 }
 
-async fn authenticate(
+pub(crate) async fn authenticate(
     state: &AppState,
     headers: &HeaderMap,
     raw_book_id: &str,
@@ -46,7 +46,7 @@ async fn authenticate(
     authenticate_book(state, headers, raw_book_id, level, FAILURE).await
 }
 
-fn no_store(value: Value) -> Response {
+pub(crate) fn no_store(value: Value) -> Response {
     let mut response = Json(value).into_response();
     response
         .headers_mut()
@@ -142,6 +142,11 @@ fn set_settings(
                 &params![book_id],
             )
             .map_err(failed)?;
+            tx.execute(
+                "DELETE FROM weekly_review_notes WHERE book_id = ?1",
+                &params![book_id],
+            )
+            .map_err(failed)?;
         }
         settings(tx, book_id)
     })
@@ -163,10 +168,11 @@ struct ReviewRow {
     model: Option<String>,
     started_at: NaiveDateTime,
     completed_at: Option<NaiveDateTime>,
+    stale_notes: Option<String>,
 }
 
 const REVIEW_COLUMNS: &str = "id, source, period_start, period_end, status, summary, error, model, \
-                              started_at, completed_at";
+                              started_at, completed_at, stale_notes";
 
 #[derive(ledger_db::store::FromRow)]
 struct ItemRow {
@@ -236,7 +242,7 @@ fn item_json(row: &ItemRow, accounts: &HashMap<i64, i64>) -> Value {
     })
 }
 
-fn review_json(row: &ReviewRow, items: Vec<Value>) -> Value {
+fn review_json(row: &ReviewRow, items: Vec<Value>, stale_notes: Value) -> Value {
     json!({
         "id": row.id,
         "source": row.source,
@@ -249,6 +255,7 @@ fn review_json(row: &ReviewRow, items: Vec<Value>) -> Value {
         "startedAt": iso_timestamp(row.started_at),
         "completedAt": row.completed_at.map(iso_timestamp),
         "items": items,
+        "staleNotes": stale_notes,
     })
 }
 
@@ -296,12 +303,20 @@ pub(crate) async fn get_weekly_review(
                     )
                     .map_err(failed)?;
                 let accounts = register_accounts(snapshot, book_id, &items)?;
+                let stale = super::weekly_review_notes::stale_notes(
+                    snapshot,
+                    book_id,
+                    row.id,
+                    row.stale_notes.as_deref(),
+                    row.completed_at,
+                )?;
                 review_json(
                     row,
                     items
                         .iter()
                         .map(|item| item_json(item, &accounts))
                         .collect(),
+                    stale,
                 )
             }
         };

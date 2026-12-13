@@ -52,7 +52,7 @@ function Fixture() {
     {paused && <input aria-label="Draft" defaultValue="keep this" />}
     <button onClick={() => setAccount(2)}>Other account</button>
     <button onClick={() => { void data.fetchTransactionsPage(data.transactions.length, true, {
-      selectedAccountId: account, isInvestmentAccount: false, investmentCashAccountId: null,
+      selectedAccountId: account,
       startDate: "", endDate: "", selectedPayeeId: null,
     }); }}>Load more</button>
   </>;
@@ -92,7 +92,7 @@ beforeEach(() => {
       getCount++;
       const offset = Number(url.searchParams.get("offset"));
       const limit = Number(url.searchParams.get("limit"));
-      data = { transactions: Array.from({ length: limit }, (_, i) => ({ id: i + offset + 1, description: `v${captured}-account${url.searchParams.get("accountId")}`, splits: [], date: "2026-09-20" })), totalCount: 200, startingBalance: 0 };
+      data = { transactions: Array.from({ length: limit }, (_, i) => ({ id: i + offset + 1, description: `v${captured}-account${url.searchParams.get("registerAccountId")}`, splits: [], date: "2026-09-20" })), totalCount: 200, startingBalance: 0 };
       if (hold) await hold;
     }
     if (url.pathname.endsWith("/recurring/projected") || url.pathname.endsWith("/sync/pending-transactions")) data = [{ description: `v${captured}` }];
@@ -131,6 +131,22 @@ describe("transaction live refresh", () => {
     await advance(0);
     expect(requests.some((request) => request.includes("/api/b/1/transactions?"))).toBe(true);
     // The snapshot is still published whole: nothing shows before the panel.
+    expect(screen.getByLabelText("rows")).toHaveTextContent("0");
+    releasePanel();
+    await advance(0);
+    expect(screen.getByLabelText("register")).toHaveTextContent("v1-account1");
+  });
+
+  it("asks for the transactions while the account list is still loading", async () => {
+    vi.useFakeTimers();
+    holdPath = "/accounts";
+    render(<BookChangesProvider><Fixture /></BookChangesProvider>);
+    await advance(0);
+    // The request names the account only. The server adds the cash account
+    // of an investment account, so the account list is not needed first.
+    const first = requests.find((request) => request.includes("/api/b/1/transactions?"));
+    expect(first).toContain("registerAccountId=1");
+    expect(first).not.toMatch(/[?&](accountId|accountIds|balanceAccountId)=/);
     expect(screen.getByLabelText("rows")).toHaveTextContent("0");
     releasePanel();
     await advance(0);

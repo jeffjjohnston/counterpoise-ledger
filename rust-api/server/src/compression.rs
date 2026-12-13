@@ -1,10 +1,8 @@
 //! Response compression for the whole server: the API, the MCP endpoint and
 //! the client build.
 //!
-//! The Next server compressed its responses, and this server must do the same.
-//! The largest file of the client build is the chunk that holds the WASM core
-//! as base64 (about 1.9 MB). Without compression it goes out at full size,
-//! unless a reverse proxy compresses it.
+//! The browser loads the hashed WASM binary separately from JavaScript.
+//! The same compression layer handles both assets and API responses.
 //!
 //! The server compresses each response when it sends it. It does not keep
 //! compressed copies of the build (`.gz` and `.br` files beside each chunk)
@@ -16,16 +14,8 @@
 //!   browser gets the large chunk again only after a release changes it.
 //! - Compressed copies need a new build step and a new stage in the image,
 //!   and a copy that does not agree with its source is a new type of defect.
-//!   A copy at brotli quality 11 makes the WASM chunk about 90 KB smaller
-//!   than [`LEVEL`] does, one time for each release. That is not sufficient
-//!   reason for the new step.
 //!
-//! [`LEVEL`] is 5 for gzip and brotli. The default of tower-http is gzip 6
-//! and brotli 4. On the base64 text of the WASM chunk, brotli 4 is worse
-//! than gzip. Measured on the 1,940 KB chunk: gzip 6 gives 691 KB, gzip 5
-//! gives 699 KB, brotli 4 gives 696 KB and brotli 5 gives 624 KB, for about
-//! the same time. Brotli 11 (536 KB) takes more than 2 s, which is too slow
-//! for compression at send time.
+//! [`LEVEL`] is 5 for gzip and brotli.
 //!
 //! The layer does not compress these responses:
 //!

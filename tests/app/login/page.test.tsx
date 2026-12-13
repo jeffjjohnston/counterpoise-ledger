@@ -50,6 +50,16 @@ describe("LoginForm", () => {
     expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
   });
 
+  it("keeps a phone from changing the username", () => {
+    // The server compares the username with letter case, so "Admin" is not
+    // "admin". iOS capitalizes the first letter of a plain text field.
+    render(<LoginForm />);
+    const input = screen.getByLabelText("Username");
+    expect(input).toHaveAttribute("autocapitalize", "none");
+    expect(input).toHaveAttribute("autocorrect", "off");
+    expect(input).toHaveAttribute("spellcheck", "false");
+  });
+
   it("shows brand mark icon with accessible label", () => {
     render(<LoginForm />);
     expect(screen.getByRole("img", { name: "Counterpoise" })).toBeInTheDocument();
@@ -63,9 +73,8 @@ describe("LoginForm", () => {
     fireEvent.change(screen.getByLabelText("Password"), { target: { value: "bad" } });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
-    await waitFor(() => {
-      expect(screen.getByText("Invalid credentials")).toBeInTheDocument();
-    });
+    // An alert, so that a screen reader says it.
+    expect(await screen.findByRole("alert")).toHaveTextContent("Invalid credentials");
   });
 
   it("hides the register link when registration is closed", async () => {

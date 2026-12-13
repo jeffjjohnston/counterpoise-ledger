@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import { formatCurrency, formatDateShort } from "@/lib/wasm-client";
@@ -37,11 +37,13 @@ type StaleUnmatchedResponse = {
 export function StaleSyncBanner({
   bookId,
   refreshKey,
+  compact = false,
   className,
 }: {
   bookId: string;
   /** Changing this value re-checks for stale transactions. */
   refreshKey?: unknown;
+  compact?: boolean;
   className?: string;
 }) {
   const [data, setData] = useState<StaleUnmatchedResponse | null>(null);
@@ -70,16 +72,58 @@ export function StaleSyncBanner({
     };
   }, [bookId, refreshKey]); // refreshKey exists only to retrigger the check
 
+  // The compact panel closes when a pointer press or the focus goes outside
+  // it. A blur cannot tell this: a click on text in the panel, and in Safari
+  // a click on a button, gives no new focus target.
+  const panelRef = useRef<HTMLDetailsElement>(null);
+  const [panelOpen, setPanelOpen] = useState(false);
+  useEffect(() => {
+    if (!panelOpen) return;
+    const close = (event: Event) => {
+      const panel = panelRef.current;
+      if (panel && event.target instanceof Node && !panel.contains(event.target)) panel.open = false;
+    };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("focusin", close);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("focusin", close);
+    };
+  }, [panelOpen]);
+
   if (!data) return null;
   const mismatched = data.mismatchedLinks ?? [];
   const stale = data.totalCount > 0 && data.accounts.length > 0;
   if (!stale && mismatched.length === 0) return null;
-  if (!stale) return <MismatchBanner bookId={bookId} links={mismatched} className={className} />;
-  return (
+  const warnings = (
     <>
       {mismatched.length > 0 && <MismatchBanner bookId={bookId} links={mismatched} className={className} />}
-      <StaleBanner bookId={bookId} data={data} className={className} />
+      {stale && <StaleBanner bookId={bookId} data={data} className={className} />}
     </>
+  );
+  if (!compact) return warnings;
+  // A late sync check must not move the entry form or rows under the pointer.
+  const count = (stale ? data.totalCount : 0) + mismatched.length;
+  return (
+    <details
+      ref={panelRef}
+      className="ml-2 shrink-0"
+      onToggle={event => setPanelOpen(event.currentTarget.open)}
+      onKeyDown={event => {
+        if (event.key === "Escape") {
+          event.currentTarget.open = false;
+          event.currentTarget.querySelector("summary")?.focus();
+          event.stopPropagation();
+        }
+      }}
+    >
+      <summary className="cursor-pointer rounded-md bg-warning-subtle px-2 py-1 text-xs font-medium text-(--fg-warning)">
+        {count} <span className="max-sm:sr-only">bank </span>{count === 1 ? "warning" : "warnings"}
+      </summary>
+      <div className="absolute inset-x-3 top-full z-30 max-h-[50dvh] space-y-2 overflow-auto rounded-lg bg-surface shadow-lg">
+        {warnings}
+      </div>
+    </details>
   );
 }
 

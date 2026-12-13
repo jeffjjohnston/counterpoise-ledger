@@ -23,6 +23,9 @@ test("paginates transactions for a selected account", async ({ page, bookId }) =
 test("comes back to the same rows and scroll position after Back", async ({ page, bookId }) => {
   await page.goto(`/b/${bookId}/transactions`);
   await page.getByRole("link", { name: "Checking" }).first().click();
+  // Wait for the register of the account. Until it replaces All Transactions,
+  // the 50 rows and "Scroll for more" below are those of the old view.
+  await expect(page.getByRole("table", { name: "Transactions" }).getByRole("columnheader", { name: "Balance" })).toBeVisible();
   const rows = page.getByRole("table", { name: "Transactions" }).locator("tbody tr[data-effective-year]");
   await expect(rows).toHaveCount(50);
 
@@ -37,6 +40,8 @@ test("comes back to the same rows and scroll position after Back", async ({ page
   // Leave for another page, then come back.
   await page.goto(`/b/${bookId}/payees`);
   await page.goBack();
+  // The chart finishes after scroll restoration. Check the settled offset.
+  await expect(page.getByRole("button", { name: "Show values" })).toBeVisible();
   await expect(rows).toHaveCount(total);
   await expect.poll(() => register.evaluate((element) => element.scrollTop)).toBe(600);
 });

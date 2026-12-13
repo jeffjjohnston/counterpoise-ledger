@@ -16,6 +16,7 @@ import { apiGet } from "@/lib/api-client";
 import { choiceParam, dateParam, useQueryUpdate } from "@/lib/url-state";
 import { useSearchParams } from "@/lib/navigation";
 import type { AccountWithBalance } from "@/types";
+import { usePageTitle } from "@/hooks/usePageTitle";
 
 // The tables that the page reads: the accounts with their all-time balances,
 // and the splits and their transactions (the dates) for a period.
@@ -117,6 +118,7 @@ const getIncomePeriodRange = (
 };
 
 export default function IncomeStatementPage() {
+  usePageTitle("Income Statement");
   const bookId = useBookId();
   const loadAccounts = useCallback(async () => {
     try {
@@ -414,6 +416,8 @@ export default function IncomeStatementPage() {
           <div className="w-44">
             <Select
               id="incomePeriod"
+              label="Period"
+              labelHidden
               value={incomePeriod}
               onChange={(e) => setIncomePeriod(e.target.value as IncomePeriod)}
               options={INCOME_PERIOD_OPTIONS}

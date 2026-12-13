@@ -57,7 +57,7 @@ describe("NetWorthCard", () => {
     expect(screen.getByTestId("net-worth-placeholder")).toBeInTheDocument();
     expect(await screen.findByRole("img", { name: /Net worth from Aug 31, 2026 to Sep 30, 2026/ })).toBeInTheDocument();
     expect(String(fetchMock.mock.calls[0][0])).toBe(
-      "/api/b/1/reports/net-worth-history?startDate=2025-10-02&endDate=2026-10-02",
+      "/api/b/1/reports/net-worth-history?startDate=2025-10-02&endDate=2026-10-02&today=2026-10-02",
     );
   });
 
@@ -68,7 +68,7 @@ describe("NetWorthCard", () => {
     await screen.findByRole("img");
     fireEvent.click(screen.getByRole("button", { name: "All" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    expect(String(fetchMock.mock.calls[1][0])).toBe("/api/b/1/reports/net-worth-history?endDate=2026-10-02");
+    expect(String(fetchMock.mock.calls[1][0])).toBe("/api/b/1/reports/net-worth-history?endDate=2026-10-02&today=2026-10-02");
     expect(screen.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
   });
 
@@ -80,6 +80,10 @@ describe("NetWorthCard", () => {
     render(<NetWorthCard bookId="1" />);
     const table = await screen.findByRole("table", { name: "Net worth by date" });
     // The div clips the wide table, so it cannot make the page scroll sideways.
+    expect(table.parentElement).toHaveClass("sr-only");
+    fireEvent.click(screen.getByRole("button", { name: "Show values" }));
+    expect(table.parentElement).not.toHaveClass("sr-only");
+    fireEvent.click(screen.getByRole("button", { name: "Hide values" }));
     expect(table.parentElement).toHaveClass("sr-only");
     const rows = within(table).getAllByRole("row");
     expect(rows.map((row) => row.textContent)).toEqual([
@@ -142,7 +146,7 @@ describe("NetWorthCard", () => {
     fireEvent.click(within(view).getByRole("button", { name: "By group" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     expect(String(fetchMock.mock.calls[1][0])).toBe(
-      "/api/b/1/reports/net-worth-history?startDate=2025-10-02&endDate=2026-10-02&groupBy=account",
+      "/api/b/1/reports/net-worth-history?startDate=2025-10-02&endDate=2026-10-02&today=2026-10-02&groupBy=account",
     );
     expect(await screen.findByRole("img", { name: /^Net worth by group from Aug 31, 2026 to Sep 30, 2026/ }))
       .toBeInTheDocument();
@@ -158,6 +162,10 @@ describe("NetWorthCard", () => {
     const table = screen.getByRole("table", { name: "Net worth by date" });
     // The div clips the wide table, so it cannot make the page scroll sideways.
     expect(table.parentElement).toHaveClass("sr-only");
+    fireEvent.click(screen.getByRole("button", { name: "Show values" }));
+    expect(table.parentElement).not.toHaveClass("sr-only");
+    fireEvent.click(screen.getByRole("button", { name: "Hide values" }));
+    expect(table.parentElement).toHaveClass("sr-only");
     expect(within(table).getAllByRole("row").map((row) => row.textContent)).toEqual([
       "DateNet worthBankCard",
       "Aug 31, 2026$1,000.00$1,200.00−$200.00",
@@ -167,7 +175,7 @@ describe("NetWorthCard", () => {
     fireEvent.click(within(view).getByRole("button", { name: "Total" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
     expect(String(fetchMock.mock.calls[2][0])).toBe(
-      "/api/b/1/reports/net-worth-history?startDate=2025-10-02&endDate=2026-10-02",
+      "/api/b/1/reports/net-worth-history?startDate=2025-10-02&endDate=2026-10-02&today=2026-10-02",
     );
     expect(await screen.findByRole("img", { name: /^Net worth from/ })).toBeInTheDocument();
     expect(container.querySelector("[data-area-series]")).toBeNull();
@@ -183,7 +191,7 @@ describe("NetWorthCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "All" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
     expect(String(fetchMock.mock.calls[2][0])).toBe(
-      "/api/b/1/reports/net-worth-history?endDate=2026-10-02&groupBy=account",
+      "/api/b/1/reports/net-worth-history?endDate=2026-10-02&today=2026-10-02&groupBy=account",
     );
     expect(Object.keys(localStorage)).toEqual([]);
   });

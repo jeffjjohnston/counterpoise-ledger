@@ -11,6 +11,7 @@ import { DateInput } from "@/components/ui/DateInput";
 import { AccountAutocomplete } from "@/components/ui/AccountAutocomplete";
 import { PayeeAutocomplete } from "@/components/ui/PayeeAutocomplete";
 import { Textarea } from "@/components/ui/Textarea";
+import { TouchListener } from "@/components/ui/Modal";
 import { SplitEditor } from "./SplitEditor";
 import { tabTo } from "@/components/transactions/tab-to";
 import {
@@ -40,6 +41,7 @@ import {
   editFieldsFromTransaction,
   reconciledEditChanges,
   reconciledEditPrompt,
+  type EntryField,
   type EntryResult,
   type TransactionFormSubmitData,
   type TransactionMode,
@@ -64,6 +66,13 @@ interface TransactionFormProps {
    */
   onSubmit: (data: TransactionFormSubmitData) => void | boolean | number | Promise<void | boolean | number>;
   onCancel?: () => void;
+  /**
+   * The user changed the entry: a typed character, a checkbox, or a pick
+   * from a list. The register starts a new draft key on it, so that an
+   * entry that the user changes after a failed save is a new draft and not
+   * a retry (lib/idempotency-key.ts). A submit is not a change.
+   */
+  onEdit?: () => void;
   onDelete?: () => void;
   onMakeRecurring?: (transactionId: number) => void;
   onAccountsUpdate?: () => void;
@@ -97,6 +106,7 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
   onPlaidUnlinked,
   onSubmit,
   onCancel,
+  onEdit,
   onDelete,
   onMakeRecurring,
   onAccountsUpdate,
@@ -114,7 +124,12 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
   // (transaction-form-state.ts). Each user action is one dispatch, which
   // changes the fields and marks them as the user's together.
   const [form, dispatch] = useReducer(transactionFormReducer, undefined, () =>
-    initialTransactionFormState(toDateString(new Date()))
+    ({
+      ...initialTransactionFormState(toDateString(new Date())),
+      // Match resetForm on the first paint. Switching from Simple in an
+      // effect moves the register down by the extra investment fields.
+      mode: isInvestmentAccountSelected ? "investment" as const : "simple" as const,
+    })
   );
   const {
     date,
@@ -182,6 +197,15 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
   const payeeRef = useRef<HTMLInputElement>(null);
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const journalAddButtonRef = useRef<HTMLButtonElement>(null);
+  const fromAccountRef = useRef<HTMLInputElement>(null);
+  const toAccountRef = useRef<HTMLInputElement>(null);
+  const amountRef = useRef<HTMLInputElement>(null);
+  const firstSplitAmountRef = useRef<HTMLInputElement>(null);
+  // The field that the last failed check named. It is marked invalid until
+  // the user changes it, and it gets the focus after the failed submit.
+  const [invalidField, setInvalidField] = useState<EntryField | null>(null);
+  const clearInvalid = (...fields: EntryField[]) =>
+    setInvalidField((current) => (current !== null && fields.includes(current) ? null : current));
   // The payee whose last account the form filled in, so that it asks once.
   const autoFilledPayeeId = useRef<number | null>(null);
 
@@ -191,6 +215,16 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
   const saving = submitGuard.saving;
 
   const compact = !fullLayout && !editingTransaction;
+
+  // The input and change events of the form, and the picks that the
+  // autocompletes and the date picker report (TouchListener), are the
+  // changes of the user. The form's own changes (a fill, a reset) fire
+  // neither.
+  const onEditRef = useRef(onEdit);
+  useEffect(() => {
+    onEditRef.current = onEdit;
+  });
+  const reportEdit = useCallback(() => onEditRef.current?.(), []);
 
   useImperativeHandle(ref, () => ({
     focus: () => {
@@ -255,22 +289,38 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
     [resolveSimpleAccountId, selectedAccountId]
   );
 
-  const handleSplitsChange = (next: SplitInput[]) => dispatch({ type: "splitsChanged", splits: next });
+  const handleSplitsChange = (next: SplitInput[]) => {
+    // The editor also reports a blur with no change. That is not a change.
+    if (JSON.stringify(next) !== JSON.stringify(splits)) clearInvalid("splits");
+    dispatch({ type: "splitsChanged", splits: next });
+  };
   // The blur resolves an expression ("50+5" becomes "55.00"); the kept cents
   // follow it.
   const handleAmountBlur = () => dispatch({ type: "amountBlurred" });
-  const handleAmountChange = (value: string) => dispatch({ type: "amountChanged", value });
+  const handleAmountChange = (value: string) => {
+    clearInvalid("amount");
+    dispatch({ type: "amountChanged", value });
+  };
 
   // Keep the currently-selected account present in either the From or To
   // dropdown: when the user picks an account that displaces it on one side,
   // move it to the other side. Skipped while editing so existing transactions
   // can have their accounts changed freely.
   const keepAccountId = editingTransaction ? null : resolvedSelectedAccountId;
-  const handleFromAccountChange = (id: number | null) =>
+  // The account checks are about the pair (both set, not the same), and a
+  // pick can move the other account. So a pick clears the mark of both.
+  const handleFromAccountChange = (id: number | null) => {
+    clearInvalid("from", "to");
     dispatch({ type: "fromAccountChanged", id, keepAccountId });
-  const handleToAccountChange = (id: number | null) =>
+  };
+  const handleToAccountChange = (id: number | null) => {
+    clearInvalid("from", "to");
     dispatch({ type: "toAccountChanged", id, keepAccountId });
-  const handleSwapAccounts = () => dispatch({ type: "accountsSwapped" });
+  };
+  const handleSwapAccounts = () => {
+    clearInvalid("from", "to");
+    dispatch({ type: "accountsSwapped" });
+  };
   const handleFloatingChange = (checked: boolean) => dispatch({ type: "floatingChanged", checked });
   const handleReconciledChange = (checked: boolean) =>
     dispatch({
@@ -338,6 +388,7 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
       mode: isInvestmentAccountSelected ? "investment" : "simple",
     });
     autoFilledPayeeId.current = null;
+    setInvalidField(null);
     investment.reset();
   }, [accounts, resolveSimpleAccountId, selectedAccountId, isInvestmentAccountSelected, investment]);
 
@@ -358,6 +409,8 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
 
   const handleModeChange = (nextMode: TransactionMode) => {
     if (!canChangeMode(nextMode) || nextMode === mode) return;
+    // The fields of the other mode go away, and their mark with them.
+    setInvalidField(null);
     dispatch({ type: "modeChanged", mode: nextMode, editing: isEditing, selectedAccountId });
   };
 
@@ -576,7 +629,7 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
       return message ? { error: message } : investment.buildSplits();
     }
     if (hasPendingExpression) {
-      return { error: "Please resolve all invalid amounts before saving" };
+      return { error: "Please resolve all invalid amounts before saving", field: "splits" };
     }
     return { splits };
   };
@@ -595,14 +648,18 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
   // Checks the entry, sends it, and waits for the save handler. The part
   // before the first await runs in the submit gesture.
   const save = async () => {
+    setInvalidField(null);
     const entry = buildModeEntry();
     if ("error" in entry) {
       toast.error(entry.error);
+      markInvalid(entry.field);
       return;
     }
 
     if (!validateSplits(entry.splits)) {
       toast.error("Transaction must be balanced (debits must equal credits)");
+      // Only Journal can give splits that do not balance.
+      markInvalid(mode === "journal" ? "splits" : undefined);
       return;
     }
 
@@ -671,6 +728,32 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
     }
   };
 
+  // A failed check keeps its toast, which goes away after some seconds. The
+  // field that failed also gets the focus and stays marked invalid until its
+  // next change, so that a keyboard or screen reader user finds it. The
+  // focus moves in the effect below, as after a save: the fields are
+  // disabled while the submit runs.
+  const focusAfterFailedCheck = useRef<EntryField | null>(null);
+  const [failedCheckCount, setFailedCheckCount] = useState(0);
+  const markInvalid = (field: EntryField | undefined) => {
+    if (!field) return;
+    setInvalidField(field);
+    focusAfterFailedCheck.current = field;
+    setFailedCheckCount((count) => count + 1);
+  };
+  useEffect(() => {
+    const field = focusAfterFailedCheck.current;
+    if (saving || !field) return;
+    focusAfterFailedCheck.current = null;
+    const target = {
+      from: fromAccountRef,
+      to: toAccountRef,
+      amount: amountRef,
+      splits: firstSplitAmountRef,
+    }[field];
+    target.current?.focus();
+  }, [saving, failedCheckCount]);
+
   // The fields are disabled during the save, and a disabled field cannot
   // take the focus. So the focus moves to Payee only in a render where the
   // save is over. `savedCount` makes sure that such a render comes.
@@ -728,7 +811,8 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
   // --- Compact layout (new simple entry) ---
   if (compact) {
     return (
-      <form ref={formRef} onSubmit={handleSubmit}>
+      <TouchListener onTouch={reportEdit}>
+      <form ref={formRef} onSubmit={handleSubmit} onInputCapture={reportEdit} onChangeCapture={reportEdit}>
         {/* The entry takes no input during the save: the save would not send
             it, and the reset after the save would erase it. */}
         <fieldset disabled={saving} className="min-w-0">
@@ -820,6 +904,8 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
           </div>
           <div className="flex items-end gap-1 min-w-0 pr-2">
             <AccountAutocomplete
+              ref={fromAccountRef}
+              invalid={invalidField === "from"}
               label="From Account"
               labelHidden
               accounts={filteredSimpleAccounts}
@@ -843,6 +929,8 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
               </svg>
             </button>
             <AccountAutocomplete
+              ref={toAccountRef}
+              invalid={invalidField === "to"}
               label="To Account"
               labelHidden
               accounts={filteredSimpleAccounts}
@@ -858,6 +946,8 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
           <div className="pr-2">
             <Input
               type="text"
+              ref={amountRef}
+              aria-invalid={invalidField === "amount" || undefined}
               label="Amount"
               labelHidden
               id={fieldId("amount")}
@@ -942,6 +1032,8 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
               onChange={handleSplitsChange}
               accounts={accounts}
               onPendingChange={setHasPendingExpression}
+              invalid={invalidField === "splits"}
+              firstAmountRef={firstSplitAmountRef}
               submitRef={journalAddButtonRef}
             />
             <div className="flex justify-end">
@@ -1059,6 +1151,7 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
         />
         </fieldset>
       </form>
+      </TouchListener>
     );
   }
 
@@ -1076,7 +1169,8 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
           readOnly={readOnly || conflict}
         />
       )}
-      <form ref={formRef} onSubmit={handleSubmit} className="space-y-4">
+      <TouchListener onTouch={reportEdit}>
+      <form ref={formRef} onSubmit={handleSubmit} onInputCapture={reportEdit} onChangeCapture={reportEdit} className="space-y-4">
       {/* Disabled for a viewer, and during the save: the save would not send
           later input, and the reset after the save would erase it. */}
       <fieldset disabled={readOnly || saving} className="space-y-4 min-w-0">
@@ -1203,6 +1297,8 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
         <div className="space-y-4">
           <div className="grid grid-cols-[1fr_auto_1fr_1fr] gap-4 items-end">
             <AccountAutocomplete
+              ref={fromAccountRef}
+              invalid={invalidField === "from"}
               label="From Account"
               accounts={filteredSimpleAccounts}
               value={fromAccountId}
@@ -1225,6 +1321,8 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
               </svg>
             </button>
             <AccountAutocomplete
+              ref={toAccountRef}
+              invalid={invalidField === "to"}
               label="To Account"
               accounts={filteredSimpleAccounts}
               value={toAccountId}
@@ -1237,6 +1335,8 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
             />
             <Input
               type="text"
+              ref={amountRef}
+              aria-invalid={invalidField === "amount" || undefined}
               label="Amount"
               id={fieldId("amount")}
               value={simpleAmount}
@@ -1277,10 +1377,10 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
           />
         </div>
       ) : mode === "journal" ? (
-        <div>
-          <label className="block text-sm font-medium text-fg-secondary mb-2">
+        <div role="group" aria-labelledby={fieldId("journal-entry")}>
+          <div id={fieldId("journal-entry")} className="block text-sm font-medium text-fg-secondary mb-2">
             Journal Entry
-          </label>
+          </div>
           {(editingTransaction?.investmentSplits?.length ?? 0) > 0 && (
             <p className="text-xs text-fg-tertiary mb-2">
               This transaction also has{" "}
@@ -1295,6 +1395,8 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
             onChange={handleSplitsChange}
             accounts={accounts}
             onPendingChange={setHasPendingExpression}
+              invalid={invalidField === "splits"}
+              firstAmountRef={firstSplitAmountRef}
           />
         </div>
       ) : (
@@ -1374,6 +1476,7 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
         )}
       </div>
     </form>
+    </TouchListener>
     </>
   );
 });

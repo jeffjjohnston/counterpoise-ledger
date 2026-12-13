@@ -448,6 +448,10 @@ pub(crate) struct ListQuery {
     pub(crate) account_id: Option<i64>,
     pub(crate) account_ids: Option<Vec<i64>>,
     pub(crate) balance_account_id: Option<i64>,
+    /// The register of one account. The handler adds the investment-cash
+    /// child of an investment account, so the client does not need the
+    /// account list first.
+    pub(crate) register_account_id: Option<i64>,
     pub(crate) payee_id: Option<i64>,
     pub(crate) recurring_rule_id: Option<i64>,
     pub(crate) start_date: Option<String>,
@@ -516,6 +520,11 @@ pub(crate) fn validate_list_query(params: &HashMap<String, String>) -> Result<Li
             kept("balanceAccountId"),
             Sign::Positive,
             "Invalid balanceAccountId",
+        )?,
+        register_account_id: number_param(
+            kept("registerAccountId"),
+            Sign::Positive,
+            "Invalid registerAccountId",
         )?,
         payee_id: number_param(kept("payeeId"), Sign::Positive, "Invalid payeeId")?,
         recurring_rule_id: number_param(
@@ -837,6 +846,10 @@ mod tests {
             (vec![("accountId", "Infinity")], "Invalid accountId"),
             (vec![("accountIds", "")], "Invalid accountIds"),
             (vec![("accountIds", ",")], "Invalid accountIds"),
+            (
+                vec![("registerAccountId", "0")],
+                "Invalid registerAccountId",
+            ),
             (vec![("limit", "-1")], "Invalid limit"),
             (vec![("offset", "1.5")], "Invalid offset"),
             (vec![("startDate", "2025-13-01")], "Invalid ISO date"),
@@ -860,6 +873,7 @@ mod tests {
             ("accountId", " 5 "),
             ("accountIds", "a,,3x, 4"),
             ("balanceAccountId", "0x10"),
+            ("registerAccountId", "7"),
             ("payeeId", "1e3"),
             ("recurringRuleId", "99999999999"),
             ("startDate", ""),
@@ -874,6 +888,7 @@ mod tests {
                 account_id: Some(5),
                 account_ids: Some(vec![3, 4]),
                 balance_account_id: Some(16),
+                register_account_id: Some(7),
                 payee_id: Some(1000),
                 recurring_rule_id: Some(99_999_999_999),
                 offset: Some(0),

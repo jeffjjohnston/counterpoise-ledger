@@ -2,8 +2,8 @@
  * Synchronous browser adapter for ledger-core. lib/accounting.ts,
  * lib/recurring.ts and lib/formatters.ts give the signatures of the functions.
  */
-import { initSync, invoke } from "@/lib/wasm/generated/ledger_core";
-import { CORE_WASM_BASE64 } from "@/lib/wasm/generated/core-bytes";
+import { initializeCore } from "@/lib/initialize-core";
+import { invoke } from "@/lib/wasm/generated/ledger_core";
 import type * as accounting from "@/lib/accounting";
 import type { RecurringCore } from "@/lib/recurring";
 import type { FormattersCore } from "@/lib/formatters";
@@ -14,12 +14,8 @@ export type { RecurrenceConfig } from "@/lib/accounting";
 
 type Accounting = accounting.AccountingCore;
 
-// The binary is part of the client chunk. Initialization happens before the
-// first component render, so amount-field validation never waits for a fetch.
-const binary = atob(CORE_WASM_BASE64);
-const bytes = new Uint8Array(binary.length);
-for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-initSync({ module: bytes });
+// Callers (including validation on input) stay synchronous.
+await initializeCore();
 
 function call<T>(operation: string, args: unknown[]): T {
   const response = JSON.parse(invoke(operation, JSON.stringify(args))) as

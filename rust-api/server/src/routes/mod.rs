@@ -30,6 +30,7 @@ pub(crate) mod transactions;
 pub(crate) mod typesafe;
 mod typesafe_suggestion;
 pub(crate) mod weekly_review;
+pub(crate) mod weekly_review_notes;
 
 #[cfg(feature = "native")]
 use self::socket::book_socket;
@@ -89,6 +90,10 @@ use self::{
         clear_weekly_review_settings, dismiss_weekly_review_item, get_weekly_review,
         get_weekly_review_settings, restore_weekly_review_item, run_weekly_review_now,
         update_weekly_review_settings, weekly_review_cron,
+    },
+    weekly_review_notes::{
+        create_weekly_review_note, delete_weekly_review_note, keep_weekly_review_note,
+        list_weekly_review_notes, update_weekly_review_note,
     },
 };
 use crate::state::AppState;
@@ -192,6 +197,11 @@ pub(crate) fn table() -> Vec<Route> {
         POST "/api/b/[bookId]/weekly-review/run" "weeklyreview.run" => run_weekly_review_now,
         POST "/api/b/[bookId]/weekly-review/items/[id]/dismiss" "weeklyreview.dismiss" => dismiss_weekly_review_item,
         POST "/api/b/[bookId]/weekly-review/items/[id]/restore" "weeklyreview.restore" => restore_weekly_review_item,
+        GET "/api/b/[bookId]/weekly-review/notes" "weeklyreview.notes" => list_weekly_review_notes,
+        POST "/api/b/[bookId]/weekly-review/notes" "weeklyreview.createnote" => create_weekly_review_note,
+        PATCH "/api/b/[bookId]/weekly-review/notes/[id]" "weeklyreview.updatenote" => update_weekly_review_note,
+        DELETE "/api/b/[bookId]/weekly-review/notes/[id]" "weeklyreview.deletenote" => delete_weekly_review_note,
+        POST "/api/b/[bookId]/weekly-review/notes/[id]/keep" "weeklyreview.keepnote" => keep_weekly_review_note,
         GET "/api/cron/typesafe-cleanup" "typesafe.cleanup" => cleanup_route,
         GET "/api/cron/plaid-sync" "cron.plaidsync" => plaid_sync_cron,
         GET "/api/cron/price-sync" "cron.pricesync" => price_sync_cron,

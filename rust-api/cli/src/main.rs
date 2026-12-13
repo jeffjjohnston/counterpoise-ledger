@@ -480,9 +480,7 @@ fn import(args: import_moneydance::ImportArgs) -> CliResult<Result<(), String>> 
         NoBook,
         /// A dry run writes nothing, and the rollback makes sure of it.
         DryRun(import_moneydance::ImportSummary),
-        /// An overwrite with a row that failed. The rollback keeps the rows
-        /// that the book had, so a bad row cannot replace a complete book
-        /// with an incomplete one.
+        /// A failed row prevents committing a partial book by default.
         Incomplete(import_moneydance::ImportSummary),
     }
     impl From<ledger_db::store::Error> for Unwritten {
@@ -509,7 +507,7 @@ fn import(args: import_moneydance::ImportArgs) -> CliResult<Result<(), String>> 
         let summary = import_moneydance::run_import(tx, &export, args.book_id, options, today)?;
         if args.dry_run {
             Err(Unwritten::DryRun(summary))
-        } else if args.overwrite && summary.errors > 0 {
+        } else if !args.allow_partial && summary.errors > 0 {
             Err(Unwritten::Incomplete(summary))
         } else {
             Ok(summary)
@@ -525,9 +523,9 @@ fn import(args: import_moneydance::ImportArgs) -> CliResult<Result<(), String>> 
         }
         Err(Unwritten::Failed(cause)) => return Err(cause.into()),
     };
-    // An overwrite with a failed row writes nothing. A dry run of it says so
+    // By default a failed row rolls back the whole import. A dry run says so
     // with the same exit status.
-    let refused = args.overwrite && summary.errors > 0;
+    let refused = !args.allow_partial && summary.errors > 0;
 
     println!("\n╔═══════════════════════════════════════════════════════════╗");
     if refused {
@@ -547,17 +545,25 @@ fn import(args: import_moneydance::ImportArgs) -> CliResult<Result<(), String>> 
     }
     if refused {
         let outcome = if args.dry_run {
-            "An import with --overwrite would roll back"
+            "The import would roll back"
         } else {
             "The import rolled back"
         };
         return Ok(Err(format!(
             "\n✗ {} row(s) failed. {outcome}, and book {} keeps all of its data.\n  \
-             With --overwrite, every row must import. Correct the rows above, or import without --overwrite.",
+             Correct the rows above before retrying.",
             summary.errors, args.book_id
         )));
     }
-    if args.dry_run {
+    if summary.errors > 0 {
+        if args.dry_run {
+            println!("\nPartial import preview. No rows were saved.");
+        } else {
+            println!(
+                "\nPartial import completed. Valid rows were saved. Repeating the import can duplicate them."
+            );
+        }
+    } else if args.dry_run {
         println!("\n✓ Dry run completed successfully");
         println!("  Run without --dry-run to perform actual import");
     } else {

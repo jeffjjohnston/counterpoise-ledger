@@ -16,7 +16,48 @@ use sha2::{Digest, Sha256};
 use std::sync::atomic::Ordering;
 use subtle::ConstantTimeEq;
 
+pub(crate) fn secure_session() -> bool {
+    cfg!(target_arch = "wasm32") || ledger_db::env::var("NODE_ENV").as_deref() == Ok("production")
+}
+
+pub(crate) fn session_name() -> &'static str {
+    if secure_session() {
+        "__Host-counterpoise_session"
+    } else {
+        "counterpoise_session"
+    }
+}
+
 pub(crate) fn cookie_token(headers: &HeaderMap) -> Option<String> {
+    if !secure_session() {
+        return named_cookie(headers, "counterpoise_session");
+    }
+    secure_cookie_token(headers, platform::timestamp().date())
+}
+
+// The native clients parse and send the original cookie name themselves.
+// Browser fetches and navigations supply Fetch Metadata or an origin. This
+// changes only the wire format, never the validation of the session token.
+pub(crate) fn native_request(headers: &HeaderMap) -> bool {
+    !["sec-fetch-mode", "sec-fetch-site", "origin", "referer"]
+        .iter()
+        .any(|name| headers.contains_key(*name))
+}
+
+fn secure_cookie_token(headers: &HeaderMap, today: chrono::NaiveDate) -> Option<String> {
+    // Bound the browser migration even if a legacy cookie is refreshed.
+    // Native clients still require the original wire format after this date.
+    let cutoff = chrono::NaiveDate::from_ymd_opt(2027, 1, 12).unwrap();
+    named_cookie(headers, "__Host-counterpoise_session").or_else(|| {
+        if today < cutoff || native_request(headers) {
+            named_cookie(headers, "counterpoise_session")
+        } else {
+            None
+        }
+    })
+}
+
+fn named_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     let mut token = None;
     for value in headers
         .get_all(header::COOKIE)
@@ -24,7 +65,11 @@ pub(crate) fn cookie_token(headers: &HeaderMap) -> Option<String> {
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
     {
-        let Some(value) = value.trim().strip_prefix("counterpoise_session=") else {
+        let Some(value) = value
+            .trim()
+            .strip_prefix(name)
+            .and_then(|v| v.strip_prefix('='))
+        else {
             continue;
         };
         // Next's cookie parser keeps the last valid duplicate and uses
@@ -317,6 +362,37 @@ mod tests {
         assert_eq!(
             hex::encode(key),
             "7b220aa9355456b6ad11585e9c0e46e93019d4a61565eeacad163a351ed4829f"
+        );
+    }
+
+    #[test]
+    fn secure_cookie_transition_and_native_compatibility() {
+        let mut headers = HeaderMap::new();
+        let cutoff = chrono::NaiveDate::from_ymd_opt(2027, 1, 12).unwrap();
+        headers.insert(header::COOKIE, "counterpoise_session=old".parse().unwrap());
+        assert_eq!(
+            secure_cookie_token(&headers, cutoff).as_deref(),
+            Some("old")
+        );
+        headers.insert("sec-fetch-mode", "cors".parse().unwrap());
+        assert_eq!(
+            secure_cookie_token(&headers, cutoff.pred_opt().unwrap()).as_deref(),
+            Some("old")
+        );
+        assert_eq!(secure_cookie_token(&headers, cutoff), None);
+        headers.insert(
+            header::COOKIE,
+            "__Host-counterpoise_session=new; counterpoise_session=old"
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(
+            secure_cookie_token(&headers, cutoff.pred_opt().unwrap()).as_deref(),
+            Some("new")
+        );
+        assert_eq!(
+            secure_cookie_token(&headers, cutoff).as_deref(),
+            Some("new")
         );
     }
 

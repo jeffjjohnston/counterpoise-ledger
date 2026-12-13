@@ -159,7 +159,9 @@ export function RecurringForm({
   const [frequency, setFrequency] = useState<Frequency>(
     (rule?.frequency as Frequency) || "monthly"
   );
-  const [intervalVal, setIntervalVal] = useState(rule?.interval ?? 1);
+  // The server refuses an interval below 1. A rule saved before that check
+  // can store one, so the form starts at 1 and never sends less.
+  const [intervalVal, setIntervalVal] = useState(Math.max(1, rule?.interval ?? 1));
   const [daysOfWeek, setDaysOfWeek] = useState<number[]>(
     rule?.daysOfWeek ? JSON.parse(rule.daysOfWeek) : []
   );

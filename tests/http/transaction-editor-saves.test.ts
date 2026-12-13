@@ -27,7 +27,7 @@ const run = promisify(execFile);
 async function importEdgeCases() {
   await run(
     rustBinary("ledger-cli"),
-    ["import-moneydance", path.resolve("tests/fixtures/moneydance-edge-cases.json"), "--book-id", "1"],
+    ["import-moneydance", path.resolve("tests/fixtures/moneydance-edge-cases.json"), "--book-id", "1", "--allow-partial"],
     {
       env: {
         ...process.env,

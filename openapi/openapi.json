@@ -3,7 +3,7 @@
   "info": {
     "title": "Counterpoise API",
     "description": "The routes a native client uses. Money is integer cents. Shares and prices are integer micros, except that fetchTiingoPrices returns prices as decimal dollars. Dates are YYYY-MM-DD strings.",
-    "version": "1.70.3",
+    "version": "1.72.1",
     "x-api-contract": 1
   },
   "servers": [
@@ -1068,6 +1068,15 @@
             "name": "balanceAccountId",
             "in": "query",
             "description": "Account for startingBalance. Defaults to the first of accountIds.",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "registerAccountId",
+            "in": "query",
+            "description": "The register of this account: its transactions and, for an investment account, those of its investment-cash child, whose balance startingBalance then gives. Not with accountId, accountIds or balanceAccountId.",
             "required": false,
             "schema": {
               "type": "integer"
@@ -6710,7 +6719,7 @@
       "cookieAuth": {
         "type": "apiKey",
         "in": "cookie",
-        "name": "counterpoise_session"
+        "name": "__Host-counterpoise_session"
       }
     }
   }

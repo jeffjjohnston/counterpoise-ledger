@@ -88,6 +88,11 @@ describe("UpdatePricesModal", () => {
     const checkboxes = await screen.findAllByRole("checkbox");
     expect(checkboxes[0]).not.toBeChecked();
     expect(checkboxes[1]).toBeChecked();
+    // Each control of a row has the name of its security.
+    const name = "Vanguard Total Stock Market";
+    expect(screen.getByRole("checkbox", { name: `Fetch prices for ${name}` })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: `New price for ${name}` })).toBeInTheDocument();
+    expect(screen.getByLabelText(`Price date for ${name}`)).toHaveAttribute("type", "date");
   });
 
   it("defaults date to previous trading day before market open", async () => {

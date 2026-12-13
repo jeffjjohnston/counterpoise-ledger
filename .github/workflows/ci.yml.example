@@ -61,6 +61,7 @@ jobs:
       - name: Check the crates with cargo-deny
         run: |
           cargo install cargo-deny --version 0.20.2 --locked
+          cargo update --dry-run --manifest-path rust-api/Cargo.toml
           cargo deny --manifest-path rust-api/Cargo.toml --locked check
 
       - name: Check Rust formatting

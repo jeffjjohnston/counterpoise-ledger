@@ -150,6 +150,12 @@ can fail and the shell still says 0. Redirect to a file and read the file, or
 `set -o pipefail` for that one command. Two agents lost a cycle to this on the
 same day: see [guides/testing.md](guides/testing.md).
 
+### Browser support
+
+A web platform feature that is Baseline Widely available needs no fallback. A
+feature that is only Baseline Newly available is permitted when the code
+detects it and the page still works without it. Do not add a polyfill.
+
 ### Critical Accounting Rules
 
 1. **Balance Validation**: All transaction splits MUST sum to zero

@@ -49,6 +49,12 @@ describe("ReportConfigPanel", () => {
       />
     );
 
+    // The controls that have no visible label of their own have a name.
+    expect(screen.getByLabelText("Start date")).toHaveAttribute("type", "date");
+    expect(screen.getByLabelText("End date")).toHaveAttribute("type", "date");
+    expect(screen.getByRole("group", { name: "Group By" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Group by, level 1" })).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole("button", { name: "Last Year" }));
 
     expect(handleChange).toHaveBeenCalledWith({

@@ -1,8 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { Input } from "@/components/ui/Input";
+import { Input, PasswordInput } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
+import { FormError, useFormError } from "@/components/ui/FormError";
 import { apiPut, toMessage } from "@/lib/api-client";
 
 type User = {
@@ -23,26 +24,27 @@ export function ChangeUsernameForm({ currentUsername, onChanged }: Props) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [isSaving, setIsSaving] = useState(false);
-  const [error, setError] = useState("");
+  const formError = useFormError<"username" | "password">();
   const [success, setSuccess] = useState("");
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError("");
+    formError.clear();
     setSuccess("");
 
     if (!username || !password) {
-      setError("New username and password are required");
+      // The first empty field gets the focus.
+      formError.show("New username and password are required", !username ? "username" : "password");
       return;
     }
 
     if (username.length < 3) {
-      setError("Username must be at least 3 characters");
+      formError.show("Username must be at least 3 characters", "username");
       return;
     }
 
     if (username === currentUsername) {
-      setError("New username must be different from current username");
+      formError.show("New username must be different from current username", "username");
       return;
     }
 
@@ -57,7 +59,7 @@ export function ChangeUsernameForm({ currentUsername, onChanged }: Props) {
       setSuccess(`Username changed to ${user.username}`);
       onChanged(user);
     } catch (err) {
-      setError(toMessage(err, "Failed to update username"));
+      formError.show(toMessage(err, "Failed to update username"));
     } finally {
       setIsSaving(false);
     }
@@ -65,11 +67,7 @@ export function ChangeUsernameForm({ currentUsername, onChanged }: Props) {
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
-      {error && (
-        <div className="bg-danger-subtle border border-border text-fg-danger px-4 py-3 rounded-lg text-sm">
-          {error}
-        </div>
-      )}
+      <FormError {...formError.props} />
       {success && (
         <div className="bg-success-subtle border border-border text-fg-success px-4 py-3 rounded-lg text-sm">
           {success}
@@ -81,20 +79,28 @@ export function ChangeUsernameForm({ currentUsername, onChanged }: Props) {
         label="New username"
         type="text"
         value={username}
-        onChange={(e) => setUsername(e.target.value)}
+        {...formError.field("username")}
+        onChange={(e) => {
+          formError.changed("username");
+          setUsername(e.target.value);
+        }}
         autoComplete="username"
         autoCapitalize="none"
+        autoCorrect="off"
         spellCheck={false}
         minLength={3}
         required
       />
 
-      <Input
+      <PasswordInput
         id="username-password"
         label="Password"
-        type="password"
         value={password}
-        onChange={(e) => setPassword(e.target.value)}
+        {...formError.field("password")}
+        onChange={(e) => {
+          formError.changed("password");
+          setPassword(e.target.value);
+        }}
         autoComplete="current-password"
         required
       />

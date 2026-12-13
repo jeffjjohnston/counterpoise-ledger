@@ -417,6 +417,7 @@ export function UpdatePricesModal({
                     {security.fixedPriceMicros === null ? (
                       <input
                         type="checkbox"
+                        aria-label={`Fetch prices for ${security.name}`}
                         checked={fetchState[security.id] ?? security.fetchPrices ?? true}
                         onChange={() =>
                           handleFetchToggle(
@@ -458,6 +459,8 @@ export function UpdatePricesModal({
                         <Input
                           type="text"
                           inputMode="decimal"
+                          label={`New price for ${security.name}`}
+                          labelHidden
                           placeholder="0.00"
                           className="text-right"
                           value={priceUpdates[security.id]?.newPrice || ""}
@@ -472,6 +475,8 @@ export function UpdatePricesModal({
                       <td className="px-4 py-3">
                         <Input
                           type="date"
+                          label={`Price date for ${security.name}`}
+                          labelHidden
                           value={priceUpdates[security.id]?.newDate || defaultDate}
                           onChange={(e) => handleDateChange(security.id, e.target.value)}
                           disabled={fetching || saving}

@@ -163,9 +163,9 @@ export function useEntryFill({ bookId, form, dispatch, accountId, payeeId, activ
           source: appliedFill.picked
             ? "your pick"
             : appliedFill.source === "typesafe"
-              ? "Clef"
+              ? "Clef 2"
               : suggestion.unsure
-                ? "Clef was not sure"
+                ? "Clef 2 was not sure"
                 : "history",
           hideAmount: mode === "simple" ? !appliedFill.pattern.stable : journalHint !== null,
           onPick: (pattern, index) =>

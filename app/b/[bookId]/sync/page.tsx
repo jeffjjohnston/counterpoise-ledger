@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 import { SYNC_QUEUE_CHANGED_EVENT } from "@/lib/events";
 import { onTabReturn } from "@/lib/tab-return";
 import type { AssignedSyncAccount } from "@/types";
+import { usePageTitle } from "@/hooks/usePageTitle";
 
 function formatLastSynced(value: string | null) {
   if (!value) return "Never";
@@ -68,6 +69,7 @@ function syncStatus(
 }
 
 export default function SyncPage() {
+  usePageTitle("Sync");
   const bookId = useBookId();
   const { canWrite, isOwner } = useBookRole();
   const router = useRouter();

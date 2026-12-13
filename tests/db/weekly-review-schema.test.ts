@@ -57,4 +57,27 @@ describe("weekly review schema", () => {
        VALUES (1, 1, 0, 'insight', 'other', 't', 'd', '[]', 'f')`,
     )).rejects.toThrow(/FOREIGN KEY/);
   });
+
+  const insertNote = (source: string) => exec(
+    `INSERT INTO weekly_review_notes (book_id, text, source, created_at, updated_at)
+     VALUES (1, 'n', ${source}, '${NOW}', '${NOW}')`,
+  );
+
+  it("deletes a note with its book", async () => {
+    await insertNote("NULL");
+    expect(await scalar("SELECT COUNT(*) FROM weekly_review_notes")).toBe(1);
+    await exec("DELETE FROM books WHERE id = 1");
+    expect(await scalar("SELECT COUNT(*) FROM weekly_review_notes")).toBe(0);
+  });
+
+  it("refuses a note source that is not JSON", async () => {
+    await expect(insertNote("'x'")).rejects.toThrow(/CHECK/);
+    await insertNote("'{\"kind\":\"check\"}'");
+  });
+
+  it("refuses stale_notes that is not JSON", async () => {
+    await review(1, "complete");
+    await expect(exec("UPDATE weekly_reviews SET stale_notes = 'x' WHERE id = 1")).rejects.toThrow(/CHECK/);
+    await exec("UPDATE weekly_reviews SET stale_notes = '[]' WHERE id = 1");
+  });
 });

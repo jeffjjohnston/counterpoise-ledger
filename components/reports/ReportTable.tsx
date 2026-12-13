@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { Fragment, useState, useCallback } from "react";
 import { formatCurrency, formatDate } from "@/lib/wasm-client";
 import { Button } from "@/components/ui/Button";
 import { reportAmount, type ReportGroupNode, type ReportSplit } from "@/lib/reports";
@@ -71,38 +71,50 @@ export function ReportTable({ groups, grandTotal, mixed, dimensions }: ReportTab
     const hasChildren = node.children.length > 0;
     const isLeaf = isLeafLevel(node);
 
+    // One <tbody> holds all rows: HTML does not permit a <tbody> in a <tbody>.
+    // The left padding shows the depth.
     return (
-      <tbody key={node.key}>
+      <Fragment key={node.key}>
         <tr
           className="cursor-pointer hover:bg-surface-tertiary group"
           onClick={() => toggle(node.key)}
         >
-          <td
-            className="py-2 px-3 font-medium text-fg"
+          <th
+            scope="row"
+            className="py-2 px-3 text-left font-medium text-fg"
             style={{ paddingLeft: 8 + node.depth * 24 }}
           >
-            <span className="inline-flex items-center gap-1.5">
+            {/* The button is the keyboard path. The row click stays as a
+                pointer shortcut, so the button stops its own click there. */}
+            <button
+              type="button"
+              aria-expanded={isExpanded}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggle(node.key);
+              }}
+              className="-mx-1 inline-flex items-center gap-1.5 rounded px-1 text-left font-medium focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-border-focus"
+            >
               <svg
                 className={`w-3.5 h-3.5 text-fg-tertiary transition-transform ${isExpanded ? "rotate-90" : ""}`}
                 fill="none"
                 viewBox="0 0 24 24"
                 stroke="currentColor"
+                aria-hidden="true"
               >
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
               </svg>
               {node.label}
-            </span>
-          </td>
+            </button>
+          </th>
           <td className="py-2 px-3" />
           <td className="py-2 px-3 text-right font-medium tabular-nums text-fg">
             {formatCurrency(node.total)}
           </td>
         </tr>
         {isExpanded && hasChildren && node.children.map(renderGroup)}
-        {isExpanded && isLeaf && (
-          <>{renderLeafSplits(node.splits, node.depth + 1)}</>
-        )}
-      </tbody>
+        {isExpanded && isLeaf && renderLeafSplits(node.splits, node.depth + 1)}
+      </Fragment>
     );
   };
 
@@ -133,12 +145,12 @@ export function ReportTable({ groups, grandTotal, mixed, dimensions }: ReportTab
         <table className="w-full">
           <thead>
             <tr className="bg-surface-secondary border-b border-border text-left text-xs font-medium text-fg-tertiary uppercase tracking-wider">
-              <th className="py-2.5 px-3">{dimensions[0] || "Group"}</th>
-              <th className="py-2.5 px-3">Account</th>
-              <th className="py-2.5 px-3 text-right">Amount</th>
+              <th scope="col" className="py-2.5 px-3">{dimensions[0] || "Group"}</th>
+              <th scope="col" className="py-2.5 px-3">Account</th>
+              <th scope="col" className="py-2.5 px-3 text-right">Amount</th>
             </tr>
           </thead>
-          {groups.map(renderGroup)}
+          <tbody>{groups.map(renderGroup)}</tbody>
           <tfoot>
             <tr className="bg-surface-secondary border-t border-border font-semibold text-fg">
               <td className="py-2.5 px-3">Total</td>

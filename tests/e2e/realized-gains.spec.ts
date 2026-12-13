@@ -39,7 +39,7 @@ test.describe("realized gains and lot tracking", () => {
     // Tabs.tsx renders plain <button> elements, not role="tab" — select by
     // visible label, matching the pattern already used for the Price History
     // and Transactions tabs in securities.spec.ts.
-    await page.getByRole("button", { name: "Lots" }).click();
+    await page.getByRole("tab", { name: "Lots" }).click();
 
     // Scope to the Lots table specifically: the "Positions by Account" table
     // above the tabs also has a "Brokerage" cell and stays mounted regardless

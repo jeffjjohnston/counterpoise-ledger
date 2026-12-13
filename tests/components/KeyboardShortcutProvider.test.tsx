@@ -6,6 +6,7 @@ import {
   useKeyboardShortcuts,
   type ShortcutDef,
 } from "@/components/KeyboardShortcutProvider";
+import { Drawer } from "@/components/ui/Drawer";
 
 // Mock @/lib/navigation — KeyboardShortcutProvider uses useRouter and useParams
 vi.mock("@/lib/navigation", async () =>
@@ -208,6 +209,37 @@ describe("KeyboardShortcutProvider", () => {
     // Fire the keydown event on document
     fireEvent.keyDown(document, { key: "m" });
 
+    expect(action).toHaveBeenCalledTimes(1);
+  });
+
+  // The page behind an open Drawer is inert. A shortcut there would open or
+  // change something that the user cannot reach.
+  it("does not dispatch a page shortcut while a Drawer is open", () => {
+    const action = vi.fn();
+    const shortcuts: ShortcutDef[] = [
+      { id: "test-drawer", keys: ["m"], description: "My action", category: "Page", action },
+    ];
+    const tree = (open: boolean) => (
+      <Wrapper>
+        <ShortcutRegistrar shortcuts={shortcuts} />
+        <ContextDisplay />
+        <Drawer open={open} onClose={() => {}} label="Menu" closeLabel="Close menu" panelClassName="">
+          <a href="/a">Link</a>
+        </Drawer>
+      </Wrapper>
+    );
+
+    const { rerender } = render(tree(false));
+    fireEvent.click(screen.getByText("Register"));
+
+    rerender(tree(true));
+    fireEvent.keyDown(document, { key: "m" });
+    fireEvent.keyDown(document, { key: "?" });
+    expect(action).not.toHaveBeenCalled();
+    expect(screen.getByTestId("overlay-open")).toHaveTextContent("false");
+
+    rerender(tree(false));
+    fireEvent.keyDown(document, { key: "m" });
     expect(action).toHaveBeenCalledTimes(1);
   });
 

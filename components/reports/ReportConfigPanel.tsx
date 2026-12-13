@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Select } from "@/components/ui/Select";
 import { Input } from "@/components/ui/Input";
@@ -94,6 +94,7 @@ export function ReportConfigPanel({
   loading,
 }: ReportConfigPanelProps) {
   const [datePreset, setDatePreset] = useState<DatePreset>("ytd");
+  const groupByLabelId = useId();
 
   const handlePreset = (preset: DatePreset) => {
     setDatePreset(preset);
@@ -174,6 +175,8 @@ export function ReportConfigPanel({
         <div className="flex items-center gap-2 mt-2">
           <Input
             type="date"
+            label="Start date"
+            labelHidden
             value={config.startDate}
             onChange={(e) => {
               setDatePreset("custom");
@@ -184,6 +187,8 @@ export function ReportConfigPanel({
           <span className="text-fg-tertiary text-sm">to</span>
           <Input
             type="date"
+            label="End date"
+            labelHidden
             value={config.endDate}
             onChange={(e) => {
               setDatePreset("custom");
@@ -248,6 +253,8 @@ export function ReportConfigPanel({
           accounts={accounts}
           value={null}
           onChange={addAccountFilter}
+          label="Add account filter"
+          labelHidden
           placeholder="Add account filter..."
           allowClear={false}
           size="compact"
@@ -255,13 +262,15 @@ export function ReportConfigPanel({
       </div>
 
       {/* Groupings */}
-      <div>
-        <label className="block text-sm font-medium text-fg-secondary mb-1.5">Group By</label>
+      <div role="group" aria-labelledby={groupByLabelId}>
+        <div id={groupByLabelId} className="block text-sm font-medium text-fg-secondary mb-1.5">Group By</div>
         <div className="flex flex-wrap items-center gap-2">
           {config.groupings.map((dim, i) => (
             <div key={i} className="flex items-center gap-1">
               {i > 0 && <span className="text-xs text-fg-tertiary">then</span>}
               <Select
+                label={`Group by, level ${i + 1}`}
+                labelHidden
                 value={dim}
                 onChange={(e) => setGrouping(i, e.target.value)}
                 options={DIMENSION_OPTIONS.map((d) => ({
@@ -274,9 +283,10 @@ export function ReportConfigPanel({
                 <button
                   type="button"
                   onClick={() => removeGrouping(i)}
+                  aria-label={`Remove level ${i + 1}`}
                   className="p-0.5 text-fg-tertiary hover:text-fg-secondary"
                 >
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <svg aria-hidden="true" className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                   </svg>
                 </button>

@@ -17,7 +17,7 @@
 //!   kept every row written before a failure.
 //! - A row that fails does not stop the run, as in the TypeScript. Each unit
 //!   that the TypeScript wrote in one statement or one transaction runs in a
-//!   savepoint here, so a failed unit rolls back alone. With `--overwrite`, a
+//!   savepoint here, so a failed unit rolls back alone. Unless `--allow-partial` is set, a
 //!   failed row rolls back the whole run, and the command fails.
 //! - A dry run runs every phase and every write, with `--overwrite` too, and
 //!   then rolls back. So it finds the same failed rows as an import.
@@ -63,6 +63,7 @@ pub struct ImportArgs {
     /// phase can read it: a dry run writes as an import does.
     pub dry_run: bool,
     pub overwrite: bool,
+    pub allow_partial: bool,
     pub options: ImportOptions,
 }
 
@@ -75,8 +76,9 @@ Usage:
 Options:
   --book-id <id>         Book ID to import into (required)
   --dry-run              Run the import with its checks, then roll it back
-  --overwrite            Replace the data of the target book. If a row fails,
-                         nothing changes and the command fails
+  --overwrite            Replace the data of the target book
+  --allow-partial        Keep valid rows when others fail (append only).
+                         By default any row error rolls back the whole import.
   --no-inactive          Skip inactive accounts
   --no-hidden            Skip hidden accounts
   --verbose              Show detailed progress
@@ -106,11 +108,15 @@ pub fn parse_args(args: &[String]) -> Result<ImportArgs, String> {
         .and_then(|id| i32::try_from(id).ok())
         .ok_or("Error: --book-id must be a positive integer")?;
     let flag = |name: &str| args.iter().any(|arg| arg == name);
+    if flag("--overwrite") && flag("--allow-partial") {
+        return Err("Error: --allow-partial cannot be combined with --overwrite".to_owned());
+    }
     Ok(ImportArgs {
         file_path,
         book_id,
         dry_run: flag("--dry-run"),
         overwrite: flag("--overwrite"),
+        allow_partial: flag("--allow-partial"),
         options: ImportOptions {
             import_inactive: !flag("--no-inactive"),
             import_hidden: !flag("--no-hidden"),
@@ -507,6 +513,7 @@ mod tests {
                 book_id: 7,
                 dry_run: true,
                 overwrite: true,
+                allow_partial: false,
                 options: ImportOptions {
                     import_inactive: true,
                     import_hidden: false,

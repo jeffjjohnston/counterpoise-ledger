@@ -20,7 +20,6 @@ interface SecurityAutocompleteProps {
   placeholder?: string;
   className?: string;
   allowClear?: boolean;
-  dropUp?: boolean;
   size?: "default" | "compact";
   /**
    * Securities to list first, under their own heading: for example, the ones
@@ -44,7 +43,6 @@ export function SecurityAutocomplete({
   placeholder = "Search by name or symbol...",
   className,
   allowClear = true,
-  dropUp = false,
   size = "default",
   held,
 }: SecurityAutocompleteProps) {
@@ -207,7 +205,7 @@ export function SecurityAutocomplete({
           aria-label={`${label ?? "Security"} options`}
           className={cn(
             "absolute z-50 w-full bg-surface-elevated rounded-lg border border-border shadow-lg max-h-80 overflow-y-auto",
-            dropUp ? "bottom-full mb-1" : "mt-1"
+            combobox.placement === "top" ? "bottom-full mb-1" : "mt-1"
           )}
         >
           {groupedSecurities.length === 0 ? (

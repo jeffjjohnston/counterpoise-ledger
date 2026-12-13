@@ -33,6 +33,7 @@ Options:
   --no-inactive     Skip inactive accounts
   --no-hidden       Skip hidden accounts
   --verbose         Show detailed progress
+  --allow-partial   Keep valid rows when others fail (append only)
   --overwrite       Replace the target book's data (destructive). If a row fails, nothing changes
 ```
 
@@ -51,13 +52,13 @@ all of it, so the book stays as it was.
 A row that fails does not stop the run. Each unit that the importer writes
 together (an account, a payee, a transaction with its splits, a batch of
 prices) runs in a savepoint. A failed unit rolls back alone, and the summary
-counts it as an error. What happens next depends on the flags:
+counts it as an error. By default, any such error rolls back the entire
+import and exits 1. Correct the file and retry. This also applies to
+`--overwrite`, including the initial delete.
 
-- Without `--overwrite`, the import keeps the rows that did not fail, and
-  exits 0 with the error count.
-- With `--overwrite`, one failed row rolls back the whole run: the delete and
-  every phase. The book keeps all of its rows, and the command exits 1. An
-  overwrite must not replace a complete book with an incomplete one.
+Use `--allow-partial` only to append the valid rows despite errors. This
+prints a warning and exits 0. Retrying the whole file can duplicate those
+rows. The CLI refuses to combine this option with `--overwrite`.
 
 A dry run runs the same code as an import: the `--overwrite` delete, every
 phase and every write. Then it rolls back. It finds the same failed rows and

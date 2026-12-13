@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type Dispatch,
@@ -15,6 +16,10 @@ import { useToast } from "@/components/ui/ToastProvider";
 import { flattenAccounts } from "@/lib/wasm-client";
 import { toDateString } from "@/lib/wasm-client";
 import { apiGet } from "@/lib/api-client";
+import {
+  REGISTER_PAGE_SIZE, firstRegisterLimit, readRegisterView, registerContextKey, registerPageUrl,
+  registerSnapshotUrls, registerSession, registerViewStorageKey, type RegisterPageContext, type SavedRegisterView,
+} from "@/lib/first-requests";
 import type { AccountMarketValue } from "@/lib/investments";
 import type {
   AccountWithBalance,
@@ -22,10 +27,7 @@ import type {
   TransactionWithSplits,
 } from "@/types";
 
-const PAGE_SIZE = 50;
-/** A restored register loads at most this many rows in its first request. */
-const MAX_RESTORED_ROWS = 500;
-
+const PAGE_SIZE = REGISTER_PAGE_SIZE;
 /**
  * Where the user was in one register view (book, account, filters): the
  * rows loaded and the scroll offset. It is kept in sessionStorage when the
@@ -33,20 +35,9 @@ const MAX_RESTORED_ROWS = 500;
  * the same view loads that many rows and scrolls back. The inner scroll
  * container is not one that the router's ScrollRestoration restores.
  */
-type SavedView = { count: number; scrollTop: number };
-const viewStorageKey = (contextKey: string) => `registerView:${contextKey}`;
-
-function readView(contextKey: string): SavedView | null {
-  try {
-    const value: unknown = JSON.parse(sessionStorage.getItem(viewStorageKey(contextKey)) ?? "null");
-    if (!value || typeof value !== "object") return null;
-    const { count, scrollTop } = value as Record<string, unknown>;
-    if (typeof count !== "number" || typeof scrollTop !== "number" || count < 1 || scrollTop < 0) return null;
-    return { count: Math.min(Math.ceil(count), MAX_RESTORED_ROWS), scrollTop };
-  } catch {
-    return null;
-  }
-}
+type SavedView = SavedRegisterView;
+const viewStorageKey = registerViewStorageKey;
+const readView = readRegisterView;
 
 function writeView(contextKey: string, view: SavedView) {
   try {
@@ -72,6 +63,8 @@ export interface UseTransactionsPageDataArgs {
    * `restore` scrolls to one after the rows render.
    */
   scrollPosition?: { read: () => number; restore: (top: number) => void };
+  /** A parent gate still shows the skeleton instead of the register. */
+  registerPending?: boolean;
   ensureIdRef: RefObject<number | null>;
   deferBackgroundRefresh?: boolean;
 }
@@ -94,15 +87,7 @@ export interface UseTransactionsPageDataResult {
   fetchTransactionsPage: (
     pageOffset: number,
     append: boolean,
-    context: {
-      selectedAccountId: number | null;
-      isInvestmentAccount: boolean;
-      investmentCashAccountId: number | null;
-      startDate: string;
-      endDate: string;
-      selectedPayeeId: number | null;
-      ensureId?: number | null;
-    }
+    context: RegisterPageContext
   ) => Promise<void>;
   refreshData: (showLoading: boolean, ensureId?: number | null) => Promise<void>;
 
@@ -111,7 +96,7 @@ export interface UseTransactionsPageDataResult {
   setLoadMoreFailed: Dispatch<SetStateAction<boolean>>;
 }
 
-type PageContext = Parameters<UseTransactionsPageDataResult["fetchTransactionsPage"]>[2];
+type PageContext = RegisterPageContext;
 type PageResponse = { transactions?: TransactionWithSplits[]; startingBalance?: number; totalCount?: number };
 type RefreshRequest = {
   showLoading: boolean; ensureId?: number | null; background: boolean; immediate?: boolean;
@@ -125,24 +110,15 @@ type RefreshScope = {
   loadedCount: number; pending: RefreshRequest | null; controller: AbortController;
   /** True once a snapshot is on the screen: only then is the view worth saving. */
   shown?: boolean;
-  promise: Promise<void>; frame?: number;
+  /**
+   * The scroll step of the last snapshot that is not a background refresh
+   * (scroll back to a saved offset, or to the top). The layout effect runs it
+   * after the commit that shows the rows.
+   */
+  afterRender?: () => void;
+  promise: Promise<void>;
   wait?: { timer: ReturnType<typeof setTimeout>; resume: () => void };
 };
-
-function pageParams(offset: number, limit: number, context: PageContext) {
-  const params = new URLSearchParams({ limit: String(limit), offset: String(offset), includeMeta: "true" });
-  if (context.ensureId) params.set("ensureId", String(context.ensureId));
-  if (context.selectedAccountId) {
-    if (context.isInvestmentAccount && context.investmentCashAccountId) {
-      params.set("accountIds", `${context.selectedAccountId},${context.investmentCashAccountId}`);
-      params.set("balanceAccountId", String(context.investmentCashAccountId));
-    } else params.set("accountId", String(context.selectedAccountId));
-  }
-  if (context.startDate) params.set("startDate", context.startDate);
-  if (context.endDate) params.set("endDate", context.endDate);
-  if (context.selectedPayeeId !== null) params.set("payeeId", String(context.selectedPayeeId));
-  return params;
-}
 
 // Fetch a whole register snapshot before publishing any of it. Optional panels
 // may fail independently; accounts and the transaction page remain required.
@@ -153,39 +129,36 @@ async function fetchRefreshSnapshot(context: RefreshContext, request: RefreshReq
   signal: AbortSignal, pickAccount: boolean) {
   const { bookId, accountId, startDate, endDate, selectedPayeeId, showUpcoming } = context;
   const today = toDateString(new Date());
-  const prefix = `/api/b/${bookId}`;
+  // The URLs come from lib/first-requests.ts, which the route loader uses
+  // too: on a cold load these requests are already on their way.
+  const urls = registerSnapshotUrls(bookId, accountId, today, showUpcoming);
   const init = { signal };
-  const accountQuery = accountId ? `?accountId=${accountId}` : "";
-  const accountList = apiGet<AccountWithBalance[]>(`${prefix}/accounts?includeInactive=true&asOfDate=${today}`, init);
+  const accountList = apiGet<AccountWithBalance[]>(urls.accounts, init);
   if (pickAccount) {
     const target = preferredAccountId(flattenAccounts(await accountList), bookId);
     if (target !== null) return { redirectTo: target } as const;
   }
   // The optional panels start now and are awaited below, with the page.
   const panels = Promise.all([
-    apiGet<AccountMarketValue[]>(`${prefix}/investments/account-values?asOfDate=${today}`, init).catch(() => []),
-    apiGet<Array<{ id: number; name: string }>>(`${prefix}/payees`, init).catch(() => []),
-    showUpcoming ? apiGet<DisplayTransaction[]>(`${prefix}/recurring/projected${accountQuery}`, init).catch(() => []) : Promise.resolve([]),
-    apiGet<DisplayTransaction[]>(`${prefix}/sync/pending-transactions${accountQuery}`, init).catch(() => []),
+    apiGet<AccountMarketValue[]>(urls.accountValues, init).catch(() => []),
+    apiGet<Array<{ id: number; name: string }>>(urls.payees, init).catch(() => []),
+    urls.projected ? apiGet<DisplayTransaction[]>(urls.projected, init).catch(() => []) : Promise.resolve([]),
+    apiGet<DisplayTransaction[]>(urls.pending, init).catch(() => []),
   ]);
-  // The transaction request needs only the account list: an investment
-  // account also shows the rows of its cash account. It does not wait for
-  // the panels.
-  const accounts = flattenAccounts(await accountList);
-  const selected = accounts.find((a) => a.id === accountId);
-  const investment = selected?.type === "asset" && selected.subtype === "investment";
-  const cashId = investment ? accounts.find((a) => a.parentId === accountId && a.isInvestmentCash)?.id ?? null : null;
+  // The transaction request starts with the others: it waits for neither
+  // the account list nor the panels.
   const limit = request.background
     ? Math.max(PAGE_SIZE, loadedCount)
-    : Math.max(PAGE_SIZE, request.restore?.count ?? PAGE_SIZE);
-  const params = pageParams(0, limit, {
-    selectedAccountId: accountId, isInvestmentAccount: investment,
-    investmentCashAccountId: cashId, startDate, endDate, selectedPayeeId, ensureId: request.ensureId,
+    : firstRegisterLimit(request.restore);
+  const pageUrl = registerPageUrl(bookId, 0, limit, {
+    selectedAccountId: accountId, startDate, endDate, selectedPayeeId, ensureId: request.ensureId,
   });
-  const [page, [values, payeeRows, projected, pending]] = await Promise.all([
-    apiGet<PageResponse>(`${prefix}/transactions?${params}`, init),
+  const [accountTree, page, [values, payeeRows, projected, pending]] = await Promise.all([
+    accountList,
+    apiGet<PageResponse>(pageUrl, init),
     panels,
   ]);
+  const accounts = flattenAccounts(accountTree);
   const transactions = page.transactions ?? [];
   return {
     redirectTo: null, accounts, transactions,
@@ -211,7 +184,7 @@ function preferredAccountId(accounts: AccountWithBalance[], bookId: string): num
 
 export function useTransactionsPageData(args: UseTransactionsPageDataArgs): UseTransactionsPageDataResult {
   const { bookId, accountId, startDate, endDate, selectedPayeeId, showUpcoming,
-    scrollTransactionsToTop, scrollPosition, ensureIdRef, deferBackgroundRefresh = false } = args;
+    scrollTransactionsToTop, scrollPosition, registerPending = false, ensureIdRef, deferBackgroundRefresh = false } = args;
   const toast = useToast();
   const router = useRouter();
   // Refs hold the callbacks, because a caller can pass a new identity on each
@@ -245,7 +218,7 @@ export function useTransactionsPageData(args: UseTransactionsPageDataArgs): UseT
 
   // A fresh scope fences every response to the book/filter that requested it.
   // No old response can publish after cleanup, even if fetch ignores abort.
-  const contextKey = JSON.stringify([bookId, accountId, startDate, endDate, selectedPayeeId, showUpcoming]);
+  const contextKey = registerContextKey(bookId, accountId, startDate, endDate, selectedPayeeId, showUpcoming);
   const scopeRef = useRef<RefreshScope | null>(null);
 
   const applySnapshot = useCallback((snapshot: Snapshot) => {
@@ -306,12 +279,14 @@ export function useTransactionsPageData(args: UseTransactionsPageDataArgs): UseT
             scope.loadedCount = snapshot.transactions.length;
             scope.shown = true;
             if (!request.background) {
+              // Do not scroll now: the rows are not in the document until
+              // React commits the snapshot. An animation frame can also come
+              // before that commit, and then the page can still show its
+              // loading state, with no register to scroll.
               const restore = request.restore;
-              scope.frame = requestAnimationFrame(() => {
-                if (!scope.active) return;
-                if (restore) positionRef.current?.restore(restore.scrollTop);
-                else scrollRef.current();
-              });
+              scope.afterRender = restore
+                ? () => positionRef.current?.restore(restore.scrollTop)
+                : () => scrollRef.current();
             }
           } catch {
             if (scope.active) {
@@ -351,7 +326,7 @@ export function useTransactionsPageData(args: UseTransactionsPageDataArgs): UseT
     const scope: NonNullable<typeof scopeRef.current> = {
       key: contextKey, active: true, paused: false, running: false, loadingPage: false,
       loadedCount: PAGE_SIZE, pending: null as RefreshRequest | null,
-      controller: new AbortController(), promise: Promise.resolve(), frame: undefined as number | undefined,
+      controller: new AbortController(), promise: Promise.resolve(),
     };
     scopeRef.current = scope;
     const showLoading = initialLoad.current;
@@ -364,7 +339,9 @@ export function useTransactionsPageData(args: UseTransactionsPageDataArgs): UseT
     setTransactions([]); setProjectedTransactions([]); setPlaidPendingTransactions([]);
     setStartingBalance(0); setTotalCount(0);
     void enqueue({ showLoading, ensureId, background: false, immediate: true, restore });
+    const session = registerSession();
     const save = () => {
+      if (session !== registerSession()) return;
       // Only a view that showed a snapshot. A scope that ends before its
       // first answer (a StrictMode replay, a leave or reload during the
       // load) keeps the view that is stored.
@@ -382,9 +359,19 @@ export function useTransactionsPageData(args: UseTransactionsPageDataArgs): UseT
         clearTimeout(scope.wait.timer);
         scope.wait.resume();
       }
-      if (scope.frame !== undefined) cancelAnimationFrame(scope.frame);
     };
   }, [contextKey, enqueue, ensureIdRef]);
+
+  // Each snapshot changes positionsVersion, so this runs after the commit
+  // that shows the rows of the snapshot, and before the browser paints. The
+  // scroll container and the rows are then in the document.
+  useLayoutEffect(() => {
+    const scope = scopeRef.current;
+    const step = scope?.afterRender;
+    if (registerPending || !scope?.active || !step) return;
+    scope.afterRender = undefined;
+    step();
+  }, [positionsVersion, registerPending]);
 
   useEffect(() => {
     const scope = scopeRef.current;
@@ -404,7 +391,7 @@ export function useTransactionsPageData(args: UseTransactionsPageDataArgs): UseT
     if (append && offset !== scope.loadedCount) return;
     scope.loadingPage = true;
     try {
-      const page = await apiGet<PageResponse>(`/api/b/${bookId}/transactions?${pageParams(offset, PAGE_SIZE, context)}`,
+      const page = await apiGet<PageResponse>(registerPageUrl(bookId, offset, PAGE_SIZE, context),
         { signal: scope.controller.signal });
       if (!scope.active) return;
       const rows = page.transactions ?? [];

@@ -42,9 +42,12 @@ import { useTransactionsPageData } from "./useTransactionsPageData";
 import { useSidebarResize } from "@/hooks/useSidebarResize";
 import { navigableAccountOrder, useAccountKeyboardNav } from "@/hooks/useAccountKeyboardNav";
 import { useTransactionEditor } from "@/hooks/useTransactionEditor";
+import { usePageTitle } from "@/hooks/usePageTitle";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { Drawer } from "@/components/ui/Drawer";
 
 const TransactionsPageSkeleton = () => (
-  <div className="h-[calc(100vh-3.5rem)] lg:h-[calc(100vh-4rem)] flex">
+  <div className="register-height flex">
     <div className="hidden lg:block w-64 border-r border-border bg-surface p-4">
       <div className="animate-pulse space-y-4">
         {[1, 2, 3, 4, 5].map((i) => (
@@ -62,9 +65,12 @@ const TransactionsPageSkeleton = () => (
 const FILTER_PARAMS = ["startDate", "endDate", "payeeId"] as const;
 
 function TransactionsPageInner() {
-  const { canWrite } = useBookRole();
-  const [positions, setPositions] = useState<PositionSummary[]>([]);
-  const [positionsLoading, setPositionsLoading] = useState(false);
+  const { canWrite, status: roleStatus } = useBookRole();
+  const [holdings, setHoldings] = useState<{
+    bookId: string;
+    accountId: number;
+    positions: PositionSummary[];
+  } | null>(null);
   const [editingTransaction, setEditingTransaction] =
     useState<TransactionWithSplits | null>(null);
   const [editingPlaidData, setEditingPlaidData] = useState<PlaidLinkData | null>(null);
@@ -110,6 +116,12 @@ function TransactionsPageInner() {
   // since "mark reconciled to dismiss" is its documented dismissal
   const [reconcileVersion, setReconcileVersion] = useState(0);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  // An open drawer makes the page inert, so it must not stay open (and out
+  // of view) when the layout becomes the desktop layout.
+  const isMobile = useIsMobile();
+  useEffect(() => {
+    if (!isMobile) setMobileSidebarOpen(false);
+  }, [isMobile]);
   const [mobileCreateOpen, setMobileCreateOpen] = useState(false);
   const [desktopDraftKey] = useState(() => new DraftIdempotencyKey());
   const [mobileDraftKey] = useState(() => new DraftIdempotencyKey());
@@ -196,13 +208,15 @@ function TransactionsPageInner() {
       ? parsedAccountId
       : null;
 
-  // The last scroll offset of the register, for the view that the data hook
-  // saves when it goes. A ref, so the hook can read it while the page
-  // unmounts.
+  // The scroll offset of the register, for the view that the data hook saves
+  // when it goes. While the register is in the document (at pagehide), read
+  // its offset: the scroll event of the last scroll can come after pagehide.
+  // While the page unmounts, the register is gone, so use the last offset
+  // that a scroll event gave. That value is in a ref.
   const lastScrollTop = useRef(0);
   const scrollPosition = useMemo(
     () => ({
-      read: () => lastScrollTop.current,
+      read: () => scrollContainerRef.current?.scrollTop ?? lastScrollTop.current,
       restore: (top: number) => {
         const container = scrollContainerRef.current;
         if (container) container.scrollTop = top;
@@ -250,6 +264,7 @@ function TransactionsPageInner() {
     showUpcoming,
     scrollTransactionsToTop,
     scrollPosition,
+    registerPending: roleStatus === "loading",
     ensureIdRef,
     deferBackgroundRefresh: !!editingTransaction || mobileCreateOpen,
   });
@@ -257,8 +272,13 @@ function TransactionsPageInner() {
   const selectedAccount = selectedAccountId
     ? accounts.find((account) => account.id === selectedAccountId)
     : null;
+  usePageTitle(selectedAccountId ? selectedAccount?.name : "All Transactions");
   const isInvestmentAccount =
     selectedAccount?.type === "asset" && selectedAccount?.subtype === "investment";
+  // Preserve holdings on a same-account refresh only. Check the key during
+  // render so the previous account never paints under the next heading.
+  const positions = holdings?.bookId === bookId && holdings.accountId === selectedAccountId
+    ? holdings.positions : null;
   const investmentCashAccount = isInvestmentAccount
     ? accounts.find(
         (account) =>
@@ -266,7 +286,6 @@ function TransactionsPageInner() {
       )
     : null;
   const investmentCashBalance = investmentCashAccount?.balance ?? 0;
-  const investmentCashAccountId = investmentCashAccount?.id ?? null;
 
   // Persist last selected account to localStorage (per book)
   useEffect(() => {
@@ -301,34 +320,28 @@ function TransactionsPageInner() {
 
   useEffect(() => {
     if (!selectedAccountId || !isInvestmentAccount) {
-      setPositions([]);
-      setPositionsLoading(false);
+      setHoldings(null);
       return;
     }
 
     let isMounted = true;
     const fetchPositions = async () => {
-      setPositionsLoading(true);
       try {
         const data = await apiGet<PositionSummary[]>(
           `/api/b/${bookId}/investments/positions?accountId=${selectedAccountId}`
         );
         if (isMounted) {
-          setPositions(data);
+          setHoldings({ bookId, accountId: selectedAccountId, positions: data });
         }
       } catch (error) {
         if (isMounted) {
-          setPositions([]);
+          setHoldings({ bookId, accountId: selectedAccountId, positions: [] });
           toast.error(toMessage(error, "Failed to load the investment positions"));
-        }
-      } finally {
-        if (isMounted) {
-          setPositionsLoading(false);
         }
       }
     };
 
-    // fetchPositions has its own try/catch/finally and cannot reject.
+    // fetchPositions handles its own errors.
     void fetchPositions();
 
     return () => {
@@ -348,8 +361,6 @@ function TransactionsPageInner() {
     try {
       await fetchTransactionsPage(nextOffset, true, {
         selectedAccountId,
-        isInvestmentAccount,
-        investmentCashAccountId,
         startDate,
         endDate,
         selectedPayeeId,
@@ -374,8 +385,6 @@ function TransactionsPageInner() {
     totalCount,
     fetchTransactionsPage,
     selectedAccountId,
-    isInvestmentAccount,
-    investmentCashAccountId,
     startDate,
     endDate,
     selectedPayeeId,
@@ -417,7 +426,7 @@ function TransactionsPageInner() {
         observer.unobserve(currentRef);
       }
     };
-  }, [handleLoadMore, loadingMore, loadMoreFailed, transactions.length, totalCount]);
+  }, [handleLoadMore, loadingMore, loadMoreFailed, transactions.length, totalCount, roleStatus]);
 
   useEffect(() => {
     if (!editingTransaction) {
@@ -440,7 +449,8 @@ function TransactionsPageInner() {
 
   // Each create form has its own draft key. A save after a lost response
   // sends the same key with the same body, so the server gives the first
-  // answer and makes no second transaction (lib/idempotency-key.ts).
+  // answer and makes no second transaction (lib/idempotency-key.ts). A
+  // successful save, a new sheet and a change of the user start a new draft.
   const handleCreateTransaction = async (
     data: TransactionFormSubmitData,
     draft: DraftIdempotencyKey
@@ -455,7 +465,7 @@ function TransactionsPageInner() {
       draft.clear();
       setNewTransactionId(created.id);
       toast.success("Transaction added");
-      scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+      scrollContainerRef.current?.scrollTo({ top: 0, behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
       void refreshData(false);
       // The id, not only `true`: the form sends it with the entry outcome.
       return created.id;
@@ -792,13 +802,13 @@ function TransactionsPageInner() {
 
   if (error) {
     return (
-      <div className="h-[calc(100vh-3.5rem)] lg:h-[calc(100vh-4rem)] flex items-center justify-center">
+      <div className="register-height flex items-center justify-center">
         <p className="text-danger">{error}</p>
       </div>
     );
   }
 
-  if (loading) {
+  if (loading || roleStatus === "loading") {
     return <TransactionsPageSkeleton />;
   }
 
@@ -864,7 +874,7 @@ function TransactionsPageInner() {
   );
 
   return (
-    <div className="h-[calc(100vh-3.5rem)] lg:h-[calc(100vh-4rem)] flex">
+    <div className="register-height flex">
       {/* Desktop sidebar */}
       <div
         className="hidden lg:flex border-r border-border bg-surface relative flex-col"
@@ -883,17 +893,15 @@ function TransactionsPageInner() {
       </div>
 
       {/* Mobile sidebar drawer */}
-      {mobileSidebarOpen && (
-        <div className="fixed inset-0 z-40 lg:hidden" aria-modal="true">
-          <div
-            className="fixed inset-0 bg-black/40"
-            onClick={() => setMobileSidebarOpen(false)}
-          />
-          <div className="fixed top-14 left-0 bottom-0 w-72 bg-surface border-r border-border shadow-xl overflow-y-auto animate-mobile-menu-in-left">
-            {sidebarContent}
-          </div>
-        </div>
-      )}
+      <Drawer
+        open={mobileSidebarOpen && isMobile}
+        onClose={() => setMobileSidebarOpen(false)}
+        label="Accounts"
+        closeLabel="Close accounts"
+        panelClassName="left-0 w-72 border-r border-border animate-mobile-menu-in-left"
+      >
+        {sidebarContent}
+      </Drawer>
 
       <div className="flex-1 flex flex-col overflow-hidden">
         <div
@@ -906,7 +914,7 @@ function TransactionsPageInner() {
           // they escape the scroll area and make the page scroll.
           className="relative flex-1 overflow-y-auto bg-surface"
         >
-          <div className="px-3 py-3 lg:px-6 lg:py-4 border-b border-border">
+          <div className="relative px-3 py-3 lg:px-6 lg:py-4 border-b border-border">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center min-w-0">
                 {/* Mobile account picker button */}
@@ -953,6 +961,11 @@ function TransactionsPageInner() {
                     </svg>
                   </button>
                 )}
+                <StaleSyncBanner
+                  bookId={bookId}
+                  refreshKey={`${selectedAccountId}:${positionsVersion}:${reconcileVersion}`}
+                  compact
+                />
               </div>
               <div className="hidden lg:flex items-center">
                 <TransactionFilters {...filterProps} />
@@ -978,22 +991,18 @@ function TransactionsPageInner() {
                 selectedAccountId={selectedAccountId}
                 isInvestmentAccountSelected={isInvestmentAccount}
                 onSubmit={(data) => handleCreateTransaction(data, desktopDraftKey)}
+                // The form stays on the page and keeps a failed entry. A
+                // change of the user after a failed save starts a new draft:
+                // a retry is a submit with no change.
+                onEdit={() => desktopDraftKey.clear()}
                 onAccountsUpdate={() => refreshData(false)}
               />
             </div>
           )}
-          <StaleSyncBanner
-            bookId={bookId}
-            // positionsVersion bumps on every refreshData (create/update/
-            // delete), reconcileVersion on reconcile toggles — both can
-            // change which transactions the banner should flag
-            refreshKey={`${selectedAccountId}:${positionsVersion}:${reconcileVersion}`}
-            className="mx-4 mt-3"
-          />
           <InvestmentPositionsSection
             isVisible={isInvestmentAccount}
-            isLoading={positionsLoading}
-            positions={positions}
+            isLoading={positions === null}
+            positions={positions ?? []}
             cashBalanceCents={investmentCashBalance}
             bookId={bookId}
           />
@@ -1061,7 +1070,7 @@ function TransactionsPageInner() {
         <button
           type="button"
           onClick={openMobileCreate}
-          className="lg:hidden fixed bottom-6 right-4 z-30 w-14 h-14 bg-accent hover:bg-accent-hover text-fg-on-accent rounded-full shadow-lg flex items-center justify-center transition-colors active:scale-95"
+          className="lg:hidden fixed right-[calc(1rem+env(safe-area-inset-right))] z-30 w-14 h-14 bg-accent hover:bg-accent-hover text-fg-on-accent rounded-full shadow-lg flex items-center justify-center transition-colors active:scale-95"
           style={{ bottom: "calc(1.5rem + env(safe-area-inset-bottom, 0px))" }}
           aria-label="New transaction"
         >
@@ -1092,6 +1101,7 @@ function TransactionsPageInner() {
               return saved;
             }}
             onCancel={() => setMobileCreateOpen(false)}
+            onEdit={() => mobileDraftKey.clear()}
             onAccountsUpdate={() => refreshData(false)}
           />
         </Modal>

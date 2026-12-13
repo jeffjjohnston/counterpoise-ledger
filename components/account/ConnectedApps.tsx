@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
+import { FormError } from "@/components/ui/FormError";
 import { apiDelete, apiGet, toMessage } from "@/lib/api-client";
 import { describeLimits, type LimitBook } from "@/components/account/CredentialLimitsFields";
 
@@ -61,11 +62,7 @@ export function ConnectedApps() {
 
   return (
     <div className="space-y-4">
-      {error && (
-        <div className="bg-danger-subtle border border-border text-fg-danger px-4 py-3 rounded-lg text-sm">
-          {error}
-        </div>
-      )}
+      <FormError message={error} />
 
       {apps.length > 0 ? (
         <div className="divide-y divide-border border border-border rounded-lg">

@@ -291,3 +291,72 @@ describe("net worth history", () => {
     }
   }, 180_000);
 });
+
+// The browser sends its own date as endDate. Here the server's zone
+// (Pacific/Kiritimati, UTC+14) is always one day ahead of the browser's zone
+// (Pacific/Honolulu, UTC-10), as for a browser west of the app's zone late in
+// its day. A price dated the server's today is after the browser's date.
+describe("net worth history for a browser in another zone", () => {
+  const SERVER_ZONE = "Pacific/Kiritimati";
+  const BROWSER_ZONE = "Pacific/Honolulu";
+  let baseUrl: string;
+  let stop: () => Promise<void>;
+  let client: Awaited<ReturnType<typeof sessionHttpClient>>;
+  beforeAll(async () => {
+    await setupTestDatabase();
+    ({ baseUrl, stop } = await startHttpTestServer({ TZ: SERVER_ZONE }));
+  }, 120_000);
+  beforeEach(async () => {
+    await resetTestDatabase();
+    client = await sessionHttpClient(baseUrl);
+  });
+  afterAll(async () => { await stop?.(); });
+
+  /** The date in `zone` now, as "YYYY-MM-DD". */
+  const dateIn = (zone: string) => new Intl.DateTimeFormat("en-CA", { timeZone: zone }).format(new Date());
+
+  async function get<T>(path: string): Promise<T> {
+    const response = await client.request(path);
+    expect(response.status).toBe(200);
+    return (await response.json()) as T;
+  }
+
+  it("values the dashboard's last point as the account values, and a past range at its date", async () => {
+    const browserToday = dateIn(BROWSER_ZONE);
+    const serverToday = dateIn(SERVER_ZONE);
+    expect(serverToday > browserToday).toBe(true);
+
+    const brokerage = await createAccount({ name: "Brokerage", type: "asset", subtype: "investment" });
+    const opening = await createAccount({ name: "Opening Balances", type: "equity" });
+    const fund = await createSecurity({ name: "Fund", symbol: "FND", securityType: "etf" });
+    // One share, bought in 2024. Its market value is the whole net worth.
+    await createTransactionWithSplits({ date: "2024-01-10", splits: [
+      { accountId: brokerage.id, amount: 1_000 }, { accountId: opening.id, amount: -1_000 }] });
+    await createInvestmentSplit({ transactionId: await lastTransactionId(), accountId: brokerage.id,
+      securityId: fund.id, action: "buy", sharesMicros: 1_000_000, priceMicros: 10_000_000 });
+    await createSecurityPrice({ securityId: fund.id, priceDate: "2024-01-15", priceMicros: 10_000_000 });
+    // The close of the server's today: after the browser's date.
+    await createSecurityPrice({ securityId: fund.id, priceDate: serverToday, priceMicros: 20_000_000 });
+
+    // The dashboard: the account values and the chart, with the browser's date.
+    const values = await get<{ marketValueCents: number }[]>(
+      `/api/b/1/investments/account-values?asOfDate=${browserToday}`
+    );
+    expect(values.map((value) => value.marketValueCents)).toEqual([2_000]);
+    const dashboard = `startDate=2024-01-01&endDate=${browserToday}&today=${browserToday}`;
+    const { points } = await get<{ points: { date: string; netWorthCents: number }[] }>(
+      `/api/b/1/reports/net-worth-history?${dashboard}`
+    );
+    expect(points.at(-1)).toEqual({ date: browserToday, netWorthCents: 2_000 });
+    const grouped = await get<{ points: { netWorthCents: number; groups: { valueCents: number }[] }[] }>(
+      `/api/b/1/reports/net-worth-history?${dashboard}&groupBy=account`
+    );
+    expect(grouped.points.at(-1)).toMatchObject({ netWorthCents: 2_000, groups: [{ valueCents: 2_000 }] });
+
+    // A past range still uses the price on its last date.
+    const past = await get<{ points: { date: string; netWorthCents: number }[] }>(
+      `/api/b/1/reports/net-worth-history?startDate=2024-01-01&endDate=2024-01-31&today=${browserToday}`
+    );
+    expect(past.points).toEqual([{ date: "2024-01-31", netWorthCents: 1_000 }]);
+  });
+});

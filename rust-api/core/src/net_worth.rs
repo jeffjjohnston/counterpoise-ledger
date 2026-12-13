@@ -41,7 +41,8 @@ pub struct NetWorthInput {
     pub fixed_prices: Vec<FixedPrice>,
     /// The accounts whose market value replaces their book balance.
     pub investment_account_ids: Vec<i64>,
-    /// Today, "YYYY-MM-DD", in the app's time zone. A last point on or
+    /// Today, "YYYY-MM-DD": the caller's today (the `today` query value of
+    /// the route), else today in the app's time zone. A last point on or
     /// after this date uses the newest price (see `account_values`).
     pub today: String,
 }

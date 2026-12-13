@@ -54,23 +54,33 @@ describe("RegisterForm", () => {
       expect(replace).not.toHaveBeenCalled();
     });
 
+    it("keeps a phone from changing the username", async () => {
+      // The server compares the username with letter case, so "Admin" is not
+      // "admin". iOS capitalizes the first letter of a plain text field.
+      render(<RegisterForm />);
+      const input = await screen.findByLabelText("Username");
+      expect(input).toHaveAttribute("autocapitalize", "none");
+      expect(input).toHaveAttribute("autocorrect", "off");
+      expect(input).toHaveAttribute("spellcheck", "false");
+    });
+
     it("shows brand mark icon with accessible label", async () => {
       render(<RegisterForm />);
       expect(await screen.findByRole("img", { name: "Counterpoise" })).toBeInTheDocument();
     });
 
-    it("shows error when passwords do not match", async () => {
+    it("uses one password field with an optional reveal control", async () => {
       render(<RegisterForm />);
-      fireEvent.change(await screen.findByLabelText("Username"), { target: { value: "alice" } });
-      fireEvent.change(screen.getByLabelText("Password"), { target: { value: "password123" } });
-      fireEvent.change(screen.getByLabelText("Confirm Password"), {
-        target: { value: "different" },
-      });
-      fireEvent.click(screen.getByRole("button", { name: "Create account" }));
-
-      await waitFor(() => {
-        expect(screen.getByText("Passwords do not match")).toBeInTheDocument();
-      });
+      const password = await screen.findByLabelText("Password");
+      expect(screen.queryByLabelText("Confirm Password")).toBeNull();
+      expect(password).toHaveAttribute("type", "password");
+      const reveal = screen.getByRole("button", { name: "Show password" });
+      fireEvent.click(reveal);
+      expect(reveal).toHaveAttribute("aria-pressed", "true");
+      expect(password).toHaveAttribute("type", "text");
+      expect(password).toHaveAttribute("autocomplete", "new-password");
+      fireEvent.click(reveal);
+      expect(password).toHaveAttribute("type", "password");
     });
   });
 

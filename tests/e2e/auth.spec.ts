@@ -24,7 +24,7 @@ test.describe("authentication", () => {
     await page.goto("/login");
     await waitForLoginReady(page);
     await page.getByLabel("Username").fill("testuser");
-    await page.getByLabel("Password").fill("testpassword");
+    await page.getByLabel("Password", { exact: true }).fill("testpassword");
     await page.getByRole("button", { name: "Sign in" }).click();
 
     // Should redirect to home page (book selector)
@@ -41,7 +41,7 @@ test.describe("authentication", () => {
     await page.goto("/login");
     await waitForLoginReady(page);
     await page.getByLabel("Username").fill("testuser");
-    await page.getByLabel("Password").fill("wrongpassword");
+    await page.getByLabel("Password", { exact: true }).fill("wrongpassword");
     await page.getByRole("button", { name: "Sign in" }).click();
 
     await expect(page.getByText("Invalid username or password")).toBeVisible();
@@ -75,7 +75,7 @@ test.describe("authentication", () => {
     await page.goto("/login");
     await waitForLoginReady(page);
     await page.getByLabel("Username").fill("testuser");
-    await page.getByLabel("Password").fill("testpassword");
+    await page.getByLabel("Password", { exact: true }).fill("testpassword");
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page.getByRole("heading", { name: "Your Books" })).toBeVisible();
 

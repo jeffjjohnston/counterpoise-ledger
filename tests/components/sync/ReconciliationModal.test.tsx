@@ -188,6 +188,23 @@ describe("ReconciliationModal", () => {
     vi.restoreAllMocks();
   });
 
+  it("shows a failed queue load as an alert", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/sync/reconcile?")) {
+          return { ok: false, status: 500, json: async () => ({ error: "Queue is not available" }) } as Response;
+        }
+        return { ok: true, json: async () => [] } as Response;
+      })
+    );
+
+    render(<ReconciliationModal isOpen links={[baseRow]} initialLinkId={11} onClose={vi.fn()} />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Queue is not available");
+  });
+
   it("defaults payee from plaid transaction and sends edited payee in create action", async () => {
     const row: AssignedSyncAccount = {
       plaidLinkId: 11,

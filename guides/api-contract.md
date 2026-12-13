@@ -125,7 +125,9 @@ returns `commit`, because commits between releases share a version.
     membership gets the route's error, not a stored answer. An answer of an
     owner-only route (a Plaid Hosted Link session) is stored with that
     level, and a replay asks for the owner again: an owner who became an
-    editor gets the route's 403, not the stored answer. A key belongs
+    editor gets the route's 403, not the stored answer. When that check
+    fails with a server error, the answer is `500` and the route does not
+    run: send the request again later with the same key. A key belongs
     to the user. A request without the header, and any other route, is not
     changed. The middleware is `rust-api/server/src/idempotency.rs`, on both
     targets.

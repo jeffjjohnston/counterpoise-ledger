@@ -77,18 +77,53 @@ test.describe("Content-Security-Policy", () => {
     });
     const violations = () =>
       page.evaluate(() => (window as unknown as { cspViolations: string[] }).cspViolations);
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.route("**/transactions?**includeMeta=true**", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      for (const row of json.transactions) row.notes = "**Preview**";
+      await route.fulfill({ response, json });
+    });
     const socket = page.waitForEvent("websocket");
 
     // The transaction list needs the WASM module, and the book needs its socket.
     await page.goto(`/b/${bookId}/transactions`);
     await expect(page.locator("tbody tr").first()).toBeVisible();
     await socket;
+    const preview = page.getByRole("button", { name: "Has notes" }).first();
+    await preview.focus();
+    await preview.press("Enter");
+    await expect(page.locator(".note-content strong")).toHaveText("Preview");
+    await preview.press("Escape");
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await preview.hover();
+    await expect(page.locator(".note-content strong")).toHaveText("Preview");
+    expect(errors).toEqual([]);
     // The inline theme script ran: its hash is in the policy.
     await expect(page.locator("html")).toHaveClass(/dark/);
     expect(await violations()).toEqual([]);
 
+    const wasm = await page.evaluate(() => performance.getEntriesByType("resource")
+      .filter(entry => entry.name.endsWith(".wasm")).length);
+    expect(wasm).toBe(1);
     await page.goto(`/b/${bookId}/reports`);
     await expect(page.getByRole("heading", { name: "Reports", exact: true })).toBeVisible();
+    expect(await violations()).toEqual([]);
+
+    await page.goto(`/b/${bookId}`);
+    await page.getByRole("button", { name: "Show values" }).first().press("Enter");
+    await expect(page.getByRole("button", { name: "Hide values" }).first()).toBeVisible();
+    expect(await violations()).toEqual([]);
+
+    await page.goto("/oauth/consent");
+    await expect(page.getByRole("heading", { name: "Connect an app" })).toBeVisible();
+    expect(await violations()).toEqual([]);
+
+    await page.context().clearCookies();
+    await page.goto("/login");
+    await expect(page.getByLabel("Username")).toBeVisible();
+    expect(errors).toEqual([]);
     expect(await violations()).toEqual([]);
   });
 
@@ -96,7 +131,12 @@ test.describe("Content-Security-Policy", () => {
     await page.goto(`/b/${bookId}`);
     const inlineRan = await page.evaluate(() => {
       const script = document.createElement("script");
-      script.textContent = "window.inlineRan = true";
+      try {
+        script.textContent = "window.inlineRan = true";
+      } catch (error) {
+        if (error instanceof TypeError && error.message.includes("TrustedScript")) return false;
+        throw error;
+      }
       document.head.appendChild(script);
       return (window as unknown as { inlineRan?: boolean }).inlineRan === true;
     });

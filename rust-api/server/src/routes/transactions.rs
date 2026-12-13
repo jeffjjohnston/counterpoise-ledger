@@ -489,10 +489,51 @@ pub(crate) async fn list_transactions(
             )
         }
     };
-    let filtered_account_ids = query
+    let mut filtered_account_ids = query
         .account_ids
         .clone()
         .or_else(|| query.account_id.map(|id| vec![id]));
+    // The register of one account: the account, and for an investment
+    // account also its investment-cash child, whose balance the register
+    // shows. An account has one such child. If a book has more, this
+    // takes the first in the order of the account list (type, then name),
+    // because the page and the entry form take the first in that list. The
+    // client could give `accountIds` and `balanceAccountId`
+    // itself, but only after it has the account list. With this parameter
+    // the first page does not wait for that list.
+    let mut balance_account = balance_account;
+    if let Some(id) = query.register_account_id {
+        if filtered_account_ids.is_some() || balance_account.is_some() {
+            return Err(bad_request(
+                "registerAccountId cannot be used with accountId, accountIds or balanceAccountId",
+            ));
+        }
+        let invalid = || bad_request("Invalid registerAccountId");
+        let id = database_integer(id, FAILURE)?;
+        let account: InBook<Account> = row_in_book(sql, &access, id)
+            .map_err(db_error)?
+            .ok_or_else(invalid)?;
+        let cash: Option<i32> = sql
+            .query_optional(
+                "SELECT c.id FROM accounts a
+             JOIN accounts c ON c.parent_id = a.id AND c.book_id = a.book_id
+             WHERE a.id = ?1 AND a.book_id = ?2 AND a.type = 'asset'
+               AND a.subtype = 'investment' AND c.is_investment_cash
+             ORDER BY c.type, c.name, c.id LIMIT 1",
+                &params![account.id(), book.book_id()],
+            )
+            .map_err(db_error)?;
+        let mut ids = vec![i64::from(account.id())];
+        if let Some(cash) = cash {
+            ids.push(i64::from(cash));
+            balance_account = Some(
+                row_in_book(sql, &access, cash)
+                    .map_err(db_error)?
+                    .ok_or_else(invalid)?,
+            );
+        }
+        filtered_account_ids = Some(ids);
+    }
 
     let mut limit = query.limit.unwrap_or(DEFAULT_LIMIT);
     let offset = query.offset.unwrap_or(0);

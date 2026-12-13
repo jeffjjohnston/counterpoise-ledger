@@ -1,6 +1,7 @@
 "use client";
 
 import { isModalOpen } from "@/components/ui/Modal";
+import { isDrawerOpen } from "@/components/ui/Drawer";
 import {
   createContext,
   useContext,
@@ -284,7 +285,8 @@ export function KeyboardShortcutProvider({
 
       // A key meant for the page must not change it under an open dialog:
       // only the shortcuts of a dialog itself run then.
-      const modalOpen = isModalOpen();
+      // A Drawer counts too: the page behind it is inert.
+      const modalOpen = isModalOpen() || isDrawerOpen();
       const active = (defs: ShortcutDef[]) =>
         modalOpen ? defs.filter((s) => s.inModal) : defs;
 

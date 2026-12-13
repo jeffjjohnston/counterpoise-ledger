@@ -299,15 +299,15 @@ describe("recurring HTTP parity", () => {
     });
     expect(weekly.payeeId).toBe(a.landlord);
     const nth = await create({
-      name: "Nth", frequency: "weekly", daysOfWeek: [2], weekOfMonth: 2, interval: 0, startDate: "2030-01-01",
+      name: "Nth", frequency: "weekly", daysOfWeek: [2], weekOfMonth: 2, interval: null, startDate: "2030-01-01",
       daysOfMonth: [], templateDescription: 5, payeeName: " ", payeeId: a.landlord, templateSplits: pay(1),
     });
     expect(nth).toMatchObject({ interval: 1, weekOfMonth: "2", templateDescription: "5", payeeId: a.landlord });
     const last = await create({
-      name: "Last", frequency: "monthly", daysOfMonth: [-1, 15], startDate: "2030-02-16", interval: -1,
+      name: "Last", frequency: "monthly", daysOfMonth: [-1, 15], startDate: "2030-02-16", interval: " 2 ",
       payeeId: a.otherPayee, templateSplits: pay(1),
     });
-    expect(last).toMatchObject({ interval: -1, payeeId: null, payee: null });
+    expect(last).toMatchObject({ interval: 2, payeeId: null, payee: null });
     expect(normalized({ weekly, nth, last })).toMatchSnapshot();
     expect((await rows<Payee>("SELECT * FROM payees WHERE book_id = $1", [1])).map((row) => row.name).sort())
       .toEqual(["Landlord", "new Landlord"]);
@@ -339,6 +339,7 @@ describe("recurring HTTP parity", () => {
     const required = "Name, frequency, startDate, and templateSplits are required";
     const splitsMessage = "templateSplits must be an array of at least 2 valid splits";
     const days = "autoCreateDaysBefore must be an integer between 0 and 30";
+    const belowOne = "interval must be at least 1";
     const cases: Array<[unknown, number, string]> = [
       [null, 400, required],
       [[], 400, required],
@@ -372,6 +373,13 @@ describe("recurring HTTP parity", () => {
       [{ ...valid, templateSplits: pay(3_000_000_000) }, 400, "Template splits must sum to zero (debits = credits)"],
       [{ ...valid, templateSplits: pay(1, () => a.otherAccount) }, 400, "One or more template split accounts do not belong to this book"],
       [{ ...valid, templateSplits: pay(1, () => 99_999_999_999) }, 500, "Failed to create recurring rule"],
+      // A schedule with an interval below 1 does not advance: refused before
+      // any write, also before the payee is made.
+      [{ ...valid, interval: -1, payeeName: "Rolled Back" }, 400, belowOne],
+      [{ ...valid, interval: 0 }, 400, belowOne],
+      [{ ...valid, interval: 0.5 }, 400, belowOne],
+      [{ ...valid, interval: "0" }, 400, belowOne],
+      [{ ...valid, interval: " -2 ", startDate: "2020-01-01" }, 400, belowOne],
       // Valid until the insert, which PostgreSQL refuses; the payee rolls back.
       [{ ...valid, interval: 1.5, payeeName: "Rolled Back" }, 500, "Failed to create recurring rule"],
       [{ ...valid, interval: 3_000_000_000, payeeName: "Rolled Back" }, 500, "Failed to create recurring rule"],
@@ -474,6 +482,8 @@ describe("recurring HTTP parity", () => {
       [rule.id, { nextDate: null }, 400, "nextDate cannot be null"],
       [rule.id, { interval: null }, 500, "Failed to update recurring rule"],
       [rule.id, { interval: 1.5, payeeName: "Rolled Back" }, 500, "Failed to update recurring rule"],
+      [rule.id, { interval: 0 }, 400, "interval must be at least 1"],
+      [rule.id, { interval: "-1", startDate: "2020-01-01", payeeName: "Rolled Back" }, 400, "interval must be at least 1"],
       [rule.id, { payeeId: 1.5 }, 500, "Failed to update recurring rule"],
       [999, { name: "X", payeeName: "Rolled Back" }, 404, "Recurring rule not found"],
       [a.otherRule, { endDate: "2000-01-01", templateSplits: pay(1) }, 404, "Recurring rule not found"],
@@ -608,9 +618,9 @@ describe("recurring HTTP parity", () => {
     const rule = await createRecurringRule({
       name: "Stuck", frequency: "daily", startDate: "2025-01-01", nextDate: "2025-01-01", templateSplits: pay(1),
     });
-    // The update stores interval 0; its schedule key equals interval 1, so
-    // nextDate is not recomputed.
-    expect(await update(rule.id, { interval: 0 })).toMatchObject({ interval: 0, nextDate: "2025-01-01" });
+    // A rule saved before create and update refused an interval below 1 can
+    // still store 0.
+    await exec("UPDATE recurring_rules SET interval = 0 WHERE id = $1", [rule.id]);
     for (let run = 0; run < 2; run++) {
       expect(await processRules({ processAll: true })).toEqual({
         success: true, transactionsCreated: 0, transactionIds: [],
@@ -619,6 +629,23 @@ describe("recurring HTTP parity", () => {
     }
     expect(await storedRule(rule.id)).toMatchObject({ nextDate: "2025-01-01", isActive: true });
     expect(await bookTransactions()).toEqual([]);
+  });
+
+  it("refuses to recompute a stored schedule whose interval is below 1", async () => {
+    // A rule saved before the check: a new start date in the past would
+    // give a nextDate that is still before today.
+    const rule = await createRecurringRule({
+      name: "Old", frequency: "daily", interval: -1, startDate: "2020-01-01", nextDate: "2020-01-01",
+      templateSplits: pay(1),
+    });
+    const before = await storedRule(rule.id);
+    await expectError(
+      `/api/b/1/recurring/${rule.id}`, json("PUT", { startDate: "2020-02-01" }), 400, "interval must be at least 1"
+    );
+    expect(await storedRule(rule.id)).toEqual(before);
+    // An interval of 1 or more in the same request corrects the schedule.
+    const fixed = await update(rule.id, { startDate: "2020-02-01", interval: 1 });
+    expect(fixed).toMatchObject({ interval: 1, nextDate: today() });
   });
 
   it("reads weekOfMonth with parseInt", async () => {

@@ -80,7 +80,7 @@ describe("WebMCP", () => {
       tokenHash: createHash("sha256").update(token).digest("hex"),
       expiresAt: new Date(Date.now() + 60 * 60 * 1000),
     });
-    return `counterpoise_session=${token}`;
+    return `__Host-counterpoise_session=${token}`;
   }
 
   const get = (cookie?: string, bookId = 1) =>

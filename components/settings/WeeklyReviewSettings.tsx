@@ -1,14 +1,21 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { apiFetch, apiGet, toMessage } from "@/lib/api-client";
+import { useBookRole } from "@/components/BookRoleProvider";
+import { WeeklyReviewNoteForm } from "@/components/dashboard/WeeklyReviewNoteForm";
 import { Button } from "@/components/ui/Button";
+import { useConfirm } from "@/components/ui/ConfirmProvider";
+import { formatDate } from "@/lib/wasm-client";
 import { notifyWeeklyReviewSettings } from "@/lib/weekly-review";
+import type { WeeklyReviewNote } from "@/types";
 import type { WeeklyReviewSettings as Settings } from "@/types";
 
 export function WeeklyReviewSettings({ bookId, bookName }: { bookId: string; bookName: string }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  // Remount the notes list after a clear so old drafts and responses cannot return.
+  const [clears, setClears] = useState(0);
   // A read error and a save error are separate: a later read must not
   // hide that a save failed.
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -62,6 +69,7 @@ export function WeeklyReviewSettings({ bookId, bookName }: { bookId: string; boo
       // The answer is the current state, so an earlier read error is old.
       setLoadError(null);
       setConfirming(false);
+      if (clear) setClears((count) => count + 1);
       notifyWeeklyReviewSettings(bookId);
     } catch (err) {
       setSaveError(toMessage(err, "Could not save the setting. Your previous setting is still in effect."));
@@ -93,7 +101,7 @@ export function WeeklyReviewSettings({ bookId, bookName }: { bookId: string; boo
       </label>
       <p className="text-xs text-fg-secondary">
         Each Monday, the transactions of the past week, including memos and account names, the monthly totals of
-        the 13 months before, and the recurring rules go to Anthropic. Claude returns a short summary and items to
+        the 13 months before, the recurring rules and the review notes go to Anthropic. Claude returns a short summary and items to
         check. Nothing in the book changes.
       </p>
       {settings && !settings.configured && (
@@ -105,14 +113,16 @@ export function WeeklyReviewSettings({ bookId, bookName }: { bookId: string; boo
           {saveError ?? loadError}
         </p>
       )}
+      {settings?.configured && <ReviewNotes key={`${bookId}:${clears}`} bookId={bookId} />}
       {confirming ? (
         <div className="space-y-2">
           <p className="text-xs text-fg-secondary">
-            Turn off the weekly review and delete the reviews of this book? This does not recall data already sent.
+            Turn off the weekly review and delete the reviews and the notes of this book? This does not recall data
+            already sent.
           </p>
           <div className="flex gap-2">
             <Button size="sm" variant="secondary" disabled={saving} onClick={() => void save(false, true)}>
-              Delete reviews
+              Delete reviews and notes
             </Button>
             <Button size="sm" variant="secondary" disabled={saving} onClick={() => setConfirming(false)}>
               Cancel
@@ -125,5 +135,285 @@ export function WeeklyReviewSettings({ bookId, bookName }: { bookId: string; boo
         </Button>
       )}
     </section>
+  );
+}
+
+/**
+ * The notes that each weekly review sends to the model. An editor can add,
+ * edit and delete a note. The component renders read-only for a viewer, but
+ * the settings page does not show it to a viewer (`BookFeaturesSettings`
+ * hides the Features section).
+ */
+function ReviewNotes({ bookId }: { bookId: string }) {
+  const { canWrite } = useBookRole();
+  const confirm = useConfirm();
+  const [notes, setNotes] = useState<WeeklyReviewNote[] | null>(null);
+  // A read error and an action error are separate: a later read must not
+  // hide that an action failed.
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const headingId = useId();
+  const addFormId = useId();
+  const addButton = useRef<HTMLButtonElement>(null);
+  const url = `/api/b/${bookId}/weekly-review/notes`;
+  // Only the newest read may publish a list or an error. During a write
+  // the final reload replaces any focus refresh that would see old data.
+  const version = useRef(0);
+  const writing = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async () => {
+    if (writing.current) return;
+    const started = ++version.current;
+    try {
+      const value = await apiGet<{ notes: WeeklyReviewNote[] }>(url, { cache: "no-store" });
+      if (version.current !== started) return;
+      if (!Array.isArray(value.notes)) throw new Error("Invalid review notes response");
+      setNotes(value.notes);
+      setEditingId(id => value.notes.some(note => note.id === id) ? id : null);
+      setLoadError(null);
+    } catch {
+      if (version.current === started) setLoadError("Could not load the review notes.");
+    }
+  }, [url]);
+
+  useEffect(() => {
+    const invalidate = () => { version.current++; };
+    void load();
+    const onFocus = () => void load();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      invalidate();
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [load]);
+
+  async function change<T>(request: () => Promise<T>, apply: (answer: T) => void, failure: string) {
+    if (writing.current) return false;
+    const started = ++version.current;
+    writing.current = true;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const answer = await request();
+      notifyWeeklyReviewSettings(bookId);
+      if (version.current !== started) return false;
+      apply(answer);
+      return true;
+    } catch (err) {
+      if (version.current === started) setError(toMessage(err, failure));
+      return false;
+    } finally {
+      writing.current = false;
+      setBusy(false);
+      if (version.current === started) void load();
+    }
+  }
+
+  function closeAdd() {
+    setAdding(false);
+    addButton.current?.focus();
+  }
+
+  const addNote = (text: string, appliesUntil: string | null) =>
+    change(
+      () => apiFetch<{ note: WeeklyReviewNote }>(url, { method: "POST", body: { text, appliesUntil } }),
+      ({ note }) => {
+        setNotes((current) => [...(current ?? []), note]);
+        setMessage("Note added.");
+        closeAdd();
+      },
+      "Could not add the note."
+    );
+
+  const editNote = (id: number, text: string, appliesUntil: string | null) =>
+    change(
+      () => apiFetch<WeeklyReviewNote>(`${url}/${id}`, { method: "PATCH", body: { text, appliesUntil } }),
+      (saved) => {
+        setNotes((current) => current?.map((note) => (note.id === id ? saved : note)) ?? null);
+        setEditingId(null);
+        setMessage("Note saved.");
+      },
+      "Could not save the note."
+    );
+
+  async function deleteNote(note: WeeklyReviewNote) {
+    const confirmed = await confirm({
+      title: "Delete note?",
+      body: `Delete the note "${note.text}"? Later reviews do not get it.`,
+      confirmLabel: "Delete note",
+    });
+    if (!confirmed) return;
+    await change(
+      () => apiFetch(`${url}/${note.id}`, { method: "DELETE" }),
+      () => {
+        setNotes((current) => current?.filter((other) => other.id !== note.id) ?? null);
+        if (editingId === note.id) setEditingId(null);
+        setMessage("Note deleted.");
+        // The row of the note is gone: put the focus on "Add note".
+        addButton.current?.focus();
+      },
+      "Could not delete the note."
+    );
+  }
+
+  return (
+    <div className="space-y-2">
+      <h4 id={headingId} className="text-sm font-medium text-fg">
+        Review notes
+      </h4>
+      <p className="text-xs text-fg-secondary">
+        Each review gets the unexpired notes. Tell the review why an item is correct, so that it does not flag it again.
+      </p>
+      {!notes && !loadError && <p className="text-xs text-fg-tertiary">Loading notes…</p>}
+      {notes && notes.length === 0 && <p className="text-xs text-fg-tertiary">No notes yet.</p>}
+      {notes && notes.length > 0 && (
+        <ul aria-labelledby={headingId} className="space-y-3 text-sm">
+          {notes.map((note) => (
+            <NoteRow
+              key={note.id}
+              note={note}
+              canWrite={canWrite}
+              busy={busy}
+              editing={editingId === note.id}
+              onEdit={() => {
+                setError(null);
+                setMessage(null);
+                setAdding(false);
+                setEditingId(note.id);
+              }}
+              onCloseEdit={() => setEditingId(null)}
+              onSave={(text, appliesUntil) => editNote(note.id, text, appliesUntil)}
+              onDelete={() => void deleteNote(note)}
+            />
+          ))}
+        </ul>
+      )}
+      {canWrite && (
+        <div>
+          <Button
+            ref={addButton}
+            size="sm"
+            variant="secondary"
+            aria-disabled={busy}
+            aria-expanded={adding}
+            aria-controls={adding ? addFormId : undefined}
+            onClick={() => {
+              if (busy) return;
+              setError(null);
+              setMessage(null);
+              if (adding) {
+                closeAdd();
+              } else {
+                setEditingId(null);
+                setAdding(true);
+              }
+            }}
+          >
+            Add note
+          </Button>
+          {adding && <WeeklyReviewNoteForm id={addFormId} label="New note" onSave={addNote} onCancel={closeAdd} />}
+        </div>
+      )}
+      {message && (
+        <p role="status" className="text-xs text-fg-secondary">
+          {message}
+        </p>
+      )}
+      {(error ?? loadError) && (
+        <p role="alert" className="text-xs text-fg-danger">
+          {error ?? loadError}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** One note. Edit and Delete are described by the text of the note. */
+function NoteRow({
+  note,
+  canWrite,
+  editing,
+  busy,
+  onEdit,
+  onCloseEdit,
+  onSave,
+  onDelete,
+}: {
+  note: WeeklyReviewNote;
+  canWrite: boolean;
+  editing: boolean;
+  busy: boolean;
+  onEdit: () => void;
+  onCloseEdit: () => void;
+  onSave: (text: string, appliesUntil: string | null) => Promise<boolean>;
+  onDelete: () => void;
+}) {
+  const textId = useId();
+  const formId = useId();
+  const editButton = useRef<HTMLButtonElement>(null);
+
+  function closeEdit() {
+    onCloseEdit();
+    editButton.current?.focus();
+  }
+
+  return (
+    <li>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p id={textId} className="text-fg whitespace-pre-wrap wrap-anywhere">
+            {note.text}
+          </p>
+          <p className="text-xs text-fg-tertiary">
+            {note.appliesUntil ? `Applies until ${formatDate(note.appliesUntil)}` : "No end date"}
+            {note.expired && <span className="text-fg-danger"> · expired</span>}
+          </p>
+          {note.source && <p className="text-xs text-fg-tertiary">From the alert: {note.source.title}</p>}
+        </div>
+        {canWrite && (
+          <div className="flex shrink-0 gap-3 whitespace-nowrap">
+            <button
+              ref={editButton}
+              type="button"
+              aria-disabled={busy}
+              aria-describedby={textId}
+              aria-expanded={editing}
+              aria-controls={editing ? formId : undefined}
+              className="text-xs text-fg-tertiary hover:text-fg"
+              onClick={() => { if (!busy) { if (editing) closeEdit(); else onEdit(); } }}
+            >
+              Edit
+            </button>
+            <button
+              type="button"
+              aria-disabled={busy}
+              aria-describedby={textId}
+              className="text-xs text-fg-tertiary hover:text-fg"
+              onClick={() => { if (!busy) onDelete(); }}
+            >
+              Delete
+            </button>
+          </div>
+        )}
+      </div>
+      {canWrite && editing && (
+        <WeeklyReviewNoteForm
+          id={formId}
+          label="Edit note"
+          initialText={note.text}
+          initialAppliesUntil={note.appliesUntil}
+          onSave={async (text, appliesUntil) => {
+            const saved = await onSave(text, appliesUntil);
+            if (saved) editButton.current?.focus();
+            return saved;
+          }}
+          onCancel={closeEdit}
+        />
+      )}
+    </li>
   );
 }

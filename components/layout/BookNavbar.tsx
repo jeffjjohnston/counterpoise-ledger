@@ -4,6 +4,7 @@ import { Link, usePathname, useRouter } from "@/lib/navigation";
 import { useBookId } from "@/hooks/useBookId";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { cn } from "@/lib/utils";
+import { Drawer } from "@/components/ui/Drawer";
 import { useEffect, useRef, useState } from "react";
 import { useTheme } from "@/components/ThemeProvider";
 import { ReportIssueModal } from "@/components/ReportIssueModal";
@@ -15,6 +16,7 @@ import { useBookChanges, useBookChangesLive } from "@/components/BookChangesProv
 import { useBookRole } from "@/components/BookRoleProvider";
 import { BOOK_SESSION_ENDED_EVENT, SYNC_QUEUE_CHANGED_EVENT } from "@/lib/events";
 import { apiGet, apiPost, toMessage } from "@/lib/api-client";
+import { clearRegisterViews } from "@/lib/first-requests";
 import { useToast } from "@/components/ui/ToastProvider";
 
 type NavItem = {
@@ -106,6 +108,8 @@ export function BookNavbar() {
   const handleLogout = async () => {
     try {
       await apiPost("/api/auth/logout");
+      clearRegisterViews();
+      toast.clear();
     } catch (err) {
       // Logout failed (network failure or non-2xx): leave the user where
       // they are so they can retry rather than navigating away while still
@@ -197,14 +201,6 @@ export function BookNavbar() {
     }
   }, [isMobile]);
 
-  // Prevent body scroll when mobile menu is open
-  useEffect(() => {
-    if (mobileMenuOpen) {
-      document.body.style.overflow = "hidden";
-      return () => { document.body.style.overflow = ""; };
-    }
-  }, [mobileMenuOpen]);
-
   const allMobileNavItems = [
     ...primaryNavItems,
     ...moreNavItems,
@@ -216,7 +212,7 @@ export function BookNavbar() {
     <>
       {/* The height includes the bottom border. The register and the mobile
           drawers use 3.5rem and 4rem as the navbar height. */}
-      <nav className="h-14 lg:h-16 bg-surface border-b border-border">
+      <nav aria-label="Primary" className="h-14 lg:h-16 bg-surface border-b border-border">
         <div className="h-full px-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between gap-2 h-full">
             {/* The left group shrinks and the right cluster does not. When the
@@ -236,12 +232,15 @@ export function BookNavbar() {
                     setShowUserMenu(false);
                     setShowMoreMenu(false);
                   }}
-                  aria-label="Open book menu"
                   aria-haspopup="true"
                   aria-expanded={showBookMenu}
                   className="flex items-center gap-1 min-w-0 px-2 sm:px-3 py-1.5 text-sm font-medium text-fg-secondary bg-surface-tertiary rounded-md hover:bg-surface-tertiary/80 transition-colors max-w-[8rem] sm:max-w-[10rem]"
                 >
+                  {/* No aria-label: it would replace the visible book name, and
+                      the accessible name must contain the visible text (WCAG
+                      2.5.3). The purpose is hidden text after the name. */}
                   <span className="truncate">{currentBook?.name || "Loading..."}</span>
+                  <span className="sr-only">, open book menu</span>
                   {/* While the role loads, write controls stay hidden, but
                       the user is not known to be read-only. */}
                   {!canWrite && roleStatus !== "loading" && (
@@ -489,14 +488,14 @@ export function BookNavbar() {
       </nav>
 
       {/* Mobile slide-out menu */}
-      {mobileMenuOpen && (
-        <div className="fixed inset-0 z-40 lg:hidden" aria-modal="true">
-          <div
-            className="fixed inset-0 bg-black/40"
-            onClick={() => setMobileMenuOpen(false)}
-          />
-          <div className="fixed top-14 right-0 bottom-0 w-64 bg-surface border-l border-border shadow-xl overflow-y-auto animate-mobile-menu-in">
-            <div className="py-2">
+      <Drawer
+        open={mobileMenuOpen}
+        onClose={() => setMobileMenuOpen(false)}
+        label="Menu"
+        closeLabel="Close menu"
+        panelClassName="right-0 w-64 border-l border-border animate-mobile-menu-in"
+      >
+            <nav aria-label="Mobile" className="py-2">
               {allMobileNavItems.map((item) => (
                 <Link
                   key={item.href}
@@ -520,7 +519,7 @@ export function BookNavbar() {
                   </span>
                 </Link>
               ))}
-            </div>
+            </nav>
             <div className="border-t border-border py-2">
               <Link
                 href={settingsHref}
@@ -542,9 +541,7 @@ export function BookNavbar() {
                 Sign out
               </button>
             </div>
-          </div>
-        </div>
-      )}
+      </Drawer>
 
       <ReportIssueModal
         isOpen={showReportModal}

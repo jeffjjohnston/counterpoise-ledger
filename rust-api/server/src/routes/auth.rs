@@ -250,8 +250,12 @@ async fn create_session(
     // Browsers keep a Secure cookie on http://localhost, so `wrangler dev`
     // still signs in. The native server serves plain HTTP in development and
     // marks the cookie Secure under NODE_ENV=production (the Docker image).
-    let secure = cfg!(target_arch = "wasm32")
-        || ledger_db::env::var("NODE_ENV").as_deref() == Ok("production");
+    let secure = crate::auth::secure_session();
+    let name = if crate::auth::native_request(headers) {
+        "counterpoise_session"
+    } else {
+        crate::auth::session_name()
+    };
     if secure {
         let host = client_host(headers);
         let hostname = if host.starts_with('[') {
@@ -278,7 +282,7 @@ async fn create_session(
     }
     let secure_attribute = if secure { "; Secure" } else { "" };
     let expires = expires_at.and_utc().format("%a, %d %b %Y %H:%M:%S GMT");
-    HeaderValue::from_str(&format!("counterpoise_session={token}; Path=/; Expires={expires}; Max-Age={SESSION_SECONDS}{secure_attribute}; HttpOnly; SameSite=lax"))
+    HeaderValue::from_str(&format!("{name}={token}; Path=/; Expires={expires}; Max-Age={SESSION_SECONDS}{secure_attribute}; HttpOnly; SameSite=lax"))
         .map(Some)
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, failure))
 }
@@ -449,12 +453,29 @@ pub(crate) async fn logout(State(state): State<AppState>, headers: HeaderMap) ->
     // An open book socket of this session closes.
     state.revocations.notify();
     let mut response = json_response(json!({ "success": true }));
+    response
+        .headers_mut()
+        .insert("clear-site-data", HeaderValue::from_static("\"cache\""));
     response.headers_mut().insert(
         header::SET_COOKIE,
-        HeaderValue::from_static(
-            "counterpoise_session=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0",
-        ),
+        if crate::auth::secure_session() {
+            HeaderValue::from_static(
+                "__Host-counterpoise_session=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Secure; HttpOnly; SameSite=lax",
+            )
+        } else {
+            HeaderValue::from_static(
+                "counterpoise_session=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0",
+            )
+        },
     );
+    if crate::auth::secure_session() {
+        response.headers_mut().append(
+            header::SET_COOKIE,
+            HeaderValue::from_static(
+                "counterpoise_session=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Secure; HttpOnly; SameSite=lax",
+            ),
+        );
+    }
     response
 }
 

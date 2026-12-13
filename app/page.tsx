@@ -5,9 +5,11 @@ import { Link, useRouter } from "@/lib/navigation";
 import { Modal } from "@/components/ui/Modal";
 import { JobStatusTable } from "@/components/system/JobStatusTable";
 import { apiGet, apiPost, apiPut, apiDelete, toMessage } from "@/lib/api-client";
+import { clearRegisterViews } from "@/lib/first-requests";
 import type { BookRole } from "@/lib/book-roles";
 import { useToast } from "@/components/ui/ToastProvider";
 import { useConfirm } from "@/components/ui/ConfirmProvider";
+import { usePageTitle } from "@/hooks/usePageTitle";
 
 interface Book {
   id: number;
@@ -35,6 +37,7 @@ interface DemoDataset {
 const BOOK_COLORS = ["#3b82f6", "#8b5cf6", "#10b981", "#f59e0b", "#ef4444"];
 
 export default function BookSelectorPage() {
+  usePageTitle("Your Books");
   const router = useRouter();
   const toast = useToast();
   const confirm = useConfirm();
@@ -143,6 +146,8 @@ export default function BookSelectorPage() {
     setSigningOut(true);
     try {
       await apiPost("/api/auth/logout");
+      clearRegisterViews();
+      toast.clear();
       router.push("/login");
     } catch {
       // Do NOT redirect on failure. destroySession() clears the session
@@ -336,6 +341,7 @@ export default function BookSelectorPage() {
             type="text"
             value={newBookName}
             onChange={(e) => setNewBookName(e.target.value)}
+            aria-label="Book name"
             placeholder="Book name"
             className="flex-1 rounded-lg border border-border bg-surface-inset px-4 py-2 text-sm text-fg placeholder:text-fg-tertiary focus:outline-hidden focus:ring-2 focus:ring-border-focus focus:border-transparent"
             disabled={creating || creatingDemo !== null}

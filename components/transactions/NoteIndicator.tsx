@@ -1,8 +1,18 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { noteHtml } from "@/lib/wasm-client";
+
+// Only the Rust Markdown renderer can produce HTML for this policy. It
+// escapes raw HTML and filters destinations before creating markup.
+type TrustedTypes = {
+  createPolicy(name: string, rules: { createHTML: typeof noteHtml }): {
+    createHTML(markdown: string): NonNullable<React.DOMAttributes<Element>["dangerouslySetInnerHTML"]>["__html"];
+  };
+};
+const notesPolicy = (globalThis as { trustedTypes?: TrustedTypes }).trustedTypes
+  ?.createPolicy("note-markdown", { createHTML: markdown => noteHtml(markdown) });
 
 interface NoteIndicatorProps {
   notes: string;
@@ -62,12 +72,22 @@ export function placeNoteTooltip(
  * went under the edge of the scroll container.
  */
 export function NoteIndicator({ notes }: NoteIndicatorProps) {
-  const [showTooltip, setShowTooltip] = useState(false);
+  const [host, setHost] = useState<HTMLElement | null>(null);
+  const showTooltip = host !== null;
   const [position, setPosition] = useState<Position | null>(null);
+  const tooltipId = useId();
+  const pinned = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const dismiss = () => {
+    pinned.current = false;
+    clearTimeout(timer.current);
+    setHost(null);
+  };
+  useEffect(() => () => clearTimeout(timer.current), []);
   const anchorRef = useRef<HTMLSpanElement>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const html = useMemo(() => (showTooltip ? noteHtml(notes) : ""), [showTooltip, notes]);
+  const html = useMemo(() => (showTooltip ? (notesPolicy?.createHTML(notes) ?? noteHtml(notes)) : ""), [showTooltip, notes]);
 
   // Measure before the paint, so the popup never shows in the wrong place.
   // Measure again when the note changes size after that: an image in the
@@ -108,11 +128,24 @@ export function NoteIndicator({ notes }: NoteIndicatorProps) {
     if (!showTooltip) return;
     const close = (event: Event) => {
       if (event.target instanceof Node && tooltipRef.current?.contains(event.target)) return;
-      setShowTooltip(false);
+      if (event.target instanceof Node && anchorRef.current?.contains(event.target)) return;
+      dismiss();
     };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        dismiss();
+      }
+    };
+    document.addEventListener("keydown", escape);
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("focusin", close);
     window.addEventListener("scroll", close, true);
     window.addEventListener("resize", close);
     return () => {
+      document.removeEventListener("keydown", escape);
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("focusin", close);
       window.removeEventListener("scroll", close, true);
       window.removeEventListener("resize", close);
     };
@@ -122,41 +155,67 @@ export function NoteIndicator({ notes }: NoteIndicatorProps) {
     <span
       ref={anchorRef}
       className="relative inline-flex items-center"
-      onMouseEnter={() => setShowTooltip(true)}
-      onMouseLeave={() => setShowTooltip(false)}
-      onClick={(e) => e.stopPropagation()}
+      onMouseEnter={() => {
+        clearTimeout(timer.current);
+        setHost(anchorRef.current?.closest("dialog") ?? document.body);
+      }}
+      onMouseLeave={() => {
+        if (!pinned.current) timer.current = setTimeout(dismiss, 200);
+      }}
     >
-      <svg
-        xmlns="http://www.w3.org/2000/svg"
-        viewBox="0 0 20 20"
-        fill="currentColor"
-        className="w-4 h-4 text-fg-tertiary hover:text-fg-secondary transition-colors shrink-0"
+      <button
+        type="button"
         aria-label="Has notes"
+        aria-expanded={showTooltip}
+        aria-describedby={showTooltip ? tooltipId : undefined}
+        onClick={event => {
+          event.stopPropagation();
+          if (pinned.current) dismiss();
+          else {
+            clearTimeout(timer.current);
+            pinned.current = true;
+            setHost(anchorRef.current?.closest("dialog") ?? document.body);
+          }
+        }}
       >
-        <path
-          fillRule="evenodd"
-          d="M4.5 2A1.5 1.5 0 003 3.5v13A1.5 1.5 0 004.5 18h11a1.5 1.5 0 001.5-1.5V7.621a1.5 1.5 0 00-.44-1.06l-4.12-4.122A1.5 1.5 0 0011.378 2H4.5zm2.25 8.5a.75.75 0 000 1.5h6.5a.75.75 0 000-1.5h-6.5zm0 3a.75.75 0 000 1.5h6.5a.75.75 0 000-1.5h-6.5z"
-          clipRule="evenodd"
-        />
-      </svg>
-      {showTooltip &&
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          viewBox="0 0 20 20"
+          fill="currentColor"
+          className="w-4 h-4 text-fg-tertiary hover:text-fg-secondary transition-colors shrink-0"
+          aria-hidden="true"
+        >
+          <path
+            fillRule="evenodd"
+            d="M4.5 2A1.5 1.5 0 003 3.5v13A1.5 1.5 0 004.5 18h11a1.5 1.5 0 001.5-1.5V7.621a1.5 1.5 0 00-.44-1.06l-4.12-4.122A1.5 1.5 0 0011.378 2H4.5zm2.25 8.5a.75.75 0 000 1.5h6.5a.75.75 0 000-1.5h-6.5zm0 3a.75.75 0 000 1.5h6.5a.75.75 0 000-1.5h-6.5z"
+            clipRule="evenodd"
+          />
+        </svg>
+      </button>
+      {host &&
         createPortal(
           <div
             ref={tooltipRef}
+            id={tooltipId}
             role="tooltip"
             data-placement={position?.placement}
-            className="fixed z-50 w-64 max-h-48 overflow-y-auto rounded-lg border border-border bg-surface shadow-lg p-3 text-sm text-fg prose prose-sm dark:prose-invert max-w-none"
+            className="fixed z-50 w-64 max-h-48 overflow-y-auto rounded-lg border border-border bg-surface shadow-lg p-3 text-sm text-fg"
             style={
               position
                 ? { top: position.top, left: position.left, maxHeight: Math.min(TOOLTIP_MAX_HEIGHT, position.maxHeight) }
                 : { top: 0, left: 0, visibility: "hidden" }
             }
+            // React sends the events of a portal through the React tree, thus
+            // to the register row. A click must not open the editor, and a
+            // right-click must not open the row menu in place of the
+            // browser menu of a link in the note.
             onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.stopPropagation()}
           >
             {/* noteHtml drops raw HTML and unsafe link targets. */}
-            <div ref={contentRef} dangerouslySetInnerHTML={{ __html: html }} />
+            <div ref={contentRef} className="note-content" dangerouslySetInnerHTML={{ __html: html }} />
           </div>,
-          document.body
+          host
         )}
     </span>
   );

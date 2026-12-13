@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import SecurityDetailPage from "@/app/b/[bookId]/securities/[id]/page";
 import { BookChangesProvider } from "@/components/BookChangesProvider";
 import { ToastProvider } from "@/components/ui/ToastProvider";
@@ -119,6 +119,25 @@ describe("SecurityDetailPage row access", () => {
 
     fireEvent.click(priceRow);
     expect(await screen.findByRole("heading", { name: "Edit Price Entry" })).toBeInTheDocument();
+  });
+
+  it("gives an owner a button in each row that opens the edit form", async () => {
+    const { splitRow, priceRow } = await renderPage();
+
+    fireEvent.click(within(priceRow).getByRole("button", { name: /^Edit price of / }));
+    expect(await screen.findByRole("heading", { name: "Edit Price Entry" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    fireEvent.click(within(splitRow).getByRole("button", { name: /^Edit stock split of / }));
+    expect(await screen.findByRole("heading", { name: "Edit Stock Split" })).toBeInTheDocument();
+  });
+
+  it("gives a viewer no edit button in a row", async () => {
+    bookRoleValue = { canWrite: false, isOwner: false, role: "viewer" };
+    const { splitRow, priceRow } = await renderPage();
+
+    expect(within(splitRow).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(priceRow).queryByRole("button")).not.toBeInTheDocument();
   });
 
   it("gives a viewer split and price rows with no pointer cursor, which do not open", async () => {
@@ -302,7 +321,7 @@ describe("SecurityDetailPage live updates", () => {
 
   it("shows a new transaction and keeps the open tab", async () => {
     await renderLive();
-    fireEvent.click(screen.getByRole("button", { name: "Transactions" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Transactions" }));
     await screen.findByText("Split (2-for-1)");
 
     splitRows = [buy, stockSplit];

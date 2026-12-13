@@ -348,6 +348,12 @@ pub(super) const OPERATIONS: &[Operation] = &[
                 required: false,
             },
             Query {
+                name: "registerAccountId",
+                kind: QueryKind::Integer,
+                description: "The register of this account: its transactions and, for an investment account, those of its investment-cash child, whose balance startingBalance then gives. Not with accountId, accountIds or balanceAccountId.",
+                required: false,
+            },
+            Query {
                 name: "payeeId",
                 kind: QueryKind::Integer,
                 description: "Only transactions with this payee.",

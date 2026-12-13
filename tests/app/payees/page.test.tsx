@@ -110,6 +110,7 @@ describe("PayeesPage", () => {
       expect(screen.getByRole("link", { name: "Alpha Coffee" })).toBeInTheDocument();
     });
 
+    expect(document.querySelectorAll("th[aria-sort]")).toHaveLength(1);
     expect(screen.getByText("Feb 1, 2024")).toBeInTheDocument();
     expect(screen.getByText("Apr 10, 2024")).toBeInTheDocument();
     expect(screen.getByText("—")).toBeInTheDocument();

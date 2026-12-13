@@ -98,7 +98,7 @@ export function TypeSafeSettings({
       </label>
       <p className="text-xs text-fg-secondary">
         Sends merchant descriptions, amounts, dates, candidate payee names and
-        income and expense account names to Cloudflare Workers AI (the Clef
+        income and expense account names to Cloudflare Workers AI (the Clef 2
         model) to suggest an existing transaction or a new one. You confirm
         every change.
         Turn this off to stop new requests and hide suggestions.
@@ -120,7 +120,7 @@ export function TypeSafeSettings({
         Suggest entries for new transactions
       </label>
       <p className="text-xs text-fg-secondary">
-        When you pick a payee in a new transaction, Clef chooses among the
+        When you pick a payee in a new transaction, Clef 2 chooses among the
         payee&apos;s earlier patterns in this account. The payee name, the
         dates, the amounts and the income and expense account names are sent;
         memos and asset account names are not.

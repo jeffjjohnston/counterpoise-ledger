@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type Ref, type RefObject } from "react";
 
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -15,6 +15,7 @@ import type { AccountWithBalance } from "@/types";
 import type { SplitInput } from "@/types";
 import { tabTo } from "@/components/transactions/tab-to";
 import { BalanceScale } from "@/components/transactions/BalanceScale";
+import { isImeComposing } from "@/lib/ime";
 
 interface SplitEditorProps {
   splits: SplitInput[];
@@ -26,9 +27,21 @@ interface SplitEditorProps {
    * Credit moves the focus to it instead of to "+ Add Line".
    */
   submitRef?: RefObject<HTMLElement | null>;
+  /** The amounts failed a check of the form (they do not balance): aria-invalid on each. */
+  invalid?: boolean;
+  /** The Debit field of line 1, for a form that moves the focus to it. */
+  firstAmountRef?: Ref<HTMLInputElement>;
 }
 
-export function SplitEditor({ splits, onChange, accounts, onPendingChange, submitRef }: SplitEditorProps) {
+export function SplitEditor({
+  splits,
+  onChange,
+  accounts,
+  onPendingChange,
+  submitRef,
+  invalid = false,
+  firstAmountRef,
+}: SplitEditorProps) {
   const [draftValues, setDraftValues] = useState(() =>
     splits.map((split) => ({
       debit: split.amount > 0 ? (split.amount / 100).toFixed(2) : "",
@@ -157,6 +170,8 @@ export function SplitEditor({ splits, onChange, accounts, onPendingChange, submi
   ) => {
     if (e.key === "Enter") {
       e.preventDefault();
+      // The Enter that confirms an IME candidate does not resolve the amount.
+      if (isImeComposing(e)) return;
       handleAmountBlur(index, field);
     }
   };
@@ -183,7 +198,10 @@ export function SplitEditor({ splits, onChange, accounts, onPendingChange, submi
 
   return (
     <div className="space-y-3" onKeyDown={handleContainerKeyDown}>
-      <div className="grid grid-cols-12 gap-2 text-xs font-medium text-fg-tertiary uppercase">
+      {/* The column names are for sighted users. Each control has its own
+          name with the line number, because a name from a column alone does
+          not say which line a control is in. */}
+      <div className="grid grid-cols-12 gap-2 text-xs font-medium text-fg-tertiary uppercase" aria-hidden="true">
         <div className="col-span-5">Account</div>
         <div className="col-span-3">Debit</div>
         <div className="col-span-3">Credit</div>
@@ -200,6 +218,8 @@ export function SplitEditor({ splits, onChange, accounts, onPendingChange, submi
                   updateSplit(index, "accountId", accountId);
                 }
               }}
+              label={`Account, line ${index + 1}`}
+              labelHidden
               placeholder="Search for account..."
               showHierarchy={true}
               allowClear={false}
@@ -207,7 +227,11 @@ export function SplitEditor({ splits, onChange, accounts, onPendingChange, submi
           </div>
           <div className="col-span-3">
             <Input
+              ref={index === 0 ? firstAmountRef : undefined}
               type="text"
+              label={`Debit, line ${index + 1}`}
+              labelHidden
+              aria-invalid={invalid || undefined}
               value={draftValues[index]?.debit ?? ""}
               onChange={(e) => handleAmountChange(index, "debit", e.target.value)}
               onBlur={() => handleAmountBlur(index, "debit")}
@@ -220,6 +244,9 @@ export function SplitEditor({ splits, onChange, accounts, onPendingChange, submi
           <div className="col-span-3">
             <Input
               type="text"
+              label={`Credit, line ${index + 1}`}
+              labelHidden
+              aria-invalid={invalid || undefined}
               value={draftValues[index]?.credit ?? ""}
               onChange={(e) => handleAmountChange(index, "credit", e.target.value)}
               onBlur={() => handleAmountBlur(index, "credit")}
@@ -239,9 +266,11 @@ export function SplitEditor({ splits, onChange, accounts, onPendingChange, submi
                 variant="ghost"
                 size="sm"
                 onClick={() => removeSplit(index)}
+                aria-label={`Remove line ${index + 1}`}
                 className="text-fg-tertiary hover:text-fg-danger p-1"
               >
                 <svg
+                  aria-hidden="true"
                   className="w-4 h-4"
                   fill="none"
                   stroke="currentColor"

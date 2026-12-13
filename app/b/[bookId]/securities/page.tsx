@@ -18,6 +18,7 @@ import { apiGet, apiPost, apiPut, apiDelete, toMessage } from "@/lib/api-client"
 import { useToast } from "@/components/ui/ToastProvider";
 import type { Security } from "@/types/db";
 import { useConfirm } from "@/components/ui/ConfirmProvider";
+import { usePageTitle } from "@/hooks/usePageTitle";
 
 const securityTypeLabels: Record<Security["securityType"], string> = {
   stock: "Stock",
@@ -45,6 +46,7 @@ const SECURITY_TABLES = [
 ];
 
 export default function SecuritiesPage() {
+  usePageTitle("Securities");
   const bookId = useBookId();
   const { canWrite } = useBookRole();
   const toast = useToast();

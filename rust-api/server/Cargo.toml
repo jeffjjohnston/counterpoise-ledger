@@ -83,7 +83,6 @@ tower = { version = "0.5", features = ["util"] }
 # Serves the client build (static_pages.rs) and compresses responses
 # (compression.rs) with gzip or br. Each browser sends gzip, and br on HTTPS.
 tower-http = { version = "0.7", features = ["compression-gzip", "compression-br"] }
-jsonschema = { version = "0.63.1", default-features = false }
 # The OpenAPI document model. The two features keep the component and path
 # order that the source gives, so the committed file does not reorder.
 utoipa = { version = "6.0.0", features = ["preserve_order", "preserve_path_order"] }
@@ -95,11 +94,9 @@ x25519-dalek = { version = "3", default-features = false, features = ["static_se
 bech32 = { version = "0.12", default-features = false, features = ["alloc"] }
 
 # The random source of wasm32 is `crypto.getRandomValues`: getrandom 0.4
-# (platform.rs), getrandom 0.3 (ahash, under jsonschema) and uuid (under
-# rmcp) need it named.
+# (platform.rs) and uuid (under rmcp) need it named.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.4", features = ["wasm_js"] }
-getrandom_03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
 uuid = { version = "1", features = ["js"] }
 # `platform::outbound`: a `fetch` future as the `Send` future a handler is.
 send_wrapper = { version = "0.6", features = ["futures"] }

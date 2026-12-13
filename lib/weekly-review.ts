@@ -14,6 +14,9 @@ export const WEEKLY_REVIEW_ERRORS: Record<string, string> = {
   database_error: "The server could not read or save the review.",
 };
 
+/** The most UTF-16 units of a note, after a trim. The server checks the same limit. */
+export const NOTE_MAX_LENGTH = 500;
+
 export function errorText(code: string | null): string {
   return (code && WEEKLY_REVIEW_ERRORS[code]) || "The review failed.";
 }

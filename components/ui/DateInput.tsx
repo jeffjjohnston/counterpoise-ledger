@@ -2,6 +2,8 @@
 
 import { useMarkModalTouched } from "@/components/ui/Modal";
 import { cn } from "@/lib/utils";
+import { isImeComposing } from "@/lib/ime";
+import { measureDropdown } from "@/lib/dropdown-placement";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 interface DateInputProps {
@@ -18,12 +20,13 @@ interface DateInputProps {
   onChange: (value: string) => void;
   required?: boolean;
   size?: "default" | "compact";
-  dropUp?: boolean;
   className?: string;
 }
 
 /** The width of the calendar, `w-[17rem]`, in pixels. */
 const CALENDAR_WIDTH = 272;
+/** The most week rows that a month has. */
+const MAX_WEEKS = 6;
 
 const DAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
 // The column headers are abbreviated to fit the cell. Assistive tech gets
@@ -130,7 +133,6 @@ export function DateInput({
   onChange: onChangeProp,
   required,
   size = "default",
-  dropUp = false,
   className,
 }: DateInputProps) {
   // A pick from the list or the calendar fires no DOM input event, so it
@@ -180,11 +182,29 @@ export function DateInput({
   // the right edge of the screen, for example for a field in the right column
   // on a phone, it opens at the right edge of the field. The layout effect
   // runs before the paint, so the calendar never shows in the wrong place.
+  //
+  // The calendar opens below the field, or above it when the space below is
+  // too small: see `lib/dropdown-placement.ts`.
   const [alignRight, setAlignRight] = useState(false);
+  const [openAbove, setOpenAbove] = useState(false);
+  const calendarRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!open || !containerRef.current) return;
     const box = containerRef.current.getBoundingClientRect();
     setAlignRight(box.left + CALENDAR_WIDTH > window.innerWidth && box.right - CALENDAR_WIDTH >= 0);
+    // The calendar does not scroll, so it opens above only when all of it
+    // fits there. Below, the part that does not fit can be reached with a
+    // scroll; above, it could not.
+    //
+    // A month shows 4, 5 or 6 weeks. The height that is measured is that of
+    // 6 weeks, so that the calendar still fits when the user goes to a
+    // longer month: the side does not change while the calendar is open.
+    const calendar = calendarRef.current;
+    const weekRows = calendar ? [...calendar.querySelectorAll<HTMLElement>('[role="row"]')].slice(1) : [];
+    const rowHeight = weekRows[0]?.offsetHeight ?? 0;
+    const height = (calendar?.offsetHeight ?? 0) + Math.max(0, MAX_WEEKS - weekRows.length) * rowHeight;
+    const measure = measureDropdown(containerRef.current, height);
+    setOpenAbove(measure.placement === "top" && measure.maxHeight === undefined);
   }, [open]);
 
   // Close on outside click
@@ -246,6 +266,8 @@ export function DateInput({
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
     if (e.key === "Escape") {
+      // With the calendar open, the key closes it and not the modal.
+      if (open) e.preventDefault();
       setOpen(false);
       setNavDate(null);
       commitInput();
@@ -279,7 +301,7 @@ export function DateInput({
     // Enter only claims the keystroke once the highlight has actually moved.
     // Focusing the field opens the calendar on its own, so claiming it always
     // would stop Enter submitting a form the user never navigated in.
-    if (e.key === "Enter" && navDate !== value) {
+    if (e.key === "Enter" && navDate !== value && !isImeComposing(e)) {
       e.preventDefault();
       selectDate(navDate);
     }
@@ -402,11 +424,13 @@ export function DateInput({
       />
       {open && (
         <div
+          ref={calendarRef}
           onMouseDown={(e) => e.preventDefault()}
           data-align={alignRight ? "right" : "left"}
+          data-placement={openAbove ? "top" : "bottom"}
           className={cn(
             "absolute z-50 bg-surface-elevated rounded-lg border border-border shadow-lg p-2 w-[17rem]",
-            dropUp ? "bottom-full mb-1" : "mt-1",
+            openAbove ? "bottom-full mb-1" : "mt-1",
             alignRight && "right-0"
           )}
         >
@@ -448,7 +472,7 @@ export function DateInput({
                   key={d}
                   role="columnheader"
                   aria-label={FULL_DAYS[i]}
-                  className="text-[10px] font-medium text-fg-tertiary py-0.5"
+                  className="text-10 font-medium text-fg-tertiary py-0.5"
                 >
                   {d}
                 </div>

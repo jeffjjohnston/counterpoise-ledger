@@ -13,7 +13,7 @@ use std::{cmp::Ordering, collections::HashSet};
 
 /// The model selector of the request, and the name that the answer gives.
 /// It has no version: Cloudflare can change the model behind it.
-pub(crate) const CLEF_MODEL: &str = "clef";
+pub(crate) const CLEF_MODEL: &str = "clef-2";
 pub(crate) const MATCH_PROMPT_VERSION: &str = "plaid-match-v3";
 
 pub(crate) const UNTRUSTED: &str =
@@ -104,12 +104,20 @@ fn redact_references(chars: &[char]) -> Vec<char> {
     out
 }
 
+/// An email address or a long digit run is replaced. The text is not cut.
+/// Use it for owner notes, which are longer than `redact_text` allows.
+pub(crate) fn redact_unbounded(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    redact_references(&redact_emails(&chars))
+        .into_iter()
+        .collect()
+}
+
 /// `redactText`: an email address or a long digit run is replaced, then the
 /// text is cut to 160 UTF-16 code units. Use it only for text that goes to
 /// TypeSafe or into the snapshot, never for text written to the ledger.
 pub(crate) fn redact_text(value: &str) -> Result<String, LoneSurrogate> {
-    let chars: Vec<char> = value.chars().collect();
-    let redacted = redact_references(&redact_emails(&chars));
+    let redacted: Vec<char> = redact_unbounded(value).chars().collect();
     let mut out = String::new();
     let mut units = 0;
     for c in redacted {
@@ -435,6 +443,15 @@ mod tests {
             id,
             name: name.into(),
         }
+    }
+
+    #[test]
+    fn redact_unbounded_keeps_long_text() {
+        let text = format!("{} mail a@b.com", "word ".repeat(80));
+        let out = redact_unbounded(&text);
+        assert!(out.contains("[email]"));
+        assert!(!out.contains("a@b.com"));
+        assert!(out.encode_utf16().count() > 160);
     }
 
     #[test]

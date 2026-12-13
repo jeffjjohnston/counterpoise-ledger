@@ -36,7 +36,17 @@ not store such a date: `advance_next_date_to_future()` walks to the first
 occurrence whose observed date is not before today. The walk has no step limit,
 because each step moves the date forward by one day or more. A limit of 10,000
 steps once stored a date that was still overdue for an old daily rule, and the
-next run posted the old occurrences. A daily schedule skips the occurrences
+next run posted the old occurrences.
+
+A schedule with an interval below 1 does not advance, so the walk would stop
+at a date before today. Create and update refuse such an interval with a 400
+(`interval must be at least 1`) before they write: a number below 1, or text
+that the integer column reads as one (`recurring_input.rs`). An update that
+recomputes the schedule of a rule that stores such an interval (a rule saved
+before this check) gets the same 400 until the request gives an interval of 1
+or more. The MCP manifest gives `interval` the `minimum` 1, and the recurring
+form starts at 1 for such a rule. Processing still skips a stored rule that does
+not advance (`schedule does not advance`). A daily schedule skips the occurrences
 that are a week or more before today in one step, with the same result. The
 Moneydance reminder import uses the same function.
 

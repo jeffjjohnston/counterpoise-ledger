@@ -220,7 +220,7 @@ export async function sessionHttpClient(baseUrl: string, userId = 1) {
   });
   return {
     /** The session's `Cookie` header, for a client that is not `fetch`. */
-    cookie: `counterpoise_session=${token}`,
+    cookie: `__Host-counterpoise_session=${token}`,
     /**
      * A request with the session. `{ contract: false }` turns off the check
      * of the response contract, for a request that itself breaks the
@@ -229,7 +229,7 @@ export async function sessionHttpClient(baseUrl: string, userId = 1) {
      */
     request(path: string, init: RequestInit = {}, options: { contract?: boolean } = {}) {
       const headers = new Headers(init.headers);
-      headers.set("cookie", `counterpoise_session=${token}`);
+      headers.set("cookie", `__Host-counterpoise_session=${token}`);
       const url = new URL(path, baseUrl);
       return options.contract === false ? fetch(url, { ...init, headers }) : checkedFetch(url, { ...init, headers });
     },

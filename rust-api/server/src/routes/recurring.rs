@@ -14,7 +14,8 @@ use crate::{
     db_scope::write_transaction,
     error::{ApiError, ApiResult, error},
     recurring_input::{
-        CreateRule, TemplateSplit, UpdateRule, validate_create, validate_process, validate_update,
+        CreateRule, INTERVAL_BELOW_ONE, TemplateSplit, UpdateRule, validate_create,
+        validate_process, validate_update,
     },
     routes::transactions::{
         AccountRow, PayeeRow, database_error, now_millis, same_book, serialize_timestamp,
@@ -755,6 +756,13 @@ fn update(
         let changed =
             start_date != &existing.start_date || schedule_key(&config) != schedule_key(&stored);
         if changed {
+            // A stored interval below 1 (a rule saved before create and
+            // update refused it) never advances: the new next date would
+            // stay before today. The request must give an interval of 1 or
+            // more.
+            if config.interval < 1 {
+                return Err(bad_request(INTERVAL_BELOW_ONE));
+            }
             let business_days_only = input
                 .business_days_only
                 .unwrap_or(existing.business_days_only);

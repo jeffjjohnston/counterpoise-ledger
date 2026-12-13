@@ -195,9 +195,16 @@ In development, run the Rust server beside the Vite development server.
 `npm run dev` runs Vite on port 3000. Vite sends each `/api` request to the
 Rust server at `RUST_API_URL`, or at `http://127.0.0.1:4000` when that is
 unset. The proxy keeps the browser's `Host` header, so the cross-origin check
-compares the correct host. In development only, Vite also sends a page request
-without a `counterpoise_session` cookie to `/login`, as the page gate does in
-production. Without the Rust server, every API request fails:
+compares the correct host. Vite redirects a page request without a
+`counterpoise_session` cookie to `/login` in development.
+
+Secure browser sessions use `__Host-counterpoise_session`. The server prefers
+that name during the transition from the old cookie. Native apps parse the
+original name themselves. Requests without Fetch Metadata, Origin or Referer
+keep that format. Both names carry the same kind of session token, and the
+same validation applies to each.
+
+Without the Rust server, every API request fails:
 
 ```bash
 cargo run --manifest-path rust-api/Cargo.toml -p counterpoise-rust-api  # listens on 127.0.0.1:4000
@@ -247,6 +254,21 @@ The client is a static single-page application:
 - The pages stay in `app/` at their old paths, for example
   `app/b/[bookId]/transactions/page.tsx`. The route table lazy-loads each page
   and the book layout, so the login page does not load the WASM core.
+- While the first chunk of a book page loads, `client/AppShellFallback.tsx`
+  shows a bar with the size of the navbar and a placeholder. The book layout
+  chunk brings the WASM core, which takes seconds on a slow connection. The
+  router renders this shell in place of the root layout, so it cannot use an
+  app context. Its bar repeats the height classes of the `nav` in
+  `BookNavbar`: change them together.
+- While that chunk loads, the loader of the book route (`bookLoader` in
+  `client/routes.tsx`) starts the first data requests of the page
+  (`client/prefetch.ts`). `apiGet` gives each answer one time to the provider
+  or hook that asks for the same URL (`lib/prefetch.ts`). The URL text must be
+  equal on the two sides, so both build it with `lib/first-requests.ts`. That
+  module and `client/prefetch.ts` must not import `lib/wasm-client.ts`: they
+  are in the main chunk and run before the WASM core arrives. The loader acts
+  only before the layout chunk has arrived. After that, the page code asks
+  for its own data.
 - `app/layout.tsx` and `app/b/[bookId]/layout.tsx` are layout routes. Each
   renders its child route with `<Outlet />`. The root layout holds
   `<ScrollRestoration />`: a navigation goes to the top of the page, and Back

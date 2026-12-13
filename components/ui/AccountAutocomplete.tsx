@@ -2,7 +2,7 @@
 
 import { useMarkModalTouched } from "@/components/ui/Modal";
 import { useCombobox } from "@/components/ui/useCombobox";
-import { useState, useRef, useEffect, useId, useMemo } from "react";
+import { useState, useRef, useEffect, useId, useMemo, type Ref } from "react";
 import { cn } from "@/lib/utils";
 import { ACCOUNT_TYPE_LABELS, buildCategoryLabelMap } from "@/lib/wasm-client";
 import { CategoryIcon } from "@/components/ui/CategoryIcon";
@@ -26,9 +26,12 @@ interface AccountAutocompleteProps {
   filterType?: string | null;
   excludeId?: number;
   allowClear?: boolean;
-  dropUp?: boolean;
   size?: "default" | "compact";
   warning?: boolean;
+  /** The value failed a check of the form: aria-invalid and the error border. */
+  invalid?: boolean;
+  /** The text input, for a form that moves the focus to it. */
+  ref?: Ref<HTMLInputElement>;
 }
 
 export function AccountAutocomplete({
@@ -43,9 +46,10 @@ export function AccountAutocomplete({
   filterType = null,
   excludeId,
   allowClear = true,
-  dropUp = false,
   size = "default",
   warning = false,
+  invalid = false,
+  ref,
 }: AccountAutocompleteProps) {
   // A pick from the list or the calendar fires no DOM input event, so it
   // tells an open Modal that a field changed (`confirmDiscard`).
@@ -206,6 +210,12 @@ export function AccountAutocomplete({
     onClose: () => setSearchTerm(null),
   });
   const { isOpen, highlightedIndex, setHighlightedIndex } = combobox;
+  // The caller's ref and the combobox's ref on one input.
+  const setInputRef = (element: HTMLInputElement | null) => {
+    setInputElement(element);
+    if (typeof ref === "function") ref(element);
+    else if (ref) ref.current = element;
+  };
 
   // When search term changes, highlight the first account that directly matched
   // (skip context-only parents that were added for hierarchy visibility)
@@ -244,13 +254,15 @@ export function AccountAutocomplete({
       )}
       <div className="relative">
         <input
-          ref={setInputElement}
+          ref={setInputRef}
           id={inputId}
           type="text"
+          aria-invalid={invalid || undefined}
           className={cn(
             "block w-full border border-border bg-surface-inset text-fg placeholder:text-fg-tertiary focus:border-border-focus focus:outline-hidden focus:ring-1 focus:ring-border-focus text-sm",
             isCompact ? "rounded-md px-2 py-1" : "rounded-md px-3 py-2",
-            warning && "border-fg-warning ring-1 ring-fg-warning"
+            warning && "border-fg-warning ring-1 ring-fg-warning",
+            invalid && "border-border-danger focus:border-border-danger focus:ring-border-danger"
           )}
           placeholder={placeholder}
           autoCorrect="off"
@@ -289,7 +301,7 @@ export function AccountAutocomplete({
           aria-label={`${label ?? "Account"} options`}
           className={cn(
             "absolute z-50 w-full min-w-[16rem] bg-surface-elevated rounded-lg border border-border shadow-lg max-h-80 overflow-y-auto",
-            dropUp ? "bottom-full mb-1" : "mt-1"
+            combobox.placement === "top" ? "bottom-full mb-1" : "mt-1"
           )}
         >
           {groupedAccounts.length === 0 ? (

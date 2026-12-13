@@ -40,10 +40,16 @@ export interface TransactionFormSubmitData {
   investmentSplits?: InvestmentSplitInput[];
 }
 
-/** The splits of an entry, or the message to show when the entry is not valid. */
+/** A field that a failed check names. The form focuses it and marks it invalid. */
+export type EntryField = "from" | "to" | "amount" | "splits";
+
+/**
+ * The splits of an entry, or the message to show when the entry is not
+ * valid, with the field that failed when the message is about one field.
+ */
 export type EntryResult =
   | { splits: SplitInput[]; investmentSplits?: InvestmentSplitInput[] }
-  | { error: string };
+  | { error: string; field?: EntryField };
 
 /** Shares and prices in micros, as the text of an input. Trailing zeros go. */
 export const formatMicrosInput = (value: number) => {
@@ -434,12 +440,14 @@ export function buildSimpleEntry(
   toAccountId: number | null
 ): EntryResult {
   const amount = parseStrictCurrency(amountInput);
-  if (!fromAccountId || !toAccountId) return { error: "Please select both accounts" };
+  if (!fromAccountId || !toAccountId) {
+    return { error: "Please select both accounts", field: fromAccountId ? "to" : "from" };
+  }
   // The two splits would cancel on the one account. The Mac client refuses
   // this entry with the same message.
-  if (fromAccountId === toAccountId) return { error: "From and To must be different accounts." };
-  if (amount === null) return { error: "Please enter a valid amount" };
-  if (amount <= 0) return { error: "Please enter an amount" };
+  if (fromAccountId === toAccountId) return { error: "From and To must be different accounts.", field: "to" };
+  if (amount === null) return { error: "Please enter a valid amount", field: "amount" };
+  if (amount <= 0) return { error: "Please enter an amount", field: "amount" };
 
   // Debit the "to" account, credit the "from" account
   return {

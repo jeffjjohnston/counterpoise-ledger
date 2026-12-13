@@ -1,7 +1,8 @@
 "use client";
 
 import { cn, selectInputContents } from "@/lib/utils";
-import { InputHTMLAttributes, forwardRef } from "react";
+import { InputHTMLAttributes, forwardRef, useEffect, useId, useRef, useState } from "react";
+import { useFieldError } from "@/components/ui/FieldError";
 
 interface InputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "size"> {
   label?: string;
@@ -26,8 +27,28 @@ interface InputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "size">
 }
 
 export const Input = forwardRef<HTMLInputElement, InputProps>(
-  ({ className, label, labelSuffix, labelHidden, error, id, size = "default", selectOnFocus, onFocus, ...props }, ref) => {
+  (
+    {
+      className,
+      label,
+      labelSuffix,
+      labelHidden,
+      error,
+      id: idProp,
+      size = "default",
+      selectOnFocus,
+      onFocus,
+      "aria-invalid": ariaInvalid,
+      "aria-describedby": ariaDescribedBy,
+      ...props
+    },
+    ref
+  ) => {
     const isCompact = size === "compact";
+    // A caller that gives no id still gets a label that names the control.
+    const ownId = useId();
+    const id = idProp ?? ownId;
+    const fieldError = useFieldError(error, ariaInvalid, ariaDescribedBy);
     return (
       <div className="w-full">
         {label && (
@@ -63,15 +84,55 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
           className={cn(
             "block w-full border border-border bg-surface-inset text-fg placeholder:text-fg-tertiary focus:border-border-focus focus:outline-hidden focus:ring-1 focus:ring-border-focus text-sm",
             isCompact ? "rounded-md px-2 py-1" : "rounded-md px-3 py-2",
-            error && "border-border-danger focus:border-border-danger focus:ring-border-danger",
+            fieldError.invalid && "border-border-danger focus:border-border-danger focus:ring-border-danger",
             className
           )}
+          {...fieldError.controlProps}
           {...props}
         />
-        {error && <p className="mt-1 text-sm text-fg-danger">{error}</p>}
+        {fieldError.message}
       </div>
     );
   }
 );
 
 Input.displayName = "Input";
+
+/** Keep the password manager hints and the same input node while revealing. */
+export function PasswordInput({ label, id, className, ...props }: InputProps & React.RefAttributes<HTMLInputElement> & { id: string; label: string }) {
+  const [shown, setShown] = useState(false);
+  const wrapper = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const form = wrapper.current?.closest("form");
+    const hide = () => setShown(false);
+    form?.addEventListener("submit", hide, true);
+    return () => form?.removeEventListener("submit", hide, true);
+  }, []);
+
+  return (
+    <div ref={wrapper} className="relative">
+      <Input
+        {...props}
+        id={id}
+        label={label}
+        type={shown ? "text" : "password"}
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
+        className={cn("pr-16", className)}
+      />
+      <button
+        type="button"
+        aria-pressed={shown}
+        aria-controls={id}
+        aria-label={`Show ${label.toLowerCase()}`}
+        disabled={props.disabled}
+        onClick={() => setShown(value => !value)}
+        className="absolute right-1 top-6 rounded-md px-2 py-2 text-sm font-medium text-fg-accent hover:underline"
+      >
+        {shown ? "Hide" : "Show"}
+      </button>
+    </div>
+  );
+}

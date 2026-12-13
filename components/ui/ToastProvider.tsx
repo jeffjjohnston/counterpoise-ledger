@@ -8,9 +8,12 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
+import { ToastHostContext } from "./ToastHost";
 import { Toast, type ToastAction, type ToastVariant } from "@/components/ui/Toast";
 
 interface ToastApi {
+  clear: () => void;
   error: (message: string) => void;
   /** With an action (Undo), the toast stays longer, so the user can reach it. */
   success: (message: string, action?: ToastAction) => void;
@@ -24,8 +27,6 @@ interface ToastItem {
 }
 
 const SUCCESS_DURATION_MS = 2000;
-/** A failure needs longer on screen than a confirmation — the user has to read it. */
-const ERROR_DURATION_MS = 5000;
 /** A toast with a button (Undo) stays long enough to reach the button. */
 const ACTION_DURATION_MS = 8000;
 
@@ -35,6 +36,7 @@ const ACTION_DURATION_MS = 8000;
 // gain. The real risk — the provider not being mounted — is covered by the
 // root-layout test below.
 const ToastContext = createContext<ToastApi>({
+  clear: () => {},
   error: () => {},
   success: () => {},
 });
@@ -88,40 +90,60 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 
   const push = useCallback((message: string, variant: ToastVariant, action?: ToastAction) => {
     const id = nextId.current++;
-    setToasts((prev) => [...prev, { id, message, variant, action }]);
+    setToasts((prev) => {
+      if (variant === "error" && prev.some(t => t.variant === "error" && t.message === message)) return prev;
+      return [...prev, { id, message, variant, action }];
+    });
   }, []);
 
   const api = useMemo<ToastApi>(
     () => ({
+      clear: () => setToasts([]),
       error: (message: string) => push(message, "error"),
       success: (message: string, action?: ToastAction) => push(message, "success", action),
     }),
     [push]
   );
 
+  const [hosts, setHosts] = useState<HTMLDivElement[]>([]);
+  const register = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    setHosts(prev => [...prev, node]);
+    return () => setHosts(prev => prev.filter(host => host !== node));
+  }, []);
+  const host = hosts.at(-1);
+  const stack = (
+    <div
+      role="region"
+      aria-label="Notifications"
+      className="fixed bottom-6 left-1/2 -translate-x-1/2 z-60 max-h-[50dvh] w-max max-w-[95vw] overflow-y-auto"
+    >
+      {(["error", "success"] as const).map(variant => (
+        <div
+          key={variant}
+          aria-live={variant === "error" ? "assertive" : "polite"}
+          aria-atomic="false"
+          className="flex flex-col items-center gap-2"
+        >
+          {toasts.filter(t => t.variant === variant).map(t => (
+            <ToastStackItem
+              key={t.id}
+              id={t.id}
+              message={t.message}
+              variant={t.variant}
+              action={t.action}
+              duration={t.action ? ACTION_DURATION_MS : SUCCESS_DURATION_MS}
+              onDismiss={dismiss}
+            />
+          ))}
+        </div>
+      ))}
+    </div>
+  );
   return (
     <ToastContext.Provider value={api}>
-      {children}
-      <div
-        role="status"
-        aria-live="polite"
-        aria-atomic="false"
-        className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2"
-      >
-        {toasts.map((t) => (
-          <ToastStackItem
-            key={t.id}
-            id={t.id}
-            message={t.message}
-            variant={t.variant}
-            action={t.action}
-            duration={
-              t.action ? ACTION_DURATION_MS : t.variant === "error" ? ERROR_DURATION_MS : SUCCESS_DURATION_MS
-            }
-            onDismiss={dismiss}
-          />
-        ))}
-      </div>
+      <ToastHostContext.Provider value={register}>{children}</ToastHostContext.Provider>
+      {host ? createPortal(stack, host) : stack}
     </ToastContext.Provider>
   );
 }

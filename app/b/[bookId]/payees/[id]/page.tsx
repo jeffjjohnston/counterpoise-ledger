@@ -23,6 +23,7 @@ import type {
 import { useConfirm } from "@/components/ui/ConfirmProvider";
 import { useBookAccounts } from "@/components/BookAccountsProvider";
 import { useTransactionEditor } from "@/hooks/useTransactionEditor";
+import { usePageTitle } from "@/hooks/usePageTitle";
 
 type PayeeDetail = {
   id: number;
@@ -53,6 +54,7 @@ function PayeeDetailView({ bookId, payeeId }: { bookId: string; payeeId: number 
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [payee, setPayee] = useState<PayeeDetail | null>(null);
+  usePageTitle(payee?.name);
   const [transactions, setTransactions] = useState<TransactionWithSplits[]>([]);
   // The book's shared list, which reloads itself on a change of the accounts.
   const { accounts: bookAccounts } = useBookAccounts();

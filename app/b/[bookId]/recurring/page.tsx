@@ -32,6 +32,7 @@ import type {
   SplitInput,
   TransactionWithSplits,
 } from "@/types";
+import { usePageTitle } from "@/hooks/usePageTitle";
 
 type CalendarDay = {
   date: string;
@@ -452,7 +453,7 @@ function RecurringPageInner() {
                         {day.dayNumber}
                       </span>
                       {day.dayNumber === 1 && (
-                        <span className="text-[10px] uppercase tracking-wide text-fg-tertiary">
+                        <span className="text-10 uppercase tracking-wide text-fg-tertiary">
                           {day.monthLabel}
                         </span>
                       )}
@@ -463,7 +464,7 @@ function RecurringPageInner() {
                           key={`${day.date}-${occurrence.ruleId}-${occurrence.type}-${i}`}
                           title={occurrence.ruleName}
                           className={cn(
-                            "block max-w-full truncate rounded-full px-2 py-0.5 text-[11px] leading-4",
+                            "block max-w-full truncate rounded-full px-2 py-0.5 text-11 leading-4",
                             occurrence.type === "completed"
                               ? "bg-surface-tertiary text-fg-secondary"
                               : "bg-accent-subtle text-fg-accent"
@@ -647,6 +648,7 @@ function RecurringPageInner() {
 }
 
 export default function RecurringPage() {
+  usePageTitle("Recurring Transactions");
   return (
     <Suspense
       fallback={

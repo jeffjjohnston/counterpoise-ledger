@@ -154,7 +154,7 @@ export function AccountList({
     <div className="space-y-1">
       {favoriteAccounts.length > 0 && (
         <div className="space-y-0.5 pb-2">
-          <h3 className="px-3 py-1 text-[11px] font-semibold uppercase tracking-wide text-fg-tertiary">
+          <h3 className="px-3 py-1 text-11 font-semibold uppercase tracking-wide text-fg-tertiary">
             Favorites
           </h3>
           {favoriteAccounts.map((account) => {
@@ -197,7 +197,7 @@ export function AccountList({
                     {formatCurrency(displayBalance)}
                   </span>
                   {cashDisplayBalance !== null && (
-                    <span className="block text-[11px] text-fg-tertiary tabular-nums">
+                    <span className="block text-11 text-fg-tertiary tabular-nums">
                       Cash {formatCurrency(cashDisplayBalance)}
                     </span>
                   )}
@@ -320,7 +320,7 @@ export function AccountList({
                         {formatCurrency(displayBalance)}
                       </span>
                       {cashDisplayBalance !== null && (
-                        <span className="block text-[11px] text-fg-tertiary tabular-nums">
+                        <span className="block text-11 text-fg-tertiary tabular-nums">
                           Cash {formatCurrency(cashDisplayBalance)}
                         </span>
                       )}
@@ -377,11 +377,11 @@ export function AccountList({
                                 d="M9 5l7 7-7 7"
                               />
                             </svg>
-                            <span className="text-[11px]">
+                            <span className="text-11">
                               {ACCOUNT_SUBTYPE_LABELS[subtype] || subtype}
                             </span>
                           </div>
-                          <span className="text-[10px] text-fg-tertiary">
+                          <span className="text-10 text-fg-tertiary">
                             {rows.length}
                           </span>
                         </button>

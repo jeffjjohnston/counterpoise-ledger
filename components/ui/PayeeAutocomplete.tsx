@@ -10,7 +10,6 @@ interface PayeeAutocompleteBaseProps {
   payees: Array<{ id: number; name: string }>;
   placeholder?: string;
   className?: string;
-  dropUp?: boolean;
   size?: "default" | "compact";
   label?: string;
   /**
@@ -50,7 +49,6 @@ export const PayeeAutocomplete = forwardRef<HTMLInputElement, PayeeAutocompleteP
       payees,
       placeholder = "Search for a payee...",
       className,
-      dropUp = false,
       size = "default",
       label,
       labelHidden,
@@ -198,7 +196,7 @@ export const PayeeAutocomplete = forwardRef<HTMLInputElement, PayeeAutocompleteP
             aria-label={`${label ?? "Payee"} options`}
             className={cn(
               "absolute z-50 w-full min-w-[16rem] bg-surface-elevated rounded-lg border border-border shadow-lg max-h-80 overflow-y-auto",
-              dropUp ? "bottom-full mb-1" : "mt-1"
+              combobox.placement === "top" ? "bottom-full mb-1" : "mt-1"
             )}
           >
             {filteredPayees.map((payee, index) => {

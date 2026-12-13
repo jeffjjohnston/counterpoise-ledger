@@ -392,7 +392,7 @@ const renderActivityTag = (tag: string, tone: ActivityTone) => (
   <span
     className={cn(
       ACTIVITY_TAG_WIDTH,
-      "shrink-0 text-[10px] font-semibold uppercase tracking-wider",
+      "shrink-0 text-10 font-semibold uppercase tracking-wider",
       tone === "positive" ? "text-fg-success" : "text-fg-tertiary"
     )}
   >
@@ -994,6 +994,10 @@ export const RegisterRow = memo(function RegisterRow({
           // Named group so the row-actions trigger can reveal itself on
           // hover without colliding with any other group in the tree.
           "group/row transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-border-focus",
+          // The sticky header (TransactionList, 40.5px high) covers the top
+          // of the scroll area. Without this margin, `scrollIntoView` on
+          // ArrowUp puts the focused row behind the header.
+          "scroll-mt-11",
           isProjected
             ? "cursor-pointer bg-future hover:bg-future-hover"
             : isPlaidPending

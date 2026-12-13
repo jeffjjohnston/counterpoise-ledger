@@ -2,8 +2,9 @@
 
 import { useEffect, useState } from "react";
 import { Link, useRouter } from "@/lib/navigation";
-import { Input } from "@/components/ui/Input";
+import { Input, PasswordInput } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
+import { FormError, useFormError } from "@/components/ui/FormError";
 import { apiPost, toMessage } from "@/lib/api-client";
 import { useRegistrationOpen } from "@/hooks/useRegistrationOpen";
 
@@ -11,8 +12,7 @@ export function RegisterForm() {
   const router = useRouter();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
-  const [error, setError] = useState("");
+  const formError = useFormError();
   const [loading, setLoading] = useState(false);
   const registrationOpen = useRegistrationOpen();
 
@@ -24,12 +24,7 @@ export function RegisterForm() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError("");
-
-    if (password !== confirmPassword) {
-      setError("Passwords do not match");
-      return;
-    }
+    formError.clear();
 
     setLoading(true);
 
@@ -37,7 +32,7 @@ export function RegisterForm() {
       await apiPost("/api/auth/register", { username, password });
       router.push("/");
     } catch (err) {
-      setError(toMessage(err, "An error occurred. Please try again."));
+      formError.show(toMessage(err, "An error occurred. Please try again."));
     } finally {
       setLoading(false);
     }
@@ -67,15 +62,10 @@ export function RegisterForm() {
               </span>
             </div>
             <h1 className="text-2xl font-bold text-fg">Counterpoise</h1>
-            <p className="text-fg-tertiary mt-1 text-sm">Create your account to get started</p>
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
-            {error && (
-              <div className="bg-danger-subtle text-fg-danger px-4 py-3 rounded-lg text-sm">
-                {error}
-              </div>
-            )}
+            <FormError {...formError.props} />
 
             <Input
               id="username"
@@ -87,25 +77,18 @@ export function RegisterForm() {
               autoFocus
               minLength={3}
               autoComplete="username"
+              // A phone must not change the username: the server compares it
+              // with letter case.
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
             />
 
-            <Input
+            <PasswordInput
               id="password"
               label="Password"
-              type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              required
-              minLength={8}
-              autoComplete="new-password"
-            />
-
-            <Input
-              id="confirm-password"
-              label="Confirm Password"
-              type="password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
               required
               minLength={8}
               autoComplete="new-password"

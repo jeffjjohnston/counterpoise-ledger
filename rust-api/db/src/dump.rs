@@ -1105,10 +1105,9 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .retain(|migration| migration["version"].as_i64().unwrap() < 16);
-        first["tables"]
-            .as_array_mut()
-            .unwrap()
-            .retain(|table| table["name"] != "rate_limits");
+        first["tables"].as_array_mut().unwrap().retain(|table| {
+            table["name"] != "rate_limits" && table["name"] != "weekly_review_notes"
+        });
         // Migration 18 added `job_slots.attempts`, the last column. The
         // older dump does not have it.
         let slots = first["tables"]
@@ -1163,6 +1162,8 @@ mod tests {
             ("transaction_changes", &["kind"][..]),
             // Migration 27 added the backfill flag of a Plaid account.
             ("plaid_accounts", &["backfill_pending"][..]),
+            // Migration 28 added the stale notes of a weekly review.
+            ("weekly_reviews", &["stale_notes"][..]),
         ] {
             let table = first["tables"]
                 .as_array_mut()

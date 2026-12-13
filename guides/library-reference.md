@@ -71,6 +71,17 @@ Every browser request to the API goes through this module:
 - `apiFetch()`, `apiGet()`, `apiPost()`, `apiPut()`, `apiDelete()`
 - `ApiError` - carries the status and the server's `error` message
 - `toMessage(error, fallback)` - the text to show for any thrown value
+- `apiPrefetch(url)` - starts a GET now. The first plain `apiGet` of the same
+  URL in the next 30 seconds gets its answer (`/lib/prefetch.ts`)
+
+### `/lib/first-requests.ts`
+The URLs of the first requests of a book page, for the code that reads them
+and for the route loader that starts them early. It has no WASM import:
+- `booksUrl()`, `currentUserUrl()`, `bookMembersUrl()`, `bookAccountsUrl()`
+- `registerPageUrl()`, `registerSnapshotUrls()` - the register requests
+- `registerContextKey()`, `readRegisterView()`, `firstRegisterLimit()` - the
+  saved view of a register and the row limit of its first request
+- `localDateString(date)` - the same text as `toDateString` of the WASM core
 
 ### `/lib/idempotency-key.ts`
 The `Idempotency-Key` of a create ([api-contract.md](api-contract.md), rule 11):
@@ -80,7 +91,10 @@ The `Idempotency-Key` of a create ([api-contract.md](api-contract.md), rule 11):
   `keyFor(body)` gives the same key for the same body, so a save sent again
   after a lost response makes no second row, and a new key for a changed body,
   so the server does not refuse it with 422. Call `clear()` when the entry is
-  saved or discarded. The register's create forms use it
+  saved or discarded, and when the user changes it after a failed save: only
+  a submit with no change between is a retry. The register's create forms use
+  it; `TransactionForm` reports each change of the user with `onEdit`, and
+  the register clears the key there
 
 ### `/lib/access-session.ts`
 Cloudflare Access in front of a deployment. An expired Access token turns
@@ -153,6 +167,11 @@ enforces every level regardless of what the client shows
 - `/lib/investments.ts` - the types `PositionSummary` and
   `AccountMarketValue` of the investment responses. The Rust core calculates
   them
+- `/lib/dropdown-placement.ts` - `measureDropdown()`: below or above the field, and a height limit, from the space to the screen edges and to each scroll container above the field. `useCombobox` and `DateInput` call it in a layout effect
+- `/lib/ime.ts` - `isImeComposing()`: true when a `keydown` belongs to an IME
+  composition (`isComposing`, or key code 229 for Safari). Each handler that
+  acts on a bare Enter, Escape or arrow key in a text field calls it first:
+  see [components-and-ui.md](components-and-ui.md#key-handlers-and-ime-composition)
 - `/lib/save-chord.ts` - the optional chord when the transaction form saves:
   the per-device setting (localStorage) and `prepareSaveChord()`, which makes
   the AudioContext inside the submit gesture and returns the function that
@@ -421,7 +440,8 @@ Shared server modules:
 - `weekly_review/` - the weekly review: `input.rs` (the data and the request
   document), `output.rs` (the schema and the checks), `anthropic.rs` (the
   Messages API client) and `mod.rs` (start, run, save, prune). The routes are
-  `routes/weekly_review.rs`. See [guides/weekly-review.md](weekly-review.md)
+  `routes/weekly_review.rs` and `routes/weekly_review_notes.rs` (the notes of
+  an editor or an owner). See [guides/weekly-review.md](weekly-review.md)
 - `openapi/` - the OpenAPI document. See [guides/api-contract.md](api-contract.md)
 - `mcp/` - the MCP server. See [guides/mcp-server.md](mcp-server.md)
 - `oauth/` - OAuth 2.1 for `/api/mcp`: discovery, client registration and
@@ -493,6 +513,7 @@ One module per route area. `routes/mod.rs` registers each entry of
 | `/scripts/release.sh` | Version bump, release branch, push, and PR creation. Creates no tag |
 | `/scripts/deploy.sh` | Publishes the version tag at one named commit, then builds and restarts. Rebases nothing |
 | `/hooks/useBookId.ts` | Client hook for the current book ID |
+| `/hooks/usePageTitle.ts` | Sets the document title of a page ("name \| book \| Counterpoise"); `lib/page-title.ts` holds the book name and imports nothing |
 | `/hooks/usePayeeSuggestions.ts` | The payee list of a payee field: `usePayeeSuggestions(bookId, name)` waits 150 ms after the last key, cancels an older search, and gives at most 8 payees. `usePayeeSearch` also gives `answered`, the text that the list answers: a form that takes a payee ID from the list waits for it (`RecurringForm`). Do not write another search effect |
 | `/components/BookAccountsProvider.tsx` | `useBookAccounts()`: one account list per book (inactive ones too, the API's default balances), read again on the `accounts` hint. The book layout provides it; outside it the hook reads the list itself. The payee page, the report builder, realized gains and reconciliation use it. The register reads its own list with the balances as of today; the recurring page and the Plaid tokens page read theirs with the data that they pause during an open form |
 | `/hooks/useSubmitGuard.ts` | Client hook that lets one save run at a time. `run(save)` drops a submit while a save is in flight; `saving` disables the submit button. `TransactionForm`, `RecurringForm`, `AccountForm` and `SecurityForm` use it. Use it in each new form that sends a write |

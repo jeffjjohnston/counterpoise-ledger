@@ -16,6 +16,10 @@ pub(crate) const CATEGORIES: [&str; 7] = [
     "other",
 ];
 pub(crate) const MAX_ITEMS: usize = 12;
+/// The most notes that one review marks as stale.
+pub(crate) const MAX_STALE: usize = 5;
+/// A note that the owner kept is not suggested again for this long.
+pub(crate) const KEEP_QUIET: chrono::TimeDelta = chrono::TimeDelta::days(56);
 
 /// The schema of `output_config.format`. Structured outputs need each
 /// object to list all of its properties as required and to allow no other
@@ -24,9 +28,21 @@ pub(crate) fn schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["summary", "items"],
+        "required": ["summary", "items", "staleNotes"],
         "properties": {
             "summary": { "type": "string" },
+            "staleNotes": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["noteId", "reason"],
+                    "properties": {
+                        "noteId": { "type": "integer" },
+                        "reason": { "type": "string" }
+                    }
+                }
+            },
             "items": {
                 "type": "array",
                 "items": {
@@ -58,11 +74,20 @@ pub(crate) struct RawItem {
     pub(crate) recurring_rule_id: Option<i64>,
 }
 
-/// The parsed answer: the summary and the items, in the order of the model.
+/// A note that the model says no longer applies, with its reason.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct StaleNote {
+    pub(crate) note_id: i64,
+    pub(crate) reason: String,
+}
+
+/// The parsed answer: the summary, the items and the stale notes, in the
+/// order of the model.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Answer {
     pub(crate) summary: String,
     pub(crate) items: Vec<RawItem>,
+    pub(crate) stale_notes: Vec<StaleNote>,
 }
 
 /// Parses the text of the answer. `None` when the text does not match the
@@ -77,7 +102,25 @@ pub(crate) fn parse(text: &str) -> Option<Answer> {
         .iter()
         .map(raw_item)
         .collect::<Option<Vec<_>>>()?;
-    Some(Answer { summary, items })
+    let stale_notes = object
+        .get("staleNotes")?
+        .as_array()?
+        .iter()
+        .map(stale_note)
+        .collect::<Option<Vec<_>>>()?;
+    Some(Answer {
+        summary,
+        items,
+        stale_notes,
+    })
+}
+
+fn stale_note(value: &Value) -> Option<StaleNote> {
+    let object = value.as_object()?;
+    Some(StaleNote {
+        note_id: object.get("noteId")?.as_i64()?,
+        reason: object.get("reason")?.as_str()?.trim().to_owned(),
+    })
 }
 
 fn raw_item(value: &Value) -> Option<RawItem> {
@@ -202,6 +245,21 @@ pub(crate) fn checked(
         .collect()
 }
 
+/// The checks for the stale notes: keep an entry only when its note is in
+/// `eligible` (sent in this review, still in the book, not kept lately), the
+/// first entry of each ID, with a reason, and at most `MAX_STALE`.
+pub(crate) fn checked_stale(raw: Vec<StaleNote>, eligible: &HashSet<i64>) -> Vec<StaleNote> {
+    let mut seen = HashSet::new();
+    raw.into_iter()
+        .filter(|note| {
+            eligible.contains(&note.note_id)
+                && !note.reason.trim().is_empty()
+                && seen.insert(note.note_id)
+        })
+        .take(MAX_STALE)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,11 +287,13 @@ mod tests {
             "items": [{
                 "kind": "check", "category": "duplicate", "title": "Costco twice",
                 "detail": "Two equal rows.", "transactionIds": [3, 2], "recurringRuleId": null
-            }]
+            }],
+            "staleNotes": []
         })
         .to_string();
         let answer = parse(&text).expect("a valid answer");
         assert_eq!(answer.summary, "A normal week.");
+        assert_eq!(answer.stale_notes, vec![]);
         assert_eq!(
             answer.items,
             vec![RawItem {
@@ -252,10 +312,10 @@ mod tests {
         for text in [
             "not json",
             r#"{"items": []}"#,
-            r#"{"summary": "s", "items": [{"kind": "note", "category": "other", "title": "t", "detail": "d", "transactionIds": [], "recurringRuleId": null}]}"#,
-            r#"{"summary": "s", "items": [{"kind": "check", "category": "fraud", "title": "t", "detail": "d", "transactionIds": [], "recurringRuleId": null}]}"#,
-            r#"{"summary": "s", "items": [{"kind": "check", "category": "other", "title": "t", "detail": "d", "transactionIds": ["7"], "recurringRuleId": null}]}"#,
-            r#"{"summary": "s", "items": [{"kind": "check", "category": "other", "title": "  ", "detail": "d", "transactionIds": [], "recurringRuleId": null}]}"#,
+            r#"{"summary": "s", "items": [{"kind": "note", "category": "other", "title": "t", "detail": "d", "transactionIds": [], "recurringRuleId": null}], "staleNotes": []}"#,
+            r#"{"summary": "s", "items": [{"kind": "check", "category": "fraud", "title": "t", "detail": "d", "transactionIds": [], "recurringRuleId": null}], "staleNotes": []}"#,
+            r#"{"summary": "s", "items": [{"kind": "check", "category": "other", "title": "t", "detail": "d", "transactionIds": ["7"], "recurringRuleId": null}], "staleNotes": []}"#,
+            r#"{"summary": "s", "items": [{"kind": "check", "category": "other", "title": "  ", "detail": "d", "transactionIds": [], "recurringRuleId": null}], "staleNotes": []}"#,
         ] {
             assert_eq!(parse(text), None, "{text}");
         }
@@ -349,9 +409,66 @@ mod tests {
     }
 
     #[test]
+    fn parse_reads_stale_notes() {
+        let text = json!({
+            "summary": "s", "items": [],
+            "staleNotes": [{ "noteId": 4, "reason": " The trip ended. " }]
+        })
+        .to_string();
+        let answer = parse(&text).expect("a valid answer");
+        assert_eq!(
+            answer.stale_notes,
+            vec![StaleNote {
+                note_id: 4,
+                reason: "The trip ended.".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn parse_refuses_an_answer_without_stale_notes() {
+        for text in [
+            r#"{"summary": "s", "items": []}"#,
+            r#"{"summary": "s", "items": [], "staleNotes": [{"noteId": "4", "reason": "r"}]}"#,
+            r#"{"summary": "s", "items": [], "staleNotes": [{"noteId": 4}]}"#,
+        ] {
+            assert_eq!(parse(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn checked_stale_drops_unknown_and_repeated_ids_and_keeps_five() {
+        let note = |id: i64, reason: &str| StaleNote {
+            note_id: id,
+            reason: reason.into(),
+        };
+        let raw = vec![
+            note(1, "First."),
+            note(99, "Not eligible."),
+            note(1, "Repeated."),
+            note(2, "   "),
+            note(3, "Third."),
+            note(4, "Fourth."),
+            note(5, "Fifth."),
+            note(6, "Sixth."),
+            note(7, "Seventh."),
+        ];
+        let kept = checked_stale(raw, &set(&[1, 2, 3, 4, 5, 6, 7]));
+        let ids: Vec<i64> = kept.iter().map(|n| n.note_id).collect();
+        assert_eq!(ids, vec![1, 3, 4, 5, 6]);
+        assert_eq!(kept[0].reason, "First.");
+    }
+
+    #[test]
     fn the_schema_requires_every_property_and_allows_no_other() {
         let schema = schema();
-        assert_eq!(schema["required"], json!(["summary", "items"]));
+        assert_eq!(
+            schema["required"],
+            json!(["summary", "items", "staleNotes"])
+        );
+        let stale = &schema["properties"]["staleNotes"]["items"];
+        assert_eq!(stale["required"], json!(["noteId", "reason"]));
+        assert_eq!(stale["additionalProperties"], json!(false));
         assert_eq!(schema["additionalProperties"], json!(false));
         let item = &schema["properties"]["items"]["items"];
         assert_eq!(item["additionalProperties"], json!(false));

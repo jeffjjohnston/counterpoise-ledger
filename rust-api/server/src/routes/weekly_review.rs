@@ -21,6 +21,7 @@ use axum::{
 };
 use chrono::NaiveDateTime;
 use ledger_db::locks::FOR_UPDATE;
+use ledger_db::sql::EFFECTIVE_DATE;
 use ledger_db::{
     Sql,
     store::{Builder, params},
@@ -193,41 +194,64 @@ fn transaction_ids(row: &ItemRow) -> Vec<i64> {
     serde_json::from_str(&row.transaction_ids).unwrap_or_default()
 }
 
-/// The register account of each transaction: its first asset or liability
-/// account, else its first account. The card links to the register of that
-/// account, because the register without `accountId` opens the favorite
-/// account and loses `highlight`. A deleted transaction has no entry.
-fn register_accounts(
+/// What the card shows of a transaction that an item names.
+#[derive(ledger_db::store::FromRow)]
+struct TransactionLink {
+    id: i64,
+    account_id: Option<i64>,
+    date: String,
+    payee: Option<String>,
+}
+
+/// The link of each transaction: its register account (its first asset or
+/// liability account, else its first account), its effective date and its
+/// payee. The card links to the register of that account, because the
+/// register without `accountId` opens the favorite account and loses
+/// `highlight`. The card names the link by the date and the payee: the ID
+/// means nothing to the user. A deleted transaction has no entry.
+fn transaction_links(
     sql: &impl Sql,
     book_id: i32,
     items: &[ItemRow],
-) -> Result<HashMap<i64, i64>, ApiError> {
+) -> Result<HashMap<i64, TransactionLink>, ApiError> {
     let ids: Vec<i64> = items.iter().flat_map(transaction_ids).collect();
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let mut query = Builder::new(
-        "SELECT s.transaction_id,
-                COALESCE(MIN(CASE WHEN a.type IN ('asset', 'liability') THEN s.account_id END),
-                         MIN(s.account_id))
-         FROM transaction_splits s
-         JOIN accounts a ON a.id = s.account_id AND a.book_id = s.book_id
-         WHERE s.book_id = ",
-    );
+    let mut query = Builder::new(format!(
+        "SELECT t.id,
+                (SELECT COALESCE(MIN(CASE WHEN a.type IN ('asset', 'liability') THEN s.account_id END),
+                                 MIN(s.account_id))
+                 FROM transaction_splits s
+                 JOIN accounts a ON a.id = s.account_id AND a.book_id = s.book_id
+                 WHERE s.book_id = t.book_id AND s.transaction_id = t.id) AS account_id,
+                {EFFECTIVE_DATE} AS date,
+                p.name AS payee
+         FROM transactions t
+         LEFT JOIN payees p ON p.id = t.payee_id AND p.book_id = t.book_id
+         WHERE t.book_id = "
+    ));
     query
         .push_bind(book_id)
-        .push(" AND s.transaction_id ")
-        .push_in_integers(&ids)
-        .push(" GROUP BY s.transaction_id");
-    let rows: Vec<(i64, i64)> = query.query(sql).map_err(failed)?;
-    Ok(rows.into_iter().collect())
+        .push(" AND t.id ")
+        .push_in_integers(&ids);
+    let rows: Vec<TransactionLink> = query.query(sql).map_err(failed)?;
+    Ok(rows.into_iter().map(|row| (row.id, row)).collect())
 }
 
-fn item_json(row: &ItemRow, accounts: &HashMap<i64, i64>) -> Value {
+fn item_json(row: &ItemRow, links: &HashMap<i64, TransactionLink>) -> Value {
     let ids = transaction_ids(row);
     let transactions: Vec<Value> = ids
         .iter()
-        .map(|id| json!({ "id": id, "accountId": accounts.get(id) }))
+        .map(|id| {
+            let link = links.get(id);
+            json!({
+                "id": id,
+                "accountId": link.and_then(|link| link.account_id),
+                "date": link.map(|link| &link.date),
+                "payee": link.and_then(|link| link.payee.as_ref()),
+            })
+        })
         .collect();
     json!({
         "id": row.id,
@@ -302,7 +326,7 @@ pub(crate) async fn get_weekly_review(
                         &params![book_id, row.id],
                     )
                     .map_err(failed)?;
-                let accounts = register_accounts(snapshot, book_id, &items)?;
+                let links = transaction_links(snapshot, book_id, &items)?;
                 let stale = super::weekly_review_notes::stale_notes(
                     snapshot,
                     book_id,
@@ -312,10 +336,7 @@ pub(crate) async fn get_weekly_review(
                 )?;
                 review_json(
                     row,
-                    items
-                        .iter()
-                        .map(|item| item_json(item, &accounts))
-                        .collect(),
+                    items.iter().map(|item| item_json(item, &links)).collect(),
                     stale,
                 )
             }
@@ -349,6 +370,9 @@ pub(crate) async fn get_weekly_review(
             "latest": latest,
             "running": running,
             "lastFailure": last_failure,
+            // Today in the app's zone: the first day that a new note may
+            // name (`refuse_past`). The browser's zone can be another day.
+            "today": platform::today().to_string(),
         })))
     })
 }
@@ -433,12 +457,12 @@ async fn set_dismissed(
         )
         .map_err(failed)?;
     let row = row.ok_or_else(|| error(StatusCode::NOT_FOUND, ITEM_NOT_FOUND))?;
-    let accounts = register_accounts(
+    let links = transaction_links(
         &*state.database,
         access.book_id(),
         std::slice::from_ref(&row),
     )?;
-    Ok(Json(item_json(&row, &accounts)))
+    Ok(Json(item_json(&row, &links)))
 }
 
 // ---------------------------------------------------------------------------

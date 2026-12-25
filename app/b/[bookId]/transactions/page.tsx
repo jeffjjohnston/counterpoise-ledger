@@ -45,20 +45,22 @@ import { useTransactionEditor } from "@/hooks/useTransactionEditor";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { Drawer } from "@/components/ui/Drawer";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { LoadingRegion } from "@/components/ui/LoadingRegion";
 
 const TransactionsPageSkeleton = () => (
-  <div className="register-height flex">
+  <LoadingRegion label="Loading transactions" className="register-height flex">
     <div className="hidden lg:block w-64 border-r border-border bg-surface p-4">
-      <div className="animate-pulse space-y-4">
+      <div className="space-y-4">
         {[1, 2, 3, 4, 5].map((i) => (
-          <div key={i} className="h-8 bg-surface-tertiary rounded" />
+          <Skeleton key={i} className="h-8" />
         ))}
       </div>
     </div>
-    <div className="flex-1 animate-pulse p-4">
-      <div className="h-96 bg-surface-tertiary rounded-lg" />
+    <div className="flex-1 p-4">
+      <Skeleton className="h-96 rounded-lg" />
     </div>
-  </div>
+  </LoadingRegion>
 );
 
 /** The query parameters of the register filters. */
@@ -268,6 +270,15 @@ function TransactionsPageInner() {
     ensureIdRef,
     deferBackgroundRefresh: !!editingTransaction || mobileCreateOpen,
   });
+
+  // The latest rows, for the row callbacks below. They read the row from here
+  // so that they need not list `transactions`: a new callback on each rows
+  // update would give every memoized register row a new context and render
+  // them all again.
+  const transactionsRef = useRef(transactions);
+  useEffect(() => {
+    transactionsRef.current = transactions;
+  }, [transactions]);
 
   const selectedAccount = selectedAccountId
     ? accounts.find((account) => account.id === selectedAccountId)
@@ -558,7 +569,7 @@ function TransactionsPageInner() {
 
   const handleToggleReconciled = useCallback(
     async (transactionId: number, isReconciled: boolean) => {
-      const existing = transactions.find((tx) => tx.id === transactionId);
+      const existing = transactionsRef.current.find((tx) => tx.id === transactionId);
       if (!existing || !beginRowWrite(transactionId)) return;
       const clearFloating = isReconciled && existing.isFloating === true;
       const clearedDate = clearFloating ? toDateString(new Date()) : undefined;
@@ -617,12 +628,12 @@ function TransactionsPageInner() {
         rowWrites.current.delete(transactionId);
       }
     },
-    [transactions, setTransactions, putRow, beginRowWrite, showRowFailure]
+    [setTransactions, putRow, beginRowWrite, showRowFailure]
   );
 
   const handleMoveToNextBusinessDay = useCallback(
     async (transactionId: number) => {
-      const existing = transactions.find((tx) => tx.id === transactionId);
+      const existing = transactionsRef.current.find((tx) => tx.id === transactionId);
       if (!existing || existing.isReconciled || !beginRowWrite(transactionId)) return;
 
       // Base off the effective date: for floating transactions the stored date may
@@ -677,7 +688,7 @@ function TransactionsPageInner() {
         rowWrites.current.delete(transactionId);
       }
     },
-    [transactions, refreshData, toast, setTransactions, putRow, beginRowWrite, showRowFailure]
+    [refreshData, toast, setTransactions, putRow, beginRowWrite, showRowFailure]
   );
 
   const handleMakeRecurring = useCallback((transactionId: number) => {
@@ -852,7 +863,6 @@ function TransactionsPageInner() {
             type="checkbox"
             checked={showInactive}
             onChange={(e) => setShowInactive(e.target.checked)}
-            className="rounded text-accent focus:ring-accent"
           />
           Inactive
         </label>

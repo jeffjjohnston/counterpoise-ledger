@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { insert } from "./sql";
@@ -120,6 +120,12 @@ type Overrides = Record<string, string> | ((baseUrl: string) => Record<string, s
 interface WorkerOptions {
   /** Binds a local R2 bucket as EXPORTS. Without it the test Worker has no bucket. */
   exports?: boolean;
+  /**
+   * The URL of a mock that answers for the AI binding. Without it the test
+   * Worker has no such binding. Each call of `run` is a POST of
+   * `{ model, input, options }`, and its answer is what `run` returns.
+   */
+  ai?: string;
 }
 type HttpTestServer = { baseUrl: string; stop: () => Promise<void>; output: () => string };
 
@@ -323,10 +329,15 @@ export function putExportsObject(key: string, text: string): void {
   }
 }
 
+/** The bytes of `key` in the test Worker's local export bucket, or null. */
+export function getExportsObject(key: string): Buffer | null {
+  const file = join(workerPersistDirectory(), `exports-get-${randomBytes(6).toString("hex")}`);
+  return exportsObject("get", key, file).status === 0 && existsSync(file) ? readFileSync(file) : null;
+}
+
 /** Whether the test Worker's local export bucket has `key`. */
 export function hasExportsObject(key: string): boolean {
-  const file = join(workerPersistDirectory(), `exports-get-${randomBytes(6).toString("hex")}`);
-  return exportsObject("get", key, file).status === 0 && existsSync(file);
+  return getExportsObject(key) !== null;
 }
 
 /**
@@ -343,6 +354,24 @@ export function workerZone(testZone: string | undefined, processZone: string | u
 }
 
 const WORKER_SETTINGS = /^(APP_TZ|TZ|ENABLE_HSTS|REGISTRATION_ENABLED|CRON_SECRET|COUNTERPOISE_|PLAID_|TIINGO_|ANTHROPIC_|TYPESAFE_|ISSUE_SYNC_)/;
+
+/** Writes the Worker that stands in for the AI binding, and gives the path of its config. */
+function writeAiStub(directory: string, port: number, url: string): string {
+  const script = join(directory, `ai-stub-${port}.mjs`);
+  writeFileSync(script, `import { WorkerEntrypoint } from "cloudflare:workers";
+export class AiStub extends WorkerEntrypoint {
+  run(model, input, options) {
+    return fetch(this.env.MOCK, { method: "POST", body: JSON.stringify({ model, input, options }) });
+  }
+}
+export default { fetch: () => new Response(null, { status: 404 }) };
+`);
+  const config = join(directory, `ai-stub-${port}.json`);
+  writeFileSync(config, JSON.stringify({
+    name: "ai-stub", main: script, compatibility_date: "2026-10-01", vars: { MOCK: url },
+  }));
+  return config;
+}
 
 /**
  * `startHttpTestServerOn` on the Worker: `wrangler dev` on the built Worker
@@ -396,13 +425,17 @@ async function startWorkerOnce(
     durable_objects: { bindings: [{ name: "LEDGER", class_name: "LedgerObject" }] },
     migrations: [{ tag: "v1", new_sqlite_classes: ["LedgerObject"] }],
     ...(options.exports ? { r2_buckets: [{ binding: "EXPORTS", bucket_name: TEST_EXPORTS_BUCKET }] } : {}),
+    ...(options.ai ? { services: [{ binding: "AI", service: "ai-stub", entrypoint: "AiStub" }] } : {}),
     vars,
   }));
+  // The first config is the Worker that listens; the second one is only bound.
+  const stub = options.ai ? ["--config", writeAiStub(persist, port, options.ai)] : [];
   const child = spawn(
     "bash",
     [
       resolve("scripts/wrangler.sh"), "dev",
       "--config", config,
+      ...stub,
       "--persist-to", persist,
       "--ip", "127.0.0.1",
       "--port", String(port),

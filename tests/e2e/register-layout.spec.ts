@@ -191,3 +191,32 @@ test("transaction notes grow with content up to a scrollable limit", async ({ pa
   expect(await height()).toBe(capped);
   expect(await notes.evaluate(el => el.scrollHeight)).toBeGreaterThan(capped);
 });
+
+// The row-actions trigger is 28px tall, and a text cell is a 20px line box.
+// The trigger must not decide the height of a row: a single-line row is as
+// tall with the trigger as without it. The same row is measured twice.
+for (const width of [1024, 1440]) {
+  test(`the row-actions trigger does not make a register row taller at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/b/1");
+    await page.getByRole("link", { name: "Checking", exact: true }).first().click();
+    const row = page
+      .getByRole("table", { name: "Transactions" })
+      .locator("tbody tr")
+      .filter({ has: page.getByRole("button", { name: /^Actions for / }) })
+      .first();
+    await expect(row).toBeVisible();
+    // Both heights from one layout pass: the trigger takes no room when it
+    // has display: none.
+    const [withTrigger, withoutTrigger] = await row.evaluate((element) => {
+      const trigger = element.querySelector<HTMLElement>('[aria-label^="Actions for "]')!;
+      const before = element.getBoundingClientRect().height;
+      trigger.style.display = "none";
+      const after = element.getBoundingClientRect().height;
+      trigger.style.display = "";
+      return [before, after];
+    });
+    expect(withoutTrigger).toBeGreaterThan(0);
+    expect(Math.abs(withTrigger - withoutTrigger)).toBeLessThanOrEqual(0.5);
+  });
+}

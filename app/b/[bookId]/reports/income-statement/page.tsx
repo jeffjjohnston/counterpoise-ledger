@@ -7,6 +7,7 @@ import { useLiveReload } from "@/components/BookChangesProvider";
 import { AccountCard } from "@/components/accounts/AccountCard";
 import { IncomeStatementCharts } from "@/components/reports/IncomeStatementCharts";
 import { Button } from "@/components/ui/Button";
+import { FormError } from "@/components/ui/FormError";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import { formatCurrency } from "@/lib/wasm-client";
@@ -17,6 +18,8 @@ import { choiceParam, dateParam, useQueryUpdate } from "@/lib/url-state";
 import { useSearchParams } from "@/lib/navigation";
 import type { AccountWithBalance } from "@/types";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { LoadingRegion } from "@/components/ui/LoadingRegion";
 
 // The tables that the page reads: the accounts with their all-time balances,
 // and the splits and their transactions (the dates) for a period.
@@ -153,6 +156,9 @@ export default function IncomeStatementPage() {
     IncomeStatementAccountSummary[]
   >([]);
   const [incomeStatementLoading, setIncomeStatementLoading] = useState(false);
+  // The period request failed (not a background reload). The statement is
+  // then unknown: without this, every account would read $0.00.
+  const [periodError, setPeriodError] = useState(false);
   // Each live update adds one. The period request runs again on a change.
   const [statementRevision, setStatementRevision] = useState(0);
 
@@ -189,6 +195,7 @@ export default function IncomeStatementPage() {
       shownPeriod.current = null;
       setIncomeStatementAccounts([]);
       setIncomeStatementLoading(false);
+      setPeriodError(false);
       return;
     }
 
@@ -196,6 +203,7 @@ export default function IncomeStatementPage() {
       shownPeriod.current = null;
       setIncomeStatementAccounts([]);
       setIncomeStatementLoading(false);
+      setPeriodError(false);
       return;
     }
 
@@ -214,6 +222,7 @@ export default function IncomeStatementPage() {
       // The totals on the screen are now for another period.
       shownPeriod.current = null;
       setIncomeStatementLoading(true);
+      setPeriodError(false);
     }
     apiGet<{ accounts?: IncomeStatementAccountSummary[] }>(
       `/api/b/${bookId}/reports/income-statement?${params.toString()}`,
@@ -225,6 +234,7 @@ export default function IncomeStatementPage() {
         // rather than restructured around, per the migration plan.
         setIncomeStatementAccounts(data.accounts || []);
         setIncomeStatementLoading(false);
+        setPeriodError(false);
         shownPeriod.current = period;
       })
       .catch((error) => {
@@ -238,6 +248,7 @@ export default function IncomeStatementPage() {
         if (background) return;
         setIncomeStatementAccounts([]);
         setIncomeStatementLoading(false);
+        setPeriodError(true);
       });
 
     return () => controller.abort();
@@ -388,15 +399,15 @@ export default function IncomeStatementPage() {
   if (loading) {
     return (
       <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="animate-pulse space-y-8">
-          <div className="h-8 w-48 bg-surface-tertiary rounded" />
+        <LoadingRegion label="Loading the income statement" className="space-y-8">
+          <Skeleton className="h-8 w-48 rounded" />
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             {[1, 2, 3].map((i) => (
-              <div key={i} className="h-24 bg-surface-tertiary rounded-lg" />
+              <Skeleton key={i} className="h-24 rounded-lg" />
             ))}
           </div>
-          <div className="h-64 bg-surface-tertiary rounded-lg" />
-        </div>
+          <Skeleton className="h-64 rounded-lg" />
+        </LoadingRegion>
       </div>
     );
   }
@@ -409,7 +420,7 @@ export default function IncomeStatementPage() {
           <Button
             variant="secondary"
             onClick={handleDownloadCsv}
-            disabled={incomeStatementLoading || incomeStatementTypes.length === 0}
+            disabled={incomeStatementLoading || periodError || incomeStatementTypes.length === 0}
           >
             Download CSV
           </Button>
@@ -445,7 +456,15 @@ export default function IncomeStatementPage() {
         </div>
       )}
 
-      {/* Summary cards */}
+      {periodError ? (
+        <div className="mb-8 space-y-3">
+          <FormError message="Could not load the income statement for this period." />
+          <Button variant="secondary" onClick={() => setStatementRevision((revision) => revision + 1)}>
+            Try again
+          </Button>
+        </div>
+      ) : (
+      /* Summary cards */
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
         <div className="bg-surface rounded-lg border border-border shadow-soft p-6 border-l-4 border-l-fg-success">
           <p className="text-sm font-medium text-fg-tertiary mb-1">Total Income</p>
@@ -466,6 +485,7 @@ export default function IncomeStatementPage() {
           </p>
         </div>
       </div>
+      )}
 
       <IncomeStatementCharts
         bookId={bookId}
@@ -482,7 +502,7 @@ export default function IncomeStatementPage() {
         activeAccountIds={activeAccountIds}
       />
 
-      {incomeStatementLoading ? (
+      {periodError ? null : incomeStatementLoading ? (
         <div className="text-sm text-fg-tertiary">Loading income statement...</div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

@@ -5,6 +5,7 @@
 //! the scheduled date, never from the observed one.
 
 use crate::validation::parse_pg_int4;
+use crate::validation::path_row_id;
 use crate::{
     book_auth::{AccessLevel, authenticate_book},
     book_scope::{
@@ -171,7 +172,7 @@ fn attach(database: &impl Sql, rules: Vec<RuleRow>) -> Result<Vec<LoadedRule>, s
         .query::<AccountRow>(
             &format!(
                 "SELECT id, book_id, name, type AS account_type, subtype, parent_id, is_active,
-                is_favorite, is_investment_cash, icon, created_at, updated_at
+                is_favorite, is_investment_cash, icon, owner, created_at, updated_at
          FROM accounts WHERE id {in1}",
                 in1 = in_integers("?1")
             ),
@@ -243,11 +244,14 @@ fn load_active_rules(database: &impl Sql, book_id: i32) -> Result<Vec<LoadedRule
     attach(database, rules)
 }
 
-/// `parseInt(id)` with no radix. The caller turns `None` (NaN, or a value
-/// outside the int4 range) into the route's 500 message at the first query
-/// that Node runs with the ID, because that query is the one that fails.
-fn rule_path_id(raw: &str) -> Option<i32> {
-    parse_int_auto_radix(raw).and_then(|id| i32::try_from(id).ok())
+/// `parseInt(id)` with no radix: 400 when it is not a number, and 404 when
+/// it is outside the int4 range and so names no rule.
+fn rule_path_id(raw: &str) -> Result<i32, ApiError> {
+    path_row_id(
+        parse_int_auto_radix(raw),
+        "Invalid recurring rule id",
+        NOT_FOUND,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -461,7 +465,7 @@ pub(crate) async fn get_rule(
     const FAILURE: &str = "Failed to fetch recurring rule";
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Read, FAILURE).await?;
-    let id = rule_path_id(&raw_id).ok_or_else(|| failed(FAILURE))?;
+    let id = rule_path_id(&raw_id)?;
     load_rule(&state.database, book.book_id(), id)
         .map_err(database_error(FAILURE))?
         .map(|rule| Json(rule_json(&rule)))
@@ -559,7 +563,7 @@ pub(crate) async fn create_rule(
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
     let access = book.write()?;
-    let input = validate_create(&parse_json_body(&body, FAILURE)?)?;
+    let input = validate_create(&parse_json_body(&body)?)?;
     let id = create(&state.database, &access, &input, FAILURE)?;
     let created = load_rule(&state.database, book.book_id(), id)
         .map_err(database_error(FAILURE))?
@@ -693,11 +697,10 @@ fn push_updates(
 fn update(
     database: &Database,
     access: &BookAccess<'_, Write>,
-    rule_id: Option<i32>,
+    rule_id: i32,
     input: &UpdateRule,
     failure: &'static str,
 ) -> Result<(), ApiError> {
-    let id = || rule_id.ok_or_else(|| failed(failure));
     let amounts = input
         .template_splits
         .as_deref()
@@ -722,7 +725,7 @@ fn update(
                 &format!(
                     "SELECT {RULE_COLUMNS} FROM recurring_rules WHERE id = ?1 AND book_id = ?2"
                 ),
-                &params![id()?, access.book_id()],
+                &params![rule_id, access.book_id()],
             )
             .map_err(database_error(failure))?
     } else {
@@ -775,7 +778,7 @@ fn update(
             .map_err(schedule_error(failure))?;
             // Resume after the last transaction that this rule created, so
             // the recompute does not go back before it.
-            let last_created: Option<String> = database.query_row("SELECT max(date) FROM transactions WHERE recurring_rule_id = ?1 AND book_id = ?2", &params![id()?, access.book_id()])
+            let last_created: Option<String> = database.query_row("SELECT max(date) FROM transactions WHERE recurring_rule_id = ?1 AND book_id = ?2", &params![rule_id, access.book_id()])
             .map_err(database_error(failure))?;
             if let Some(last_created) = last_created {
                 next = advance_next_date_to_future(
@@ -801,7 +804,7 @@ fn update(
         // Prove the rule is in this book before anything names its ID. Nothing
         // is written before this check, so a payee is not created for a rule
         // that is not the caller's.
-        let rule: InBook<RecurringRule> = row_in_book(tx, access, id()?)
+        let rule: InBook<RecurringRule> = row_in_book(tx, access, rule_id)
             .map_err(database_error(failure))?
             .ok_or_else(|| error(StatusCode::NOT_FOUND, NOT_FOUND))?;
         let rule_id = rule.id();
@@ -854,10 +857,9 @@ pub(crate) async fn update_rule(
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
     let access = book.write()?;
-    let rule_id = rule_path_id(&raw_id);
-    let input = validate_update(&parse_json_body(&body, FAILURE)?)?;
-    update(&state.database, &access, rule_id, &input, FAILURE)?;
-    let id = rule_id.ok_or_else(|| failed(FAILURE))?;
+    let id = rule_path_id(&raw_id)?;
+    let input = validate_update(&parse_json_body(&body)?)?;
+    update(&state.database, &access, id, &input, FAILURE)?;
     load_rule(&state.database, book.book_id(), id)
         .map_err(database_error(FAILURE))?
         .map(|rule| Json(rule_json(&rule)))
@@ -878,7 +880,7 @@ pub(crate) async fn delete_rule(
     const FAILURE: &str = "Failed to delete recurring rule";
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
-    let id = rule_path_id(&raw_id).ok_or_else(|| failed(FAILURE))?;
+    let id = rule_path_id(&raw_id)?;
     let deleted: Option<i32> = state
         .database
         .query_optional(
@@ -1182,13 +1184,14 @@ pub(crate) async fn process_rules(
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
     let access = book.write()?;
-    let input = validate_process(&parse_json_body(&body, FAILURE)?)?;
+    let input = validate_process(&parse_json_body(&body)?)?;
     // `if (ruleId)`: a ruleId of 0 counts as absent.
     let processed = match input.rule_id.filter(|id| *id != 0) {
         Some(rule_id) => {
-            let rule_id = i32::try_from(rule_id).map_err(|_| failed(FAILURE))?;
-            process_rule(&state.database, &access, rule_id, FAILURE)?
-                .ok_or_else(|| error(StatusCode::NOT_FOUND, NOT_FOUND))?
+            // An ID outside the int4 range names no rule.
+            let missing = || error(StatusCode::NOT_FOUND, NOT_FOUND);
+            let rule_id = i32::try_from(rule_id).map_err(|_| missing())?;
+            process_rule(&state.database, &access, rule_id, FAILURE)?.ok_or_else(missing)?
         }
         None if input.process_all == Some(true) => process_all(&state.database, &access, FAILURE)?,
         None => Processed::default(),

@@ -1,5 +1,6 @@
 import "@testing-library/jest-dom/vitest";
-import { configure } from "@testing-library/react";
+import { afterEach, vi } from "vitest";
+import { cleanup, configure } from "@testing-library/react";
 
 configure({ asyncUtilTimeout: 5000 });
 
@@ -23,3 +24,21 @@ if (typeof HTMLDialogElement !== "undefined" && typeof HTMLDialogElement.prototy
     if (this.isConnected && opener instanceof HTMLElement && opener.isConnected) opener.focus();
   };
 }
+
+// Each mocked success response of an operation of openapi/openapi.json must
+// match its schema. tests/helpers/mock-contract.ts tells how, and
+// tests/helpers/api-fixtures.ts builds complete bodies.
+vi.mock("@/lib/api-client", async (importOriginal) => {
+  const { checkedApiClient } = await import("@/tests/helpers/mock-contract");
+  return checkedApiClient(await importOriginal<typeof import("@/lib/api-client")>());
+});
+
+afterEach(async () => {
+  const { takeContractErrors } = await import("@/tests/helpers/mock-contract");
+  const errors = takeContractErrors();
+  if (errors.length === 0) return;
+  // A throw here can stop the later hooks: unmount first, so that one
+  // failure does not leave its page in the next test.
+  cleanup();
+  throw new Error(errors.join("\n"));
+});

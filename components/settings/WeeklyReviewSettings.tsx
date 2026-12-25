@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { apiFetch, apiGet, toMessage } from "@/lib/api-client";
 import { useBookRole } from "@/components/BookRoleProvider";
-import { WeeklyReviewNoteForm } from "@/components/dashboard/WeeklyReviewNoteForm";
+import { DISCARD_NOTE_CHANGES, WeeklyReviewNoteForm } from "@/components/dashboard/WeeklyReviewNoteForm";
 import { Button } from "@/components/ui/Button";
 import { useConfirm } from "@/components/ui/ConfirmProvider";
 import { formatDate } from "@/lib/wasm-client";
@@ -148,6 +148,8 @@ function ReviewNotes({ bookId }: { bookId: string }) {
   const { canWrite } = useBookRole();
   const confirm = useConfirm();
   const [notes, setNotes] = useState<WeeklyReviewNote[] | null>(null);
+  // Today in the app's zone, from the list. Undefined before the first read.
+  const [today, setToday] = useState<string | undefined>(undefined);
   // A read error and an action error are separate: a later read must not
   // hide that an action failed.
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -158,6 +160,16 @@ function ReviewNotes({ bookId }: { bookId: string }) {
   const headingId = useId();
   const addFormId = useId();
   const addButton = useRef<HTMLButtonElement>(null);
+  // True when the open form (add or edit; only one is open) holds a change.
+  const draftDirty = useRef(false);
+  const setDraftDirty = useCallback((dirty: boolean) => {
+    draftDirty.current = dirty;
+  }, []);
+  /** Runs `then`, after a confirmation when the open form holds a change. */
+  const leaveDraft = (then: () => void) => {
+    if (!draftDirty.current) then();
+    else void confirm(DISCARD_NOTE_CHANGES).then((discard) => discard && then());
+  };
   const url = `/api/b/${bookId}/weekly-review/notes`;
   // Only the newest read may publish a list or an error. During a write
   // the final reload replaces any focus refresh that would see old data.
@@ -168,10 +180,11 @@ function ReviewNotes({ bookId }: { bookId: string }) {
     if (writing.current) return;
     const started = ++version.current;
     try {
-      const value = await apiGet<{ notes: WeeklyReviewNote[] }>(url, { cache: "no-store" });
+      const value = await apiGet<{ notes: WeeklyReviewNote[]; today: string }>(url, { cache: "no-store" });
       if (version.current !== started) return;
       if (!Array.isArray(value.notes)) throw new Error("Invalid review notes response");
       setNotes(value.notes);
+      setToday(value.today);
       setEditingId(id => value.notes.some(note => note.id === id) ? id : null);
       setLoadError(null);
     } catch {
@@ -279,6 +292,9 @@ function ReviewNotes({ bookId }: { bookId: string }) {
               canWrite={canWrite}
               busy={busy}
               editing={editingId === note.id}
+              today={today}
+              onDirtyChange={setDraftDirty}
+              onLeaveDraft={leaveDraft}
               onEdit={() => {
                 setError(null);
                 setMessage(null);
@@ -303,19 +319,31 @@ function ReviewNotes({ bookId }: { bookId: string }) {
             aria-controls={adding ? addFormId : undefined}
             onClick={() => {
               if (busy) return;
-              setError(null);
-              setMessage(null);
-              if (adding) {
-                closeAdd();
-              } else {
-                setEditingId(null);
-                setAdding(true);
-              }
+              // An open add or edit form may hold a draft.
+              leaveDraft(() => {
+                setError(null);
+                setMessage(null);
+                if (adding) {
+                  closeAdd();
+                } else {
+                  setEditingId(null);
+                  setAdding(true);
+                }
+              });
             }}
           >
             Add note
           </Button>
-          {adding && <WeeklyReviewNoteForm id={addFormId} label="New note" onSave={addNote} onCancel={closeAdd} />}
+          {adding && (
+            <WeeklyReviewNoteForm
+              id={addFormId}
+              label="New note"
+              today={today}
+              onSave={addNote}
+              onCancel={closeAdd}
+              onDirtyChange={setDraftDirty}
+            />
+          )}
         </div>
       )}
       {message && (
@@ -338,6 +366,9 @@ function NoteRow({
   canWrite,
   editing,
   busy,
+  today,
+  onDirtyChange,
+  onLeaveDraft,
   onEdit,
   onCloseEdit,
   onSave,
@@ -347,6 +378,9 @@ function NoteRow({
   canWrite: boolean;
   editing: boolean;
   busy: boolean;
+  today: string | undefined;
+  onDirtyChange: (dirty: boolean) => void;
+  onLeaveDraft: (then: () => void) => void;
   onEdit: () => void;
   onCloseEdit: () => void;
   onSave: (text: string, appliesUntil: string | null) => Promise<boolean>;
@@ -384,7 +418,9 @@ function NoteRow({
               aria-expanded={editing}
               aria-controls={editing ? formId : undefined}
               className="text-xs text-fg-tertiary hover:text-fg"
-              onClick={() => { if (!busy) { if (editing) closeEdit(); else onEdit(); } }}
+              onClick={() => {
+                if (!busy) onLeaveDraft(() => (editing ? closeEdit() : onEdit()));
+              }}
             >
               Edit
             </button>
@@ -404,6 +440,8 @@ function NoteRow({
         <WeeklyReviewNoteForm
           id={formId}
           label="Edit note"
+          today={today}
+          onDirtyChange={onDirtyChange}
           initialText={note.text}
           initialAppliesUntil={note.appliesUntil}
           onSave={async (text, appliesUntil) => {

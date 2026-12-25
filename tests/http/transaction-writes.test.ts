@@ -194,7 +194,8 @@ describe("transaction write HTTP parity", () => {
       }
       await expectError("/api/b/1/transactions", json("POST", body), status, message);
     }
-    await expectError("/api/b/1/transactions", { method: "POST", body: "{" }, 500, "Failed to create transaction");
+    await expectError("/api/b/1/transactions", { method: "POST", body: "{" }, 400, "Invalid JSON body");
+    await expectError("/api/b/1/transactions", { method: "POST" }, 400, "Invalid JSON body");
     expect(await rows("SELECT * FROM transactions WHERE book_id = $1", [1])).toHaveLength(1);
     expect(await rows("SELECT * FROM payees WHERE name = $1", ["Rolled Back"])).toHaveLength(0);
   });
@@ -209,8 +210,8 @@ describe("transaction write HTTP parity", () => {
     for (const [id, status, message] of [
       ["999999", 404, "Transaction not found"],
       [String(a.otherTransaction), 404, "Transaction not found"],
-      ["abc", 500, "Failed to fetch transaction"],
-      ["99999999999", 500, "Failed to fetch transaction"],
+      ["abc", 400, "Invalid transaction id"],
+      ["99999999999", 404, "Transaction not found"],
     ] as const) {
       await expectError(`/api/b/1/transactions/${id}`, {}, status, message);
     }
@@ -373,15 +374,18 @@ describe("transaction write HTTP parity", () => {
       ["/api/b/1/transactions/999999", { checkNumber: "5" }, 400, "Check number can only be set for transactions involving bank accounts"],
       [`/api/b/1/transactions/${a.otherTransaction}`, { description: "x" }, 404, "Transaction not found"],
       [`/api/b/1/transactions/${a.otherTransaction}`, { splits: spend() }, 500, "Failed to update transaction"],
-      // The body is validated before an unusable ID fails at the database.
-      ["/api/b/1/transactions/abc", { date: "x" }, 400, "date: must be a date as YYYY-MM-DD"],
-      ["/api/b/1/transactions/abc", { description: "x" }, 500, "Failed to update transaction"],
-      ["/api/b/1/transactions/99999999999", {}, 500, "Failed to update transaction"],
+      // The ID is read before the body.
+      ["/api/b/1/transactions/abc", { date: "x" }, 400, "Invalid transaction id"],
+      ["/api/b/1/transactions/abc", { description: "x" }, 400, "Invalid transaction id"],
+      ["/api/b/1/transactions/99999999999", {}, 404, "Transaction not found"],
+      ["/api/b/1/transactions/99999999999", { date: "x" }, 404, "Transaction not found"],
     ];
     for (const [target, body, status, message] of cases) {
       await expectError(target, json("PUT", body), status, message);
     }
-    await expectError(path, { method: "PUT", body: "[" }, 500, "Failed to update transaction");
+    await expectError(path, { method: "PUT", body: "[" }, 400, "Invalid JSON body");
+    await expectError(path, { method: "PUT" }, 400, "Invalid JSON body");
+    await expectError("/api/b/1/transactions/999999", { method: "PUT" }, 400, "Invalid JSON body");
     expect(await ok(path)).toMatchObject({ date: "2025-01-01", checkNumber: null, notes: null });
     expect(await rows("SELECT * FROM payees")).toHaveLength(1);
   });
@@ -444,8 +448,8 @@ describe("transaction write HTTP parity", () => {
     for (const [id, status, message] of [
       ["999999", 404, "Transaction not found"],
       [String(a.otherTransaction), 404, "Transaction not found"],
-      ["abc", 500, "Failed to delete transaction"],
-      ["99999999999", 500, "Failed to delete transaction"],
+      ["abc", 400, "Invalid transaction id"],
+      ["99999999999", 404, "Transaction not found"],
     ] as const) {
       await expectError(`/api/b/1/transactions/${id}`, { method: "DELETE" }, status, message);
     }
@@ -453,8 +457,10 @@ describe("transaction write HTTP parity", () => {
       "SELECT * FROM plaid_transaction_reconciliation WHERE id = $1", [stranded.id],
     );
     expect(swept.resolutionStatus).toBe("pending");
-    // The query string is validated before an unusable ID fails.
+    // The ID is read before the query string.
     await expectError("/api/b/1/transactions/abc?expectedUpdatedAt=x", { method: "DELETE" }, 400,
+      "Invalid transaction id");
+    await expectError("/api/b/1/transactions/1?expectedUpdatedAt=x", { method: "DELETE" }, 400,
       "expectedUpdatedAt must be an ISO timestamp");
     await expectError("/api/b/1/transactions/999999?expectedUpdatedAt=2025-01-01T00:00:00Z", { method: "DELETE" }, 404,
       "Transaction not found");
@@ -484,7 +490,7 @@ describe("transaction write HTTP parity", () => {
     await expectError(`/api/b/${shared.id}/transactions`, json("POST", {}), 403, denied);
     await expectError(`/api/b/${shared.id}/transactions/${transaction.id}`, json("PUT", {}), 403, denied);
     await expectError(`/api/b/${shared.id}/transactions/${transaction.id}`, { method: "DELETE" }, 403, denied);
-    await expectError("/api/b/99999999999/transactions", json("POST", {}), 500, "Failed to create transaction");
+    await expectError("/api/b/99999999999/transactions", json("POST", {}), 404, "Book not found");
     expect((await client.anonymous("/api/b/1/transactions", json("POST", {}))).status).toBe(401);
   });
 });

@@ -4,6 +4,8 @@ import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useRouter, useSearchParams } from "@/lib/navigation";
 import { useBookId } from "@/hooks/useBookId";
 import { DateRangeFilter } from "@/components/ui/DateRangeFilter";
+import { Button } from "@/components/ui/Button";
+import { FormError } from "@/components/ui/FormError";
 import { formatCurrency, formatDate } from "@/lib/wasm-client";
 import { getOccurrenceDate } from "@/lib/wasm-client";
 import { cn } from "@/lib/utils";
@@ -11,6 +13,8 @@ import { apiGet } from "@/lib/api-client";
 import { useLiveReload } from "@/components/BookChangesProvider";
 import { useLatestRequest } from "@/hooks/useLatestRequest";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { LoadingRegion } from "@/components/ui/LoadingRegion";
 
 // The tables that a search reads: the transactions with their splits and
 // payees, and the accounts, payees and recurring rules that match by name.
@@ -111,6 +115,9 @@ function SearchPageInner() {
   const [results, setResults] = useState<SearchResults | null>(null);
   const [loading, setLoading] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
+  // The search that the user started failed. Its results are unknown, so the
+  // page says so instead of "No results found" or the last query's results.
+  const [failed, setFailed] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -155,6 +162,7 @@ function SearchPageInner() {
         setLoading(false);
         setResults(null);
         setHasSearched(false);
+        setFailed(false);
         return;
       }
 
@@ -164,6 +172,7 @@ function SearchPageInner() {
       if (!background) {
         setLoading(true);
         setHasSearched(true);
+        setFailed(false);
       }
       try {
         const searchParams = new URLSearchParams({ q: trimmed });
@@ -176,13 +185,18 @@ function SearchPageInner() {
         );
         if (!isLatest()) return;
         setResults(data);
+        setFailed(false);
       } catch (e) {
         // The controller's own signal is the authoritative answer to "was this
         // cancelled?". Name matching alone misses a Firefox abort and a body
         // truncated mid-stream, both of which reject with TypeError.
         if (controller.signal.aborted) return;
         if (e instanceof DOMException && e.name === "AbortError") return;
-        // Another failure keeps the results that are on the screen.
+        if (!isLatest()) return;
+        // A failed live reload keeps the results that are on the screen.
+        if (background) return;
+        setResults(null);
+        setFailed(true);
       } finally {
         // A later request owns the loading state.
         if (isLatest()) setLoading(false);
@@ -280,7 +294,16 @@ function SearchPageInner() {
         <div className="text-center py-8 text-fg-tertiary">Searching...</div>
       )}
 
-      {!loading && hasSearched && totalResults === 0 && (
+      {!loading && failed && (
+        <div className="flex flex-col items-center gap-3 py-12">
+          <FormError message="Search failed. Try again." />
+          <Button variant="secondary" onClick={() => void doSearch(query, startDate, endDate)}>
+            Try again
+          </Button>
+        </div>
+      )}
+
+      {!loading && hasSearched && !failed && totalResults === 0 && (
         <div className="text-center py-12 text-fg-tertiary">
           No results found for &ldquo;{query.trim()}&rdquo;
         </div>
@@ -522,11 +545,11 @@ export default function SearchPage() {
     <Suspense
       fallback={
         <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-          <div className="animate-pulse space-y-4">
+          <LoadingRegion label="Loading search" className="space-y-4">
             {[1, 2, 3].map((i) => (
-              <div key={i} className="h-24 bg-surface-tertiary rounded-lg" />
+              <Skeleton key={i} className="h-24 rounded-lg" />
             ))}
-          </div>
+          </LoadingRegion>
         </div>
       }
     >

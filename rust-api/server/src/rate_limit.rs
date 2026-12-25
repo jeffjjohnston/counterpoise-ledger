@@ -194,7 +194,8 @@ impl RateLimiter {
     }
 
     /// Shared HTTP policy for login, registration, password and member-add.
-    /// API keys intentionally map a lockout to the caller's 401 response.
+    /// API keys intentionally map a lockout to the caller's 401 response,
+    /// except when a key revokes itself (`auth::bearer_api_key`).
     pub(crate) fn enforce(
         &self,
         scope: Scope,

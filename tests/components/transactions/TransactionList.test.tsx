@@ -31,8 +31,8 @@ const baseTransaction = {
   recurringRuleId: null,
   createdBy: null,
   updatedBy: null,
-  createdAt: new Date(),
-  updatedAt: new Date(),
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
   payee: null,
   investmentSplits: [],
 };
@@ -53,8 +53,8 @@ const mockAccounts: AccountWithBalance[] = [
     balance: 0,
     hasTransactions: true,
     children: [],
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
   },
   {
     id: 2,
@@ -70,8 +70,8 @@ const mockAccounts: AccountWithBalance[] = [
     balance: 0,
     hasTransactions: true,
     children: [],
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
   },
   {
     id: 3,
@@ -87,8 +87,8 @@ const mockAccounts: AccountWithBalance[] = [
     balance: 0,
     hasTransactions: true,
     children: [],
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
   },
   {
     id: 10,
@@ -104,8 +104,8 @@ const mockAccounts: AccountWithBalance[] = [
     balance: 0,
     hasTransactions: true,
     children: [],
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
   },
   {
     id: 11,
@@ -121,8 +121,8 @@ const mockAccounts: AccountWithBalance[] = [
     balance: 0,
     hasTransactions: true,
     children: [],
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
   },
   {
     id: 20,
@@ -138,8 +138,8 @@ const mockAccounts: AccountWithBalance[] = [
     balance: 0,
     hasTransactions: true,
     children: [],
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
   },
   {
     id: 21,
@@ -155,8 +155,8 @@ const mockAccounts: AccountWithBalance[] = [
     balance: 0,
     hasTransactions: true,
     children: [],
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
   },
 ];
 
@@ -185,8 +185,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
           {
@@ -206,8 +206,8 @@ describe("TransactionList", () => {
               isInvestmentCash: true,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
         ],
@@ -235,8 +235,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
           {
@@ -256,8 +256,8 @@ describe("TransactionList", () => {
               isInvestmentCash: true,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
         ],
@@ -293,7 +293,7 @@ describe("TransactionList", () => {
           id: 42,
           bookId: 1,
           name: "Corner Store",
-          createdAt: new Date(),
+          createdAt: "2026-01-01T00:00:00.000Z",
         },
         splits: [
           {
@@ -313,8 +313,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
               isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
           {
@@ -334,8 +334,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
               isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
         ],
@@ -383,8 +383,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
           {
@@ -404,8 +404,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
           {
@@ -425,8 +425,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
         ],
@@ -457,12 +457,12 @@ describe("TransactionList", () => {
   it("shows a zero amount with no sign", () => {
     const account = (id: number, name: string) => ({
       id, bookId: 1, name, type: "asset" as const, subtype: null, parentId: null, isActive: true,
-      isInvestmentCash: false, icon: null, isFavorite: false, createdAt: new Date(), updatedAt: new Date(),
+      isInvestmentCash: false, icon: null, isFavorite: false, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
     });
     const transactions = [{
       id: 7, bookId: 1, date: "2024-01-20", description: "No change", checkNumber: null, notes: null,
       payeeId: null, payee: null, isReconciled: false, isFloating: false, recurringRuleId: null,
-      createdBy: null, updatedBy: null, createdAt: new Date(), updatedAt: new Date(),
+      createdBy: null, updatedBy: null, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
       splits: [
         { id: 71, bookId: 1, transactionId: 7, accountId: 1, amount: 0, account: account(1, "Checking") },
         { id: 72, bookId: 1, transactionId: 7, accountId: 4, amount: 0, account: account(4, "Other") },
@@ -499,8 +499,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
           {
@@ -520,8 +520,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
         ],
@@ -569,8 +569,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
           {
@@ -590,8 +590,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
         ],
@@ -640,8 +640,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
           {
@@ -661,8 +661,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
         ],
@@ -693,7 +693,7 @@ describe("TransactionList", () => {
         bookId: 1,
         isFloating: true,
         date: "2024-02-01",
-        payee: { id: 7, bookId: 1, name: "Landlord", createdAt: new Date() },
+        payee: { id: 7, bookId: 1, name: "Landlord", createdAt: "2026-01-01T00:00:00.000Z" },
         payeeId: 7,
         splits: [
           {
@@ -762,7 +762,7 @@ describe("TransactionList", () => {
           isFloating: true,
           date: "2020-01-01",
           payeeId: 8,
-          payee: { id: 8, bookId: 1, name: "Floating Rent", createdAt: new Date() },
+          payee: { id: 8, bookId: 1, name: "Floating Rent", createdAt: "2026-01-01T00:00:00.000Z" },
           splits: [
             { id: 801, bookId: 1, transactionId: 80, accountId: 1, amount: -500, account: mockAccounts[0] },
             { id: 802, bookId: 1, transactionId: 80, accountId: 2, amount: 500, account: mockAccounts[1] },
@@ -774,7 +774,7 @@ describe("TransactionList", () => {
           bookId: 1,
           date: today,
           payeeId: 9,
-          payee: { id: 9, bookId: 1, name: "Settled Market", createdAt: new Date() },
+          payee: { id: 9, bookId: 1, name: "Settled Market", createdAt: "2026-01-01T00:00:00.000Z" },
           splits: [
             { id: 811, bookId: 1, transactionId: 81, accountId: 1, amount: -2000, account: mockAccounts[0] },
             { id: 812, bookId: 1, transactionId: 81, accountId: 2, amount: 2000, account: mockAccounts[1] },
@@ -817,7 +817,7 @@ describe("TransactionList", () => {
           isFloating: true,
           date: "2020-01-01",
           payeeId: 8,
-          payee: { id: 8, bookId: 1, name: "Floating Rent", createdAt: new Date() },
+          payee: { id: 8, bookId: 1, name: "Floating Rent", createdAt: "2026-01-01T00:00:00.000Z" },
           splits: [
             { id: 801, bookId: 1, transactionId: 80, accountId: 1, amount: -500, account: mockAccounts[0] },
             { id: 802, bookId: 1, transactionId: 80, accountId: 2, amount: 500, account: mockAccounts[1] },
@@ -829,7 +829,7 @@ describe("TransactionList", () => {
           bookId: 1,
           date: today,
           payeeId: 9,
-          payee: { id: 9, bookId: 1, name: "Settled Market", createdAt: new Date() },
+          payee: { id: 9, bookId: 1, name: "Settled Market", createdAt: "2026-01-01T00:00:00.000Z" },
           splits: [
             { id: 811, bookId: 1, transactionId: 81, accountId: 1, amount: -2000, account: mockAccounts[0] },
             { id: 812, bookId: 1, transactionId: 81, accountId: 2, amount: 2000, account: mockAccounts[1] },
@@ -879,7 +879,7 @@ describe("TransactionList", () => {
       securityType: "stock" as const,
       fetchPrices: true,
       fixedPriceMicros: null,
-      createdAt: new Date(),
+      createdAt: "2026-01-01T00:00:00.000Z",
     };
 
     const transactions: TransactionWithSplits[] = [
@@ -906,8 +906,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
           {
@@ -927,8 +927,8 @@ describe("TransactionList", () => {
               isInvestmentCash: true,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
         ],
@@ -943,6 +943,7 @@ describe("TransactionList", () => {
             priceMicros: 7_500_000,
             feesCents: 0,
             accountId: null,
+            account: null,
             splitNumerator: null,
             splitDenominator: null,
             security,
@@ -973,8 +974,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
           {
@@ -994,8 +995,8 @@ describe("TransactionList", () => {
               isInvestmentCash: true,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
           {
@@ -1015,8 +1016,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
         ],
@@ -1031,6 +1032,7 @@ describe("TransactionList", () => {
             priceMicros: 0,
             feesCents: 0,
             accountId: null,
+            account: null,
             splitNumerator: null,
             splitDenominator: null,
             security,
@@ -1061,8 +1063,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
           {
@@ -1082,8 +1084,8 @@ describe("TransactionList", () => {
               isInvestmentCash: true,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
         ],
@@ -1098,6 +1100,7 @@ describe("TransactionList", () => {
             priceMicros: 8_000_000,
             feesCents: 0,
             accountId: null,
+            account: null,
             splitNumerator: null,
             splitDenominator: null,
             security,
@@ -1128,8 +1131,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
           {
@@ -1149,8 +1152,8 @@ describe("TransactionList", () => {
               isInvestmentCash: true,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
           {
@@ -1170,8 +1173,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
         ],
@@ -1186,6 +1189,7 @@ describe("TransactionList", () => {
             priceMicros: 0,
             feesCents: 0,
             accountId: null,
+            account: null,
             splitNumerator: null,
             splitDenominator: null,
             security,
@@ -1216,8 +1220,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
           {
@@ -1237,8 +1241,8 @@ describe("TransactionList", () => {
               isInvestmentCash: true,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
         ],
@@ -1253,6 +1257,7 @@ describe("TransactionList", () => {
             priceMicros: 0,
             feesCents: 0,
             accountId: null,
+            account: null,
             splitNumerator: 2,
             splitDenominator: 1,
             security,
@@ -1297,7 +1302,7 @@ describe("TransactionList", () => {
           id: 55,
           bookId: 1,
           name: "Blue Bottle",
-          createdAt: new Date(),
+          createdAt: "2026-01-01T00:00:00.000Z",
         },
         splits: [
           {
@@ -1317,8 +1322,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
           {
@@ -1338,8 +1343,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
         ],
@@ -1370,7 +1375,7 @@ describe("TransactionList", () => {
           id: 77,
           bookId: 1,
           name: "Landlord",
-          createdAt: new Date(),
+          createdAt: "2026-01-01T00:00:00.000Z",
         },
         isProjected: true,
         splits: [
@@ -1391,8 +1396,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
               isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
           {
@@ -1412,8 +1417,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
               isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
         ],
@@ -1441,7 +1446,7 @@ describe("TransactionList", () => {
         bookId: 1,
         date: "2026-03-11",
         payeeId: 201,
-        payee: { id: 201, bookId: 1, name: "Cleared payment", createdAt: new Date() },
+        payee: { id: 201, bookId: 1, name: "Cleared payment", createdAt: "2026-01-01T00:00:00.000Z" },
         isReconciled: true,
         splits: [
           {
@@ -1468,7 +1473,7 @@ describe("TransactionList", () => {
         bookId: 1,
         date: "2026-03-12",
         payeeId: 202,
-        payee: { id: 202, bookId: 1, name: "Projected payment", createdAt: new Date() },
+        payee: { id: 202, bookId: 1, name: "Projected payment", createdAt: "2026-01-01T00:00:00.000Z" },
         isProjected: true,
         splits: [
           {
@@ -1515,7 +1520,7 @@ describe("TransactionList", () => {
         bookId: 1,
         date: "2026-04-01",
         payeeId: 101,
-        payee: { id: 101, bookId: 1, name: "Projected Apr", createdAt: new Date() },
+        payee: { id: 101, bookId: 1, name: "Projected Apr", createdAt: "2026-01-01T00:00:00.000Z" },
         isProjected: true,
         splits: [
           {
@@ -1542,7 +1547,7 @@ describe("TransactionList", () => {
         bookId: 1,
         date: "2026-03-27",
         payeeId: 102,
-        payee: { id: 102, bookId: 1, name: "Projected Mar 27", createdAt: new Date() },
+        payee: { id: 102, bookId: 1, name: "Projected Mar 27", createdAt: "2026-01-01T00:00:00.000Z" },
         isProjected: true,
         splits: [
           {
@@ -1569,7 +1574,7 @@ describe("TransactionList", () => {
         bookId: 1,
         date: "2026-03-19",
         payeeId: 103,
-        payee: { id: 103, bookId: 1, name: "Projected Mar 19", createdAt: new Date() },
+        payee: { id: 103, bookId: 1, name: "Projected Mar 19", createdAt: "2026-01-01T00:00:00.000Z" },
         isProjected: true,
         splits: [
           {
@@ -1596,7 +1601,7 @@ describe("TransactionList", () => {
         bookId: 1,
         date: "2026-03-23",
         payeeId: 201,
-        payee: { id: 201, bookId: 1, name: "Actual Mar 23", createdAt: new Date() },
+        payee: { id: 201, bookId: 1, name: "Actual Mar 23", createdAt: "2026-01-01T00:00:00.000Z" },
         splits: [
           {
             id: 7,
@@ -1622,7 +1627,7 @@ describe("TransactionList", () => {
         bookId: 1,
         date: "2026-03-16",
         payeeId: 202,
-        payee: { id: 202, bookId: 1, name: "Actual Mar 16", createdAt: new Date() },
+        payee: { id: 202, bookId: 1, name: "Actual Mar 16", createdAt: "2026-01-01T00:00:00.000Z" },
         splits: [
           {
             id: 9,
@@ -1648,7 +1653,7 @@ describe("TransactionList", () => {
         bookId: 1,
         date: "2026-03-16",
         payeeId: 104,
-        payee: { id: 104, bookId: 1, name: "Projected Mar 16", createdAt: new Date() },
+        payee: { id: 104, bookId: 1, name: "Projected Mar 16", createdAt: "2026-01-01T00:00:00.000Z" },
         isProjected: true,
         splits: [
           {
@@ -1732,8 +1737,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
           {
@@ -1753,8 +1758,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
       isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
         ],
@@ -1809,8 +1814,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
               isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
           {
@@ -1830,8 +1835,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
               isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
         ],
@@ -1885,8 +1890,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
               isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
           {
@@ -1906,8 +1911,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
               isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
           {
@@ -1927,8 +1932,8 @@ describe("TransactionList", () => {
               isInvestmentCash: false,
               icon: null,
               isFavorite: false,
-              createdAt: new Date(),
-              updatedAt: new Date(),
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
             },
           },
         ],
@@ -1967,7 +1972,7 @@ describe("TransactionList", () => {
         splits: [],
         investmentSplits: [],
         payeeId: 7,
-        payee: { id: 7, bookId: 1, name: "Corner Store", createdAt: new Date() },
+        payee: { id: 7, bookId: 1, name: "Corner Store", createdAt: "2026-01-01T00:00:00.000Z" },
       },
     ];
 
@@ -2022,6 +2027,11 @@ describe("TransactionList", () => {
     );
     expect(screen.getAllByTestId("transaction-skeleton-row").length).toBeGreaterThan(0);
     expect(screen.queryByText("No transactions found")).not.toBeInTheDocument();
+    // The empty skeleton table is busy and hidden; a status says what loads.
+    const table = document.querySelector("table")!;
+    expect(table.closest('[aria-busy="true"]')).toHaveAttribute("aria-hidden", "true");
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toBeInTheDocument();
   });
 
   it("keeps the row-actions trigger out of the row height calculation", () => {
@@ -2055,7 +2065,7 @@ describe("TransactionList", () => {
       />
     );
 
-    const trigger = screen.getByLabelText("Transaction actions");
+    const trigger = screen.getByLabelText(/^Actions for /);
     expect(trigger).toHaveClass("opacity-0", "pointer-events-none");
     expect(trigger).toHaveClass("group-hover/row:opacity-100", "focus-visible:opacity-100");
     // A touch screen has no hover, so there the trigger is always shown.
@@ -2255,7 +2265,7 @@ describe("TransactionList", () => {
     // ...but the actions trigger keeps the last column. Reaching for the row
     // menu must never land on the reconcile toggle, which writes on one click.
     expect(cells[cells.length - 1]).toContainElement(
-      screen.getByRole("button", { name: "Transaction actions" })
+      screen.getByRole("button", { name: /^Actions for / })
     );
 
     // Amount carries the amount and nothing else.
@@ -2406,8 +2416,8 @@ describe("TransactionList", () => {
             isInvestmentCash: false,
             icon: null,
             isFavorite: false,
-            createdAt: new Date(),
-            updatedAt: new Date(),
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
           },
         },
         {
@@ -2427,8 +2437,8 @@ describe("TransactionList", () => {
             isInvestmentCash: false,
             icon: null,
             isFavorite: false,
-            createdAt: new Date(),
-            updatedAt: new Date(),
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
           },
         },
       ],
@@ -2448,7 +2458,7 @@ describe("TransactionList", () => {
         />
       );
 
-      const trigger = screen.getByRole("button", { name: "Transaction actions" });
+      const trigger = screen.getByRole("button", { name: /^Actions for / });
       expect(trigger).toBeInTheDocument();
 
       fireEvent.click(trigger);
@@ -2456,6 +2466,71 @@ describe("TransactionList", () => {
       const reconcileItem = screen.getByRole("menuitem", { name: "Reconciled" });
       fireEvent.click(reconcileItem);
       expect(onToggleReconciled).toHaveBeenCalledWith(500, true);
+    });
+
+    it("names each ⋯ trigger after its row", () => {
+      render(
+        <TransactionList
+          transactions={[simpleExpense(), simpleExpense({ id: 501, date: "2024-06-01" })]}
+          accounts={mockAccounts}
+          selectedAccountId={1}
+          onEdit={vi.fn()}
+          onToggleReconciled={vi.fn()}
+        />
+      );
+      const names = screen
+        .getAllByRole("button", { name: /^Actions for / })
+        .map((trigger) => trigger.getAttribute("aria-label"));
+      expect(names).toHaveLength(2);
+      // The payee, the date and the amount: two rows never share a name.
+      expect(new Set(names).size).toBe(2);
+      for (const name of names) expect(name).toMatch(/^Actions for .+, .*\d{4}, .*12\.00$/);
+    });
+
+    it("keeps aria-expanded of the ⋯ trigger in step with the menu", () => {
+      render(
+        <TransactionList
+          transactions={[simpleExpense(), simpleExpense({ id: 501, date: "2024-06-01" })]}
+          accounts={mockAccounts}
+          selectedAccountId={1}
+          onEdit={vi.fn()}
+          onToggleReconciled={vi.fn()}
+        />
+      );
+      const [first, second] = screen.getAllByRole("button", { name: /^Actions for / });
+      expect(first).toHaveAttribute("aria-expanded", "false");
+
+      fireEvent.click(first);
+      expect(screen.getByRole("menu")).toBeInTheDocument();
+      expect(first).toHaveAttribute("aria-expanded", "true");
+
+      // A press on another row's trigger moves the menu without closing it.
+      fireEvent.click(second);
+      expect(first).toHaveAttribute("aria-expanded", "false");
+      expect(second).toHaveAttribute("aria-expanded", "true");
+
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(second).toHaveAttribute("aria-expanded", "false");
+      expect(second).toHaveFocus();
+    });
+
+    it("sets no aria-expanded on the row when Shift+F10 opens the menu", () => {
+      render(
+        <TransactionList
+          transactions={[simpleExpense()]}
+          accounts={mockAccounts}
+          selectedAccountId={1}
+          onEdit={vi.fn()}
+          onToggleReconciled={vi.fn()}
+        />
+      );
+      const row = document.querySelector<HTMLElement>("tbody tr[data-row-id]")!;
+      row.focus();
+      fireEvent.keyDown(row, { key: "F10", shiftKey: true });
+      expect(screen.getByRole("menu")).toBeInTheDocument();
+      expect(row).not.toHaveAttribute("aria-expanded");
+      expect(screen.getByRole("button", { name: /^Actions for / })).toHaveAttribute("aria-expanded", "false");
     });
 
     it("moves between rows with the arrows, edits with Enter, and reconciles with R", () => {
@@ -2587,9 +2662,68 @@ describe("TransactionList", () => {
       // No table on mobile — the card layout is used instead.
       expect(screen.queryByRole("table")).not.toBeInTheDocument();
 
-      fireEvent.click(screen.getByRole("button", { name: "Transaction actions" }));
+      fireEvent.click(screen.getByRole("button", { name: /^Actions for / }));
       fireEvent.click(screen.getByRole("menuitem", { name: "Reconciled" }));
       expect(onToggleReconciled).toHaveBeenCalledWith(500, true);
+    });
+
+    it("shows a bank row's category on the mobile card", () => {
+      isMobileRef.value = true;
+      render(
+        <TransactionList
+          transactions={[simpleExpense()]}
+          accounts={mockAccounts}
+          selectedAccountId={1}
+          onEdit={vi.fn()}
+        />
+      );
+
+      expect(screen.getByTestId("transaction-card-category-500")).toHaveTextContent("Groceries");
+    });
+
+    it("opens a mobile card from the keyboard, through a button named after its row", () => {
+      isMobileRef.value = true;
+      const onEdit = vi.fn();
+      render(
+        <TransactionList
+          transactions={[simpleExpense()]}
+          accounts={mockAccounts}
+          selectedAccountId={1}
+          onEdit={onEdit}
+          onToggleReconciled={vi.fn()}
+          onNavigateToAccount={vi.fn()}
+        />
+      );
+
+      const open = screen.getByRole("button", { name: /^Edit transaction, Unassigned, .*\$12\.00$/ });
+      open.focus();
+      expect(open).toHaveFocus();
+      // A native button: Enter and Space click it.
+      fireEvent.click(open);
+      expect(onEdit).toHaveBeenCalledTimes(1);
+      expect(onEdit.mock.calls[0][0]).toMatchObject({ id: 500 });
+
+      // The controls in the card do not open it.
+      fireEvent.click(screen.getByRole("button", { name: /^Reconciled, / }));
+      fireEvent.click(screen.getByRole("button", { name: /^Actions for / }));
+      expect(onEdit).toHaveBeenCalledTimes(1);
+    });
+
+    it("names the reconciled toggle after its row, and says its state with aria-pressed", () => {
+      render(
+        <TransactionList
+          transactions={[
+            simpleExpense({ payee: { id: 3, bookId: 1, name: "Kroger", createdAt: "2026-01-01T00:00:00.000Z" } }),
+          ]}
+          accounts={mockAccounts}
+          selectedAccountId={1}
+          onEdit={vi.fn()}
+          onToggleReconciled={vi.fn()}
+        />
+      );
+
+      const toggle = screen.getByRole("button", { name: /^Reconciled, Kroger, .*\$12\.00$/ });
+      expect(toggle).toHaveAttribute("aria-pressed", "false");
     });
 
     it("hides the reconcile action when no reconcile handler is provided", () => {
@@ -2603,7 +2737,7 @@ describe("TransactionList", () => {
         />
       );
 
-      fireEvent.click(screen.getByRole("button", { name: "Transaction actions" }));
+      fireEvent.click(screen.getByRole("button", { name: /^Actions for / }));
 
       // Go-to actions remain because navigation is wired...
       expect(screen.getByText("Go to Groceries")).toBeInTheDocument();
@@ -2624,7 +2758,7 @@ describe("TransactionList", () => {
         />
       );
 
-      fireEvent.click(screen.getByRole("button", { name: "Transaction actions" }));
+      fireEvent.click(screen.getByRole("button", { name: /^Actions for / }));
       fireEvent.click(
         screen.getByRole("menuitem", { name: "Move to next business day" })
       );
@@ -2643,7 +2777,7 @@ describe("TransactionList", () => {
         />
       );
 
-      fireEvent.click(screen.getByRole("button", { name: "Transaction actions" }));
+      fireEvent.click(screen.getByRole("button", { name: /^Actions for / }));
 
       // The menu is open (reconcile action present)...
       expect(
@@ -2671,7 +2805,7 @@ describe("TransactionList", () => {
       );
 
       expect(
-        screen.queryByRole("button", { name: "Transaction actions" })
+        screen.queryByRole("button", { name: /^Actions for / })
       ).not.toBeInTheDocument();
 
       fireEvent.contextMenu(screen.getByText("Groceries"));
@@ -2689,7 +2823,7 @@ describe("TransactionList", () => {
         />
       );
 
-      fireEvent.click(screen.getByRole("button", { name: "Transaction actions" }));
+      fireEvent.click(screen.getByRole("button", { name: /^Actions for / }));
 
       expect(
         screen.queryByRole("menuitem", { name: "Move to next business day" })
@@ -2728,7 +2862,7 @@ describe("TransactionList", () => {
         />
       );
 
-      fireEvent.click(screen.getByRole("button", { name: "Transaction actions" }));
+      fireEvent.click(screen.getByRole("button", { name: /^Actions for / }));
 
       expect(screen.getByRole("menu")).toBeInTheDocument();
       expect(screen.getAllByRole("menuitem")).toHaveLength(2);
@@ -2823,8 +2957,8 @@ describe("TransactionList Plaid pending rows", () => {
     isInvestmentCash: false,
     icon: null,
     isFavorite: false,
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
   };
 
   const plaidPendingTransaction: DisplayTransaction = {
@@ -2833,7 +2967,7 @@ describe("TransactionList Plaid pending rows", () => {
     bookId: 1,
     date: "2024-01-30",
     description: "STARBUCKS #1234",
-    payee: { id: -1000000001, bookId: 1, name: "Starbucks", createdAt: new Date() },
+    payee: { id: -1000000001, bookId: 1, name: "Starbucks", createdAt: "2026-01-01T00:00:00.000Z" },
     splits: [
       {
         id: -1000000001,
@@ -2968,7 +3102,7 @@ describe("TransactionList investment register", () => {
     securityType: "stock" as const,
     fetchPrices: true,
     fixedPriceMicros: null,
-    createdAt: new Date(),
+    createdAt: "2026-01-01T00:00:00.000Z",
   };
 
   const plainAccount = (id: number) => {
@@ -3019,6 +3153,7 @@ describe("TransactionList investment register", () => {
         priceMicros: 0,
         feesCents: 0,
         accountId: null,
+        account: null,
         splitNumerator: null,
         splitDenominator: null,
         security,
@@ -3037,7 +3172,7 @@ describe("TransactionList investment register", () => {
       id: 5,
       bookId: 1,
       name: "Transfer",
-      createdAt: new Date(),
+      createdAt: "2026-01-01T00:00:00.000Z",
     },
     splits: [
       {
@@ -3163,7 +3298,7 @@ describe("TransactionList investment register", () => {
       id: -1000000001,
       bookId: 1,
       name: "Starbucks",
-      createdAt: new Date(),
+      createdAt: "2026-01-01T00:00:00.000Z",
     },
     splits: [
       {
@@ -3222,7 +3357,7 @@ describe("TransactionList investment register", () => {
       id: 9,
       bookId: 1,
       name: "A very long payee name that would otherwise run past the activity column",
-      createdAt: new Date(),
+      createdAt: "2026-01-01T00:00:00.000Z",
     };
 
     renderRegister([transfer]);
@@ -3332,7 +3467,7 @@ describe("TransactionList investment register", () => {
       id: 7,
       bookId: 1,
       name: "Schwab",
-      createdAt: new Date(),
+      createdAt: "2026-01-01T00:00:00.000Z",
     };
     reinvestment.investmentSplits.push({
       id: 602,
@@ -3344,6 +3479,7 @@ describe("TransactionList investment register", () => {
       priceMicros: 0,
       feesCents: 0,
       accountId: null,
+      account: null,
       splitNumerator: null,
       splitDenominator: null,
       security,
@@ -3360,6 +3496,24 @@ describe("TransactionList investment register", () => {
     expect(lines).toHaveLength(2);
     expect(lines[0]).not.toHaveTextContent("Schwab");
     expect(lines[1]).toHaveTextContent("Schwab");
+  });
+
+  // The phone card shows the same activity, not "Unassigned" on every trade,
+  // so a buy, a sell and a dividend can be told apart without opening them.
+  it("shows each trade's action and symbol on the mobile card", () => {
+    isMobileRef.value = true;
+    renderRegister([
+      investmentTransaction(1, -202751, { action: "buy", sharesMicros: 66_000_000, priceMicros: 30_720_000 }),
+      investmentTransaction(2, 150000, { action: "sell", sharesMicros: 5_000_000, priceMicros: 30_000_000 }),
+      investmentTransaction(3, 1234, { action: "dividend" }),
+    ]);
+
+    expect(screen.queryByText("Unassigned")).not.toBeInTheDocument();
+    const card = (name: RegExp) => screen.getByRole("button", { name }).parentElement!;
+    expect(card(/^Edit transaction, BUY ACME/)).toHaveTextContent(/BUY\s*ACME/);
+    expect(card(/^Edit transaction, BUY ACME/)).toHaveTextContent("66 sh @ $30.72");
+    expect(card(/^Edit transaction, SELL ACME/)).toHaveTextContent(/SELL\s*ACME/);
+    expect(card(/^Edit transaction, DIV ACME/)).toHaveTextContent(/DIV\s*ACME/);
   });
 
   it("omits an absent payee instead of rendering 'Unassigned' filler", () => {
@@ -3390,6 +3544,7 @@ describe("TransactionList investment register", () => {
       priceMicros: 0,
       feesCents: 0,
       accountId: null,
+      account: null,
       splitNumerator: null,
       splitDenominator: null,
       security,
@@ -3425,8 +3580,8 @@ describe("TransactionList category icons", () => {
       balance: 0,
       hasTransactions: true,
       children: [],
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
     },
     {
       id: 301,
@@ -3442,8 +3597,8 @@ describe("TransactionList category icons", () => {
       balance: 0,
       hasTransactions: true,
       children: [],
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
     },
     {
       id: 302,
@@ -3459,8 +3614,8 @@ describe("TransactionList category icons", () => {
       balance: 0,
       hasTransactions: true,
       children: [],
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
     },
     {
       id: 303,
@@ -3476,8 +3631,8 @@ describe("TransactionList category icons", () => {
       balance: 0,
       hasTransactions: true,
       children: [],
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
     },
     {
       id: 304,
@@ -3493,8 +3648,8 @@ describe("TransactionList category icons", () => {
       balance: 0,
       hasTransactions: true,
       children: [],
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
     },
     {
       id: 305,
@@ -3510,8 +3665,8 @@ describe("TransactionList category icons", () => {
       balance: 0,
       hasTransactions: true,
       children: [],
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
     },
     {
       id: 306,
@@ -3527,8 +3682,8 @@ describe("TransactionList category icons", () => {
       balance: 0,
       hasTransactions: true,
       children: [],
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
     },
   ];
 
@@ -3691,8 +3846,8 @@ describe("date-state row emphasis", () => {
     isInvestmentCash: false,
     icon: null,
     isFavorite: false,
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
   });
 
   const dateStateRow = (

@@ -5,6 +5,8 @@ import { BookChangesProvider } from "@/components/BookChangesProvider";
 import { ToastProvider } from "@/components/ui/ToastProvider";
 import { FakeWebSocket } from "@/tests/helpers/web-socket";
 import { stubResizeObserver } from "@/tests/helpers/resize-observer";
+import { apiInvestmentSplit, apiSecurityDetail, apiSecurityPricePage, apiSecuritySplitPage, apiTransaction } from "@/tests/helpers/api-fixtures";
+import type { SecurityDetailSecurity, SecurityPrice, SecuritySplit } from "@/types/openapi";
 
 vi.mock("@/lib/navigation", async () =>
   (await import("@/tests/helpers/navigation")).mockNavigation({
@@ -20,7 +22,7 @@ vi.mock("@/components/BookRoleProvider", () => ({
   useBookRole: () => bookRoleValue,
 }));
 
-const security = {
+const security: SecurityDetailSecurity = {
   id: 4,
   bookId: 1,
   name: "Vanguard Total Stock Market",
@@ -35,7 +37,7 @@ const security = {
 
 // One stock split and one price entry: the two kinds of row that open an
 // edit form for a user who can write.
-const stockSplit = {
+const stockSplit: SecuritySplit = {
   id: 90,
   transactionId: 900,
   transactionDate: "2024-02-15",
@@ -50,13 +52,30 @@ const stockSplit = {
   splitDenominator: 1,
 };
 
-const priceEntry = { priceDate: "2024-03-01", priceMicros: 250_000_000, source: "manual" };
+// The transaction of that stock split, as the editor reads it when it opens.
+// Another member has since changed its description and ratio.
+const UPDATED_AT = "2024-02-16T10:00:00.000Z";
+// A test changes these to stand for another member's edit.
+let splitDescription = "VTI split (latest)";
+let splitUpdatedAt = UPDATED_AT;
+const splitTransaction = () =>
+  apiTransaction({
+    id: 900,
+    date: "2024-02-15",
+    description: splitDescription,
+    updatedAt: splitUpdatedAt,
+    investmentSplits: [
+      apiInvestmentSplit({ id: 90, transactionId: 900, action: "split", sharesMicros: 0, priceMicros: 0, splitNumerator: 3, splitDenominator: 1 }),
+    ],
+  });
+
+const priceEntry: SecurityPrice = { priceDate: "2024-03-01", priceMicros: 250_000_000, source: "manual" };
 
 const CHART_PREFIX = "/api/b/1/securities/4/prices?limit=5000";
 
 // The price table pages by 50. The price chart asks for up to 5000 rows.
-let chartPrices: unknown[] = [priceEntry];
-let detailSecurity: Record<string, unknown> = security;
+let chartPrices: SecurityPrice[] = [priceEntry];
+let detailSecurity: SecurityDetailSecurity = security;
 
 function chartUrls() {
   return vi.mocked(fetch).mock.calls.map(([input]) => String(input)).filter((url) => url.startsWith(CHART_PREFIX));
@@ -68,19 +87,22 @@ function stubFetch() {
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url === "/api/b/1/securities/4/detail") {
-        return { ok: true, json: async () => ({ security: detailSecurity, positionsByAccount: [] }) } as Response;
+        return { ok: true, json: async () => apiSecurityDetail({ security: detailSecurity }) } as Response;
       }
       if (url.startsWith(CHART_PREFIX)) {
-        return { ok: true, json: async () => ({ prices: chartPrices, totalCount: chartPrices.length }) } as Response;
+        return { ok: true, json: async () => apiSecurityPricePage({ prices: chartPrices }) } as Response;
       }
       if (init?.method === "PUT" && url === "/api/b/1/securities/4/prices/2024-03-01") {
         return { ok: true, json: async () => ({ success: true }) } as Response;
       }
       if (url.startsWith("/api/b/1/securities/4/prices?")) {
-        return { ok: true, json: async () => ({ prices: [priceEntry], totalCount: 1 }) } as Response;
+        return { ok: true, json: async () => apiSecurityPricePage({ prices: [priceEntry] }) } as Response;
       }
       if (url.startsWith("/api/b/1/securities/4/splits?")) {
-        return { ok: true, json: async () => ({ splits: [stockSplit], totalCount: 1 }) } as Response;
+        return { ok: true, json: async () => apiSecuritySplitPage({ splits: [stockSplit] }) } as Response;
+      }
+      if (url === "/api/b/1/transactions/900" && (init?.method ?? "GET") === "GET") {
+        return { ok: true, json: async () => splitTransaction() } as Response;
       }
       if (url === "/api/b/1/securities/4/lots") {
         return { ok: true, json: async () => [] } as Response;
@@ -154,8 +176,125 @@ describe("SecurityDetailPage row access", () => {
   });
 });
 
+// The editor sends the updatedAt of the transaction it read, so a stock split
+// that another member changed is refused (409), not overwritten.
+describe("SecurityDetailPage stock split editor", () => {
+  let writes: Array<{ method: string; url: string; body: unknown }>;
+  let writeStatus: number;
+
+  beforeEach(() => {
+    stubResizeObserver(600);
+    writes = [];
+    writeStatus = 200;
+    stubFetch();
+    const base = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.startsWith("/api/b/1/transactions/900")) {
+        const method = init?.method ?? "GET";
+        if (method === "GET") return base(input, init);
+        writes.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : null });
+        if (writeStatus === 409) {
+          return { ok: false, status: 409, json: async () => ({ error: "conflict" }) } as Response;
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => (method === "PUT" ? splitTransaction() : { success: true }),
+        } as Response;
+      }
+      return base(input, init);
+    });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    splitDescription = "VTI split (latest)";
+    splitUpdatedAt = UPDATED_AT;
+  });
+
+  async function openEditor() {
+    render(
+      <ToastProvider>
+        <SecurityDetailPage />
+      </ToastProvider>
+    );
+    await screen.findByRole("heading", { name: "Vanguard Total Stock Market" });
+    const splitRow = screen.getByText("2-for-1").closest("tr")!;
+    fireEvent.click(within(splitRow).getByRole("button", { name: /^Edit stock split of / }));
+    await screen.findByDisplayValue("VTI split (latest)");
+  }
+
+  it("fills the form from the transaction it read, and sends its updatedAt with a save", async () => {
+    await openEditor();
+    expect(screen.getByDisplayValue("3")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Save|Update/ }));
+
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0].method).toBe("PUT");
+    expect(writes[0].body).toMatchObject({ expectedUpdatedAt: UPDATED_AT, description: "VTI split (latest)" });
+  });
+
+  it("sends its updatedAt with a delete", async () => {
+    await openEditor();
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete Stock Split" }));
+
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0].method).toBe("DELETE");
+    expect(new URL(writes[0].url, "http://x").searchParams.get("expectedUpdatedAt")).toBe(UPDATED_AT);
+  });
+
+  it("reads the split again when the editor opens again, and shows no old values meanwhile", async () => {
+    await openEditor();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Edit Stock Split" })).not.toBeInTheDocument());
+
+    // Another member changes the split. The next read waits for the test.
+    splitDescription = "VTI split (newest)";
+    splitUpdatedAt = "2024-02-17T09:00:00.000Z";
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const current = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input) === "/api/b/1/transactions/900" && (init?.method ?? "GET") === "GET") await held;
+      return current(input, init);
+    });
+
+    const splitRow = screen.getByText("2-for-1").closest("tr")!;
+    fireEvent.click(within(splitRow).getByRole("button", { name: /^Edit stock split of / }));
+    expect(await screen.findByText("Loading stock split…")).toBeInTheDocument();
+    expect(screen.queryByDisplayValue("VTI split (latest)")).not.toBeInTheDocument();
+
+    await act(async () => { release(); });
+    await screen.findByDisplayValue("VTI split (newest)");
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0].body).toMatchObject({
+      expectedUpdatedAt: "2024-02-17T09:00:00.000Z",
+      description: "VTI split (newest)",
+    });
+  });
+
+  it("closes the editor and says so when another member changed the split", async () => {
+    writeStatus = 409;
+    await openEditor();
+    const splitLoads = () =>
+      vi.mocked(fetch).mock.calls.filter(([input]) => String(input).startsWith("/api/b/1/securities/4/splits?")).length;
+    const before = splitLoads();
+
+    fireEvent.click(screen.getByRole("button", { name: /Save|Update/ }));
+
+    expect(await screen.findByText("Another user changed this transaction. Showing the latest version.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Edit Stock Split" })).not.toBeInTheDocument());
+    await waitFor(() => expect(splitLoads()).toBe(before + 1));
+  });
+});
+
 describe("SecurityDetailPage price chart", () => {
-  const twoPrices = [
+  const twoPrices: SecurityPrice[] = [
     { priceDate: "2026-03-01", priceMicros: 12_000_000, source: null },
     { priceDate: "2026-02-01", priceMicros: 10_000_000, source: null },
   ];
@@ -233,8 +372,8 @@ describe("SecurityDetailPage price chart", () => {
 describe("SecurityDetailPage live updates", () => {
   // BookChangesProvider holds socket hints for 100 ms, then sends one change.
   const AFTER_BATCH_MS = 150;
-  const newPrice = { priceDate: "2024-03-08", priceMicros: 260_000_000, source: "Yahoo Finance" };
-  const buy = {
+  const newPrice: SecurityPrice = { priceDate: "2024-03-08", priceMicros: 260_000_000, source: "Yahoo Finance" };
+  const buy: SecuritySplit = {
     id: 91,
     transactionId: 901,
     transactionDate: "2024-03-05",
@@ -248,8 +387,8 @@ describe("SecurityDetailPage live updates", () => {
     splitNumerator: null,
     splitDenominator: null,
   };
-  let prices: unknown[] = [priceEntry];
-  let splitRows: unknown[] = [stockSplit];
+  let prices: SecurityPrice[] = [priceEntry];
+  let splitRows: SecuritySplit[] = [stockSplit];
   let deleted = false;
 
   const calls = (prefix: string) =>
@@ -273,13 +412,13 @@ describe("SecurityDetailPage live updates", () => {
       const url = typeof input === "string" ? input : input.toString();
       if (deleted) return notFound;
       if (url === "/api/b/1/securities/4/detail") {
-        return { ok: true, json: async () => ({ security, positionsByAccount: [] }) } as Response;
+        return { ok: true, json: async () => apiSecurityDetail({ security }) } as Response;
       }
       if (url.startsWith("/api/b/1/securities/4/prices?")) {
-        return { ok: true, json: async () => ({ prices, totalCount: prices.length }) } as Response;
+        return { ok: true, json: async () => apiSecurityPricePage({ prices }) } as Response;
       }
       if (url.startsWith("/api/b/1/securities/4/splits?")) {
-        return { ok: true, json: async () => ({ splits: splitRows, totalCount: splitRows.length }) } as Response;
+        return { ok: true, json: async () => apiSecuritySplitPage({ splits: splitRows }) } as Response;
       }
       if (url === "/api/b/1/securities/4/lots") {
         return { ok: true, json: async () => [] } as Response;
@@ -391,16 +530,16 @@ it("ends the first load when a part other than the header fails", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url === "/api/b/1/securities/4/detail") {
-        return { ok: true, json: async () => ({ security, positionsByAccount: [] }) } as Response;
+        return { ok: true, json: async () => apiSecurityDetail({ security }) } as Response;
       }
       if (url.startsWith("/api/b/1/securities/4/prices?limit=50&")) {
         return { ok: false, status: 500, json: async () => ({ error: "boom" }) } as Response;
       }
       if (url.startsWith("/api/b/1/securities/4/prices?")) {
-        return { ok: true, json: async () => ({ prices: [], totalCount: 0 }) } as Response;
+        return { ok: true, json: async () => apiSecurityPricePage() } as Response;
       }
       if (url.startsWith("/api/b/1/securities/4/splits?")) {
-        return { ok: true, json: async () => ({ splits: [], totalCount: 0 }) } as Response;
+        return { ok: true, json: async () => apiSecuritySplitPage() } as Response;
       }
       return { ok: true, json: async () => [] } as Response;
     }));
@@ -412,8 +551,8 @@ it("ends the first load when a part other than the header fails", async () => {
   it("does not let a load more cancel a live reload of the price list", async () => {
     // 51 prices: the table shows 50, and a load more gets the last one.
     const day = (n: number) => `2024-0${1 + Math.floor(n / 28)}-${String(1 + (n % 28)).padStart(2, "0")}`;
-    const older = Array.from({ length: 51 }, (_, n) => ({ priceDate: day(50 - n), priceMicros: 1_000_000, source: "manual" }));
-    let rows: unknown[] = older;
+    const older: SecurityPrice[] = Array.from({ length: 51 }, (_, n) => ({ priceDate: day(50 - n), priceMicros: 1_000_000, source: "manual" }));
+    let rows: SecurityPrice[] = older;
     let hold: Promise<void> | null = null;
     let release = () => {};
     let observed: IntersectionObserverCallback | null = null;
@@ -428,10 +567,10 @@ it("ends the first load when a part other than the header fails", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url === "/api/b/1/securities/4/detail") {
-        return { ok: true, json: async () => ({ security, positionsByAccount: [] }) } as Response;
+        return { ok: true, json: async () => apiSecurityDetail({ security }) } as Response;
       }
       if (url.startsWith(CHART_PREFIX)) {
-        return { ok: true, json: async () => ({ prices: [], totalCount: 0 }) } as Response;
+        return { ok: true, json: async () => apiSecurityPricePage() } as Response;
       }
       if (url.startsWith("/api/b/1/securities/4/prices?")) {
         const params = new URL(url, "http://localhost").searchParams;
@@ -439,10 +578,14 @@ it("ends the first load when a part other than the header fails", async () => {
         const limit = Number(params.get("limit"));
         const captured = rows;
         if (offset === 0 && hold) await hold;
-        return { ok: true, json: async () => ({ prices: captured.slice(offset, offset + limit), totalCount: captured.length }) } as Response;
+        return { ok: true, json: async () => apiSecurityPricePage({
+          prices: captured.slice(offset, offset + limit),
+          totalCount: captured.length,
+          hasMore: offset + limit < captured.length,
+        }) } as Response;
       }
       if (url.startsWith("/api/b/1/securities/4/splits?")) {
-        return { ok: true, json: async () => ({ splits: [], totalCount: 0 }) } as Response;
+        return { ok: true, json: async () => apiSecuritySplitPage() } as Response;
       }
       return { ok: true, json: async () => [] } as Response;
     }));

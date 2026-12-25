@@ -48,7 +48,7 @@ const CHUNK_BYTES: usize = 512 * 1024;
 /// load, each person signs in again and each MCP client connects again.
 /// The API keys, the OAuth grants and the Plaid tokens (encrypted) stay: the
 /// household's connections need them.
-const SKIPPED: [&str; 7] = [
+const SKIPPED: [&str; 8] = [
     "schema_migrations",
     "_sqlx_migrations",
     "sessions",
@@ -58,6 +58,9 @@ const SKIPPED: [&str; 7] = [
     // The stored answers of POST requests for a day, keyed by a digest of
     // the credential (rust-api/server/src/idempotency.rs).
     "idempotency_keys",
+    // The state of a passkey ceremony, good for 5 minutes
+    // (rust-api/server/src/routes/passkeys.rs). The passkeys stay.
+    "passkey_challenges",
 ];
 
 const SEQUENCE: &str = "sqlite_sequence";
@@ -175,15 +178,75 @@ pub fn dump(sql: &impl Sql) -> Result<Json, DumpError> {
 /// a time: a Durable Object has 128 MB for all of its memory, and a tree of
 /// JSON values takes several times the size of its text. Run it in a read
 /// transaction, so that every table comes from one snapshot.
+///
+/// The buffer has the exact size, from a first pass that only counts
+/// ([`dump_len`]): a buffer that grows by doubling holds its old and its new
+/// copy while it moves, and can end with twice the room that it needs.
 pub fn dump_json(sql: &impl Sql) -> Result<Vec<u8>, DumpError> {
+    let mut out = Vec::with_capacity(dump_len(sql)?);
+    dump_into(sql, &mut out)?;
+    Ok(out)
+}
+
+/// The size in bytes of the text of [`dump_json`], written nowhere. Read it
+/// in the transaction of the dump that it sizes.
+pub fn dump_len(sql: &impl Sql) -> Result<usize, DumpError> {
+    let mut sink = Sink { out: None, len: 0 };
+    write_dump(sql, &mut sink)?;
+    Ok(sink.len)
+}
+
+/// Appends the text of [`dump_json`] to `out`, for a caller that gives the
+/// buffer its room: the export of a Durable Object, which also needs the
+/// room of the encryption.
+pub fn dump_into(sql: &impl Sql, out: &mut Vec<u8>) -> Result<(), DumpError> {
+    write_dump(
+        sql,
+        &mut Sink {
+            out: Some(out),
+            len: 0,
+        },
+    )
+}
+
+/// Where [`write_dump`] writes: a buffer, or only a count.
+struct Sink<'a> {
+    out: Option<&'a mut Vec<u8>>,
+    len: usize,
+}
+
+impl Sink<'_> {
+    fn extend_from_slice(&mut self, bytes: &[u8]) {
+        self.len += bytes.len();
+        if let Some(out) = self.out.as_mut() {
+            out.extend_from_slice(bytes);
+        }
+    }
+
+    fn push(&mut self, byte: u8) {
+        self.extend_from_slice(&[byte]);
+    }
+}
+
+impl std::io::Write for Sink<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn write_dump(sql: &impl Sql, out: &mut Sink) -> Result<(), DumpError> {
     let migrations: Vec<(i64, Vec<u8>)> = sql.query(
         "SELECT version, checksum FROM schema_migrations ORDER BY version",
         &[],
     )?;
-    let mut out = Vec::new();
     out.extend_from_slice(format!("{{\"format\":{FORMAT},\"migrations\":").as_bytes());
     write_value(
-        &mut out,
+        out,
         &migrations
             .iter()
             .map(|(version, checksum)| json!({"version": version, "checksum": hex(checksum)}))
@@ -207,9 +270,9 @@ pub fn dump_json(sql: &impl Sql) -> Result<Vec<u8>, DumpError> {
             out.push(b',');
         }
         out.extend_from_slice(b"{\"name\":");
-        write_value(&mut out, table);
+        write_value(out, table);
         out.extend_from_slice(b",\"columns\":");
-        write_value(&mut out, &columns);
+        write_value(out, &columns);
         out.extend_from_slice(b",\"rows\":[");
         let mut first = true;
         let mut failed = None;
@@ -239,7 +302,7 @@ pub fn dump_json(sql: &impl Sql) -> Result<Vec<u8>, DumpError> {
                     out.push(b',');
                 }
                 first = false;
-                write_value(&mut out, &values);
+                write_value(out, &values);
                 Ok(ControlFlow::Continue(()))
             },
         )?;
@@ -249,12 +312,12 @@ pub fn dump_json(sql: &impl Sql) -> Result<Vec<u8>, DumpError> {
         out.extend_from_slice(b"]}");
     }
     out.extend_from_slice(b"]}");
-    Ok(out)
+    Ok(())
 }
 
 /// Appends `value` as JSON. Writing into a `Vec` does not fail, and these
 /// values are strings, numbers and arrays of them.
-fn write_value(out: &mut Vec<u8>, value: &impl serde::Serialize) {
+fn write_value(out: &mut Sink, value: &impl serde::Serialize) {
     serde_json::to_writer(out, value).expect("a JSON value writes into memory");
 }
 
@@ -601,6 +664,9 @@ fn load_in_chunks(
     migrate_with(database, migrations)?;
     let loaded = database.transaction(|tx| load_rows(tx, &tables, chunk_bytes))?;
     crate::migrate(database)?;
+    // A dump holds no `sqlite_stat1`: give the planner its statistics now,
+    // not at the first prune job.
+    crate::statistics::refresh(database)?;
     Ok(loaded)
 }
 
@@ -766,6 +832,7 @@ mod tests {
             "oauth_codes",
             "oauth_tokens",
             "plaid_link_sessions",
+            "passkey_challenges",
         ] {
             assert!(!names.contains(&left_out), "{left_out}");
         }
@@ -894,6 +961,18 @@ mod tests {
     }
 
     #[test]
+    fn the_dump_has_a_buffer_of_its_exact_size() {
+        let source = seeded();
+        let text = dump_json(source.database()).unwrap();
+        assert_eq!(dump_len(source.database()).unwrap(), text.len());
+        // One allocation: the buffer never grew.
+        assert_eq!(text.capacity(), text.len());
+        let mut out = b"prefix".to_vec();
+        dump_into(source.database(), &mut out).unwrap();
+        assert_eq!(&out[6..], &text[..]);
+    }
+
+    #[test]
     fn a_value_with_no_json_form_stops_the_dump() {
         let file = crate::testing::TempDatabase::new();
         file.database()
@@ -1018,6 +1097,10 @@ mod tests {
         let (target, path) = empty_file();
         let loaded = load(&target, &first.to_string()).unwrap();
         assert!(loaded.rows > 1_000, "{loaded:?}");
+        let statistics: i64 = target
+            .query_row("SELECT COUNT(*) FROM sqlite_stat1", &[])
+            .unwrap();
+        assert!(statistics > 0, "a dump holds no sqlite_stat1");
         let mut second = target.read_transaction(|tx| dump(tx)).unwrap();
 
         // The load adds one floor marker above the dump's newest change.
@@ -1105,8 +1188,11 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .retain(|migration| migration["version"].as_i64().unwrap() < 16);
+        // Migrations 28 and 29 made `weekly_review_notes` and `passkeys`.
         first["tables"].as_array_mut().unwrap().retain(|table| {
-            table["name"] != "rate_limits" && table["name"] != "weekly_review_notes"
+            table["name"] != "rate_limits"
+                && table["name"] != "weekly_review_notes"
+                && table["name"] != "passkeys"
         });
         // Migration 18 added `job_slots.attempts`, the last column. The
         // older dump does not have it.
@@ -1164,6 +1250,10 @@ mod tests {
             ("plaid_accounts", &["backfill_pending"][..]),
             // Migration 28 added the stale notes of a weekly review.
             ("weekly_reviews", &["stale_notes"][..]),
+            // Migration 31 added the price prompt of a security.
+            ("securities", &["prompt_prices"][..]),
+            // Migration 32 added the owner label of an account.
+            ("accounts", &["owner"][..]),
         ] {
             let table = first["tables"]
                 .as_array_mut()

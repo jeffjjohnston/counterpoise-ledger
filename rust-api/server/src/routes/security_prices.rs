@@ -12,7 +12,7 @@ use crate::{
     error::{ApiError, ApiResult, error, error_owned, internal_error},
     platform,
     state::AppState,
-    validation::{first_query_values, parse_int_prefix, parse_json_body, query_date_param},
+    validation::{first_query_values, parse_json_body, query_date_param},
 };
 use axum::{
     Json,
@@ -155,7 +155,7 @@ pub(crate) async fn price_history(
     fn failed(cause: impl std::fmt::Display) -> ApiError {
         internal_error(cause, FAILURE)
     }
-    let security_id = security_path_id(&raw_id, FAILURE)?;
+    let security_id = security_path_id(&raw_id)?;
     find_security(&*state.database, book.book_id(), security_id, FAILURE)?;
     let params = first_query_values(raw_query.as_deref());
     // The price chart asks for up to 5000 rows. The price list pages by 50.
@@ -225,16 +225,13 @@ pub(crate) async fn update_price(
     }
     // Node checks the ID for NaN, then reads and validates the body. An ID
     // outside the int4 range fails later, at the database.
-    let security_id =
-        parse_int_prefix(&raw_id).ok_or_else(|| bad_request("Invalid security id"))?;
-    let input: PutSecurityPriceBody = typed_body(&parse_json_body(&body, FAILURE)?)?;
+    let security_id = security_path_id(&raw_id)?;
+    let input: PutSecurityPriceBody = typed_body(&parse_json_body(&body)?)?;
     let input = PriceUpdate {
         price_date: input.price_date.into_string(),
         price_micros: input.price_micros.get(),
         source: input.source.and_then(TextOrNull::into_option),
     };
-    let security_id = i32::try_from(security_id)
-        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, FAILURE))?;
     find_security(&*state.database, book.book_id(), security_id, FAILURE)?;
 
     let entry_exists = |date: &str| {
@@ -309,7 +306,7 @@ pub(crate) async fn delete_price(
     const FAILURE: &str = "Failed to delete security price";
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
-    let security_id = security_path_id(&raw_id, FAILURE)?;
+    let security_id = security_path_id(&raw_id)?;
     find_security(&*state.database, book.book_id(), security_id, FAILURE)?;
     let deleted = state
         .database
@@ -346,13 +343,14 @@ pub(crate) async fn prices_due(
     fn failed(cause: impl std::fmt::Display) -> ApiError {
         internal_error(cause, FAILURE)
     }
-    // A fixed-price security is never prompted for, so it is not in this
-    // population at all.
+    // A fixed-price security is never prompted for, and neither is one with
+    // the prompt turned off, so they are not in this population at all.
     let manual: HashSet<i64> = state
         .database
         .query::<i32>(
             "SELECT id FROM securities
-         WHERE book_id = ?1 AND fetch_prices = false AND fixed_price_micros IS NULL",
+         WHERE book_id = ?1 AND fetch_prices = false AND fixed_price_micros IS NULL
+           AND prompt_prices = true",
             &params![book.book_id()],
         )
         .map_err(failed)?
@@ -516,7 +514,7 @@ pub(crate) async fn bulk_prices(
     fn failed(cause: impl std::fmt::Display) -> ApiError {
         internal_error(cause, FAILURE)
     }
-    let body: BulkUpdatePricesBody = typed_body(&parse_json_body(&body, FAILURE)?)?;
+    let body: BulkUpdatePricesBody = typed_body(&parse_json_body(&body)?)?;
     let written = set_prices(&state.database, &access, &body.price_updates.0)
         .map_err(|cause| match cause {
             SetPricesError::Invalid(message) => bad_request(message),
@@ -554,7 +552,7 @@ pub(crate) async fn tiingo_prices(
     if !state.tiingo.is_configured() {
         return Err(not_configured(crate::tiingo::NotConfigured));
     }
-    let body: FetchTiingoPricesBody = typed_body(&parse_json_body(&body, FAILURE)?)?;
+    let body: FetchTiingoPricesBody = typed_body(&parse_json_body(&body)?)?;
     // The MCP tool takes symbols of any type, so the fetch reads JSON values.
     let symbols: Vec<Value> = body
         .symbols

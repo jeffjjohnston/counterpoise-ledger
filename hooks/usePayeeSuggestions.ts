@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { apiGet } from "@/lib/api-client";
+import type { ResponseOf } from "@/types/openapi";
 
 export type PayeeSuggestion = { id: number; name: string };
 
@@ -41,7 +42,7 @@ export function usePayeeSearch(
     }
     const controller = new AbortController();
     const timeout = setTimeout(() => {
-      apiGet<unknown>(`/api/b/${bookId}/payees?search=${encodeURIComponent(query)}&limit=8`, {
+      apiGet<ResponseOf<"listPayees">>(`/api/b/${bookId}/payees?search=${encodeURIComponent(query)}&limit=8`, {
         signal: controller.signal,
       })
         .then((data) =>

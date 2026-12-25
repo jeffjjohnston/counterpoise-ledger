@@ -104,6 +104,16 @@ Every screenshot below is the sample data you get from **Add demo book** — no 
 - npm
 - Rust with `cargo` and the `wasm32-unknown-unknown` target. `npm run dev`
   builds the core crate to WASM, and the server and `npm run db:seed` are Rust
+  - with rustup: `rustup target add wasm32-unknown-unknown`
+  - with Homebrew's `rust`: `brew install rust-wasm lld`
+- `wasm-bindgen` at exactly the version that the core pins, 0.2.130:
+  `cargo install wasm-bindgen-cli --version 0.2.130 --locked`
+- `wasm-opt` from Binaryen: `brew install binaryen`, or your distribution's
+  `binaryen` package
+
+`npm run dev`, `npm test` and `npm run build` check these tools first, and
+name the install command of any that is missing.
+[guides/testing.md](guides/testing.md) has the details of the WASM build.
 - Docker, for a production deployment only. Development needs no Docker
 
 ## Installation
@@ -142,9 +152,16 @@ migrations when it first starts.
    Vite serves the client on port 3000. It sends every `/api` request to the
    API server on `127.0.0.1:4000` (set `RUST_API_URL` to use a different address):
 ```bash
-cargo run --manifest-path rust-api/Cargo.toml -p counterpoise-rust-api
+npm run dev:api
 npm run dev
 ```
+
+`npm run dev:api` (`scripts/dev-api.sh`) runs the API server with the
+settings of `.env.local`, if the file exists: copy `.env.example` to
+`.env.local` and fill in the keys of the features you want (Plaid, Tiingo,
+the weekly review). A variable set in the shell wins over the file. The
+server itself reads only its process environment, so a plain `cargo run` of
+it does not see `.env.local`.
 
 Set `DATABASE_PATH` to use a database file other than `data/counterpoise.db`.
 
@@ -678,8 +695,8 @@ closed to new signups on 15 April 2026.)
 
 Use the **Sandbox** secret in `.env.local` and the **Production** secret in
 `.env.production.local`. `.env.example` explains why that separation is not
-optional: a production secret in `.env.local` means `npm run dev` reaches real
-banks and bills real API requests, and the separate development database does
+optional: a production secret in `.env.local` means the development API
+server (`npm run dev:api`) reaches real banks and bills real API requests, and the separate development database does
 nothing to prevent it — it bounds writes, not outbound calls.
 
 ### 2. Connect a bank
@@ -828,7 +845,8 @@ npm run db:seed      # Delete and recreate the dev database with sample data
 npm run db:seed -- --book-id 2  # Seed sample data into an existing book
 npm run db:seed -- --dataset single --today 2025-12-31  # Pick the dataset and pin the end date
 npm run db:rebuild-lots  # Regenerate investment lots from splits
-npm run mcp:dev      # Start the MCP server over stdio (Rust; needs COUNTERPOISE_API_KEY)
+npm run dev:api      # Start the API server with the settings of .env.local
+npm run mcp:dev      # Start the MCP server over stdio, with .env.local (needs COUNTERPOISE_API_KEY)
 npm run plaid:link   # Fallback: mint a Plaid access token for one bank in a terminal (sandbox)
 sqlite3 data/counterpoise.db  # Open the dev database in the SQLite shell
 ```

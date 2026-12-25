@@ -4,6 +4,7 @@ import AccountsPage from "@/app/b/[bookId]/accounts/page";
 import { BookChangesProvider } from "@/components/BookChangesProvider";
 import { ToastProvider } from "@/components/ui/ToastProvider";
 import { FakeWebSocket } from "@/tests/helpers/web-socket";
+import { apiAccount } from "@/tests/helpers/api-fixtures";
 
 vi.mock("@/lib/navigation", async () =>
   (await import("@/tests/helpers/navigation")).mockNavigation({
@@ -25,12 +26,21 @@ vi.mock("@/components/BookRoleProvider", () => ({
 vi.mock("@/components/accounts/AccountForm", () => ({
   AccountForm: ({
     onSubmit,
+    onDelete,
   }: {
     onSubmit: (data: { name: string; type: string }) => void;
+    onDelete?: () => void;
   }) => (
-    <button type="button" onClick={() => onSubmit({ name: "Checking", type: "asset" })}>
-      submit account form
-    </button>
+    <>
+      <button type="button" onClick={() => onSubmit({ name: "Checking", type: "asset" })}>
+        submit account form
+      </button>
+      {onDelete && (
+        <button type="button" onClick={onDelete}>
+          delete from account form
+        </button>
+      )}
+    </>
   ),
 }));
 
@@ -56,7 +66,7 @@ vi.mock("@/components/ui/Button", () => ({
 }));
 
 const accountsPayload = [
-  {
+  apiAccount({
     id: 1,
     name: "Fidelity 401(k)",
     type: "asset",
@@ -66,8 +76,8 @@ const accountsPayload = [
     icon: null,
     isActive: true,
     balance: 50000,
-  },
-  {
+  }),
+  apiAccount({
     id: 2,
     name: "Fidelity Cash",
     type: "asset",
@@ -77,8 +87,8 @@ const accountsPayload = [
     icon: null,
     isActive: true,
     balance: 1000,
-  },
-  {
+  }),
+  apiAccount({
     id: 3,
     name: "Checking",
     type: "asset",
@@ -88,7 +98,7 @@ const accountsPayload = [
     icon: null,
     isActive: true,
     balance: 250000,
-  },
+  }),
 ];
 
 describe("AccountsPage", () => {
@@ -163,7 +173,7 @@ describe("AccountsPage", () => {
           ok: true,
           json: async () => [
             ...accountsPayload,
-            {
+            apiAccount({
               id: 4,
               name: "Salary",
               type: "income",
@@ -173,7 +183,7 @@ describe("AccountsPage", () => {
               icon: null,
               isActive: true,
               balance: -700000,
-            },
+            }),
           ],
         } as Response;
       }
@@ -205,7 +215,7 @@ describe("AccountsPage", () => {
           ok: true,
           json: async () => [
             ...accountsPayload,
-            {
+            apiAccount({
               id: 4,
               name: "Auto",
               type: "expense",
@@ -215,7 +225,7 @@ describe("AccountsPage", () => {
               icon: "🚗",
               isActive: true,
               balance: 50000,
-            },
+            }),
           ],
         } as Response;
       }
@@ -252,7 +262,7 @@ describe("AccountsPage", () => {
             ...accountsPayload.map((account) =>
               account.id === 3 ? { ...account, icon: "🏦" } : account
             ),
-            {
+            apiAccount({
               id: 4,
               name: "Auto",
               type: "expense",
@@ -262,7 +272,7 @@ describe("AccountsPage", () => {
               icon: "🚗",
               isActive: true,
               balance: 50000,
-            },
+            }),
           ],
         } as Response;
       }
@@ -290,7 +300,7 @@ describe("AccountsPage", () => {
   describe("account search", () => {
     const searchPayload = [
       ...accountsPayload,
-      {
+      apiAccount({
         id: 4,
         name: "Auto",
         type: "expense",
@@ -300,8 +310,8 @@ describe("AccountsPage", () => {
         icon: null,
         isActive: true,
         balance: 0,
-      },
-      {
+      }),
+      apiAccount({
         id: 5,
         name: "Auto:Fuel",
         type: "expense",
@@ -311,8 +321,8 @@ describe("AccountsPage", () => {
         icon: null,
         isActive: true,
         balance: 4000,
-      },
-      {
+      }),
+      apiAccount({
         id: 6,
         name: "Auto:Insurance",
         type: "expense",
@@ -322,10 +332,10 @@ describe("AccountsPage", () => {
         icon: null,
         isActive: true,
         balance: 9000,
-      },
+      }),
       // A child name does not always contain the parent name: the API
       // accepts it, and a rename of the parent changes only that row.
-      {
+      apiAccount({
         id: 7,
         name: "Car",
         type: "expense",
@@ -335,8 +345,8 @@ describe("AccountsPage", () => {
         icon: null,
         isActive: true,
         balance: 0,
-      },
-      {
+      }),
+      apiAccount({
         id: 8,
         name: "Tolls",
         type: "expense",
@@ -346,7 +356,7 @@ describe("AccountsPage", () => {
         icon: null,
         isActive: true,
         balance: 1500,
-      },
+      }),
     ];
 
     const renderWithAccounts = async () => {
@@ -437,6 +447,71 @@ describe("AccountsPage", () => {
 
       expect(screen.getByText("No accounts match your search.")).toBeInTheDocument();
       expect(screen.queryByText("No accounts yet")).not.toBeInTheDocument();
+    });
+  });
+
+  // On a phone the row's Delete button and the old Show Inactive toggle were
+  // hidden (lg and sm up), so an inactive account could not be reached and
+  // an empty account could not be deleted.
+  describe("at a phone width", () => {
+    const phoneAccounts = [
+      apiAccount({ id: 7, name: "Old Savings", type: "asset", subtype: "bank", isActive: false }),
+      apiAccount({ id: 8, name: "Used Checking", type: "asset", subtype: "bank", hasTransactions: true }),
+    ];
+
+    function stubPhoneFetch() {
+      const deletes: string[] = [];
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (init?.method === "DELETE") {
+          deletes.push(url);
+          return { ok: true, status: 200, json: async () => ({ success: true }) } as Response;
+        }
+        if (url.startsWith("/api/b/1/accounts")) {
+          return { ok: true, status: 200, json: async () => phoneAccounts } as Response;
+        }
+        if (url.startsWith("/api/b/1/investments/account-values")) {
+          return { ok: true, status: 200, json: async () => [] } as Response;
+        }
+        throw new Error(`Unexpected fetch url: ${url}`);
+      }));
+      return deletes;
+    }
+
+    it("shows inactive accounts from a Show Inactive toggle that no breakpoint hides", async () => {
+      stubPhoneFetch();
+      render(<AccountsPage />);
+      await screen.findByText("Used Checking");
+      expect(screen.queryByText("Old Savings")).not.toBeInTheDocument();
+
+      const toggle = screen.getByRole("checkbox", { name: "Show Inactive" });
+      expect(toggle.closest("label")).not.toHaveClass("hidden");
+      fireEvent.click(toggle);
+
+      expect(screen.getByText("Old Savings")).toBeInTheDocument();
+    });
+
+    it("deletes an empty account from the Edit Account form", async () => {
+      const deletes = stubPhoneFetch();
+      vi.spyOn(window, "confirm").mockReturnValue(true);
+      render(
+        <ToastProvider>
+          <AccountsPage />
+        </ToastProvider>
+      );
+      await screen.findByText("Used Checking");
+      fireEvent.click(screen.getByRole("checkbox", { name: "Show Inactive" }));
+
+      // The account with transactions cannot be deleted: its form has no Delete.
+      const [oldSavingsEdit, usedCheckingEdit] = screen.getAllByRole("button", { name: "Edit account" });
+      fireEvent.click(usedCheckingEdit);
+      expect(screen.queryByRole("button", { name: "delete from account form" })).not.toBeInTheDocument();
+
+      fireEvent.click(oldSavingsEdit);
+      fireEvent.click(screen.getByRole("button", { name: "delete from account form" }));
+
+      await waitFor(() => expect(deletes).toEqual(["/api/b/1/accounts/7"]));
+      await waitFor(() => expect(screen.queryByTestId("modal")).not.toBeInTheDocument());
     });
   });
 

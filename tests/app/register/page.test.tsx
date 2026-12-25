@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { RegisterForm } from "@/app/register/RegisterForm";
 import { REGISTRATION_STATUS_TIMEOUT_MS } from "@/hooks/useRegistrationOpen";
+import { timeoutOnFakeClock } from "@/tests/helpers/abort-timeout";
 
 const replace = vi.fn();
 
@@ -113,6 +114,7 @@ describe("RegisterForm", () => {
 
   it("goes to /login when the gate request does not answer in time", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    timeoutOnFakeClock();
     vi.stubGlobal("fetch", stalledFetch());
     vi.spyOn(console, "warn").mockImplementation(() => {});
     render(<RegisterForm />);

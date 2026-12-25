@@ -1,5 +1,7 @@
 import { PositionsTable } from "@/components/accounts/PositionsTable";
 import type { PositionSummary } from "@/lib/investments";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { LoadingRegion } from "@/components/ui/LoadingRegion";
 
 type InvestmentPositionsSectionProps = {
   isVisible: boolean;
@@ -28,17 +30,18 @@ export function InvestmentPositionsSection({
       data-testid="investment-positions-section"
     >
       {isLoading && positions.length === 0 ? (
-        <div
-          className="bg-surface rounded-lg border border-border shadow-soft px-6 py-8 animate-pulse"
+        <LoadingRegion
+          label="Loading positions"
+          className="bg-surface rounded-lg border border-border shadow-soft px-6 py-8"
           data-testid="investment-positions-loading"
         >
-          <div className="h-5 w-32 bg-surface-tertiary rounded" />
+          <Skeleton className="h-5 w-32" />
           <div className="mt-6 space-y-3">
             {[1, 2, 3].map((row) => (
-              <div key={row} className="h-4 bg-surface-tertiary rounded" />
+              <Skeleton key={row} className="h-4" />
             ))}
           </div>
-        </div>
+        </LoadingRegion>
       ) : (
         <PositionsTable
           positions={positions}

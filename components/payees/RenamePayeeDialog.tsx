@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/Input";
 import { Modal } from "@/components/ui/Modal";
 import { apiFetch, toMessage } from "@/lib/api-client";
 import { normalizePayeeName } from "@/lib/wasm-client";
+import type { ResponseOf } from "@/types/openapi";
 
 type Payee = { id: number; name: string };
 
@@ -30,7 +31,7 @@ export function RenamePayeeDialog({ bookId, payee, onClose, onSaved }: {
     setSaving(true);
     setError("");
     try {
-      const saved = await apiFetch<Payee>(`/api/b/${bookId}/payees/${payee.id}`, {
+      const saved = await apiFetch<ResponseOf<"updatePayee">>(`/api/b/${bookId}/payees/${payee.id}`, {
         method: "PATCH", body: { name },
       });
       onSaved(saved);

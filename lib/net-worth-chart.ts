@@ -33,7 +33,7 @@ export function toNetWorthGroupChart(groups: NetWorthGroup[], points: GroupedNet
   const first = points[0];
   const last = points[points.length - 1];
   // The sort is stable, so groups with the same value keep the name order of the response.
-  const ranked = [...groups].sort((a, b) => Math.abs(valueOf(last, b.accountId)) - Math.abs(valueOf(last, a.accountId)));
+  const ranked = groups.toSorted((a, b) => Math.abs(valueOf(last, b.accountId)) - Math.abs(valueOf(last, a.accountId)));
   const shown = ranked.slice(0, TOP_GROUPS);
   const rest = ranked.slice(TOP_GROUPS);
   const series: LineSeries[] = shown.map((group, index) => ({

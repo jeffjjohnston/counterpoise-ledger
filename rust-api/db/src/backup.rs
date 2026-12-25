@@ -263,14 +263,6 @@ pub fn prune(dir: &Path, days: u64) -> Result<usize, String> {
     Ok(deleted)
 }
 
-/// `PRAGMA optimize`: lets SQLite refresh the statistics that the query
-/// planner uses. Cheap when nothing is due.
-pub fn optimize(database: &Database) -> Result<(), String> {
-    database
-        .exec_batch("PRAGMA optimize")
-        .map_err(|cause| format!("PRAGMA optimize failed: {cause}"))
-}
-
 /// `VACUUM`: rebuilds the file, frees unused pages and defragments the
 /// indexes. It replaces the monthly REINDEX of PostgreSQL. It needs the
 /// write lock for its whole run, so writers wait. It runs on a connection of

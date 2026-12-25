@@ -11,6 +11,7 @@ import { bookLoader, routes } from "@/client/routes";
 import { registerContextKey, registerViewStorageKey, localDateString } from "@/lib/first-requests";
 import { dropPrefetch, hasPrefetch } from "@/lib/prefetch";
 import { FakeWebSocket } from "@/tests/helpers/web-socket";
+import { apiAccount, apiTransaction, apiTransactionPage, apiUser } from "@/tests/helpers/api-fixtures";
 
 const toast = { error: vi.fn() };
 const router = { replace: vi.fn() };
@@ -34,10 +35,10 @@ beforeEach(() => {
     requests.push(input);
     const url = new URL(input, "http://localhost");
     let data: unknown = [];
-    if (url.pathname === "/api/auth/me") data = { id: 1 };
-    if (url.pathname.endsWith("/accounts")) data = [{ id: 7, name: "Checking", type: "asset", subtype: "bank", isActive: true, children: [] }];
+    if (url.pathname === "/api/auth/me") data = apiUser({ id: 1 });
+    if (url.pathname.endsWith("/accounts")) data = [apiAccount({ id: 7, name: "Checking", type: "asset", subtype: "bank" })];
     if (url.pathname.endsWith("/transactions")) {
-      data = { transactions: [{ id: 1, description: "early rows", splits: [], date: "2026-09-20" }], totalCount: 1, startingBalance: 0 };
+      data = apiTransactionPage({ transactions: [apiTransaction({ id: 1, description: "early rows", date: "2026-09-20" })] });
     }
     return { ok: true, status: 200, json: async () => data };
   }));

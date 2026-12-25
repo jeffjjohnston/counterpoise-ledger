@@ -27,8 +27,11 @@ mod link_account_tests;
 pub mod locks;
 pub mod lots;
 pub mod migrations;
+#[cfg(all(test, feature = "native"))]
+mod plaid_index_tests;
 pub mod seed;
 pub mod sql;
+pub mod statistics;
 #[cfg(all(test, feature = "native"))]
 mod status_checks_tests;
 pub mod store;

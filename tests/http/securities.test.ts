@@ -107,7 +107,12 @@ describe("security HTTP parity", () => {
     expect(Math.abs(Date.parse(created.createdAt) - Date.now())).toBeLessThan(60_000);
     const plain = await ok("/api/b/1/securities", json("POST", { name: "Plain", symbol: "PLN", securityType: "stock" }));
     securitySchema.parse(plain);
-    expect(plain).toMatchObject({ fetchPrices: true, fixedPriceMicros: null });
+    expect(plain).toMatchObject({ fetchPrices: true, fixedPriceMicros: null, promptPrices: true });
+    const quiet = await ok("/api/b/1/securities", json("POST", {
+      name: "Plan Trust", symbol: "TRUST", securityType: "mutual_fund", fetchPrices: false, promptPrices: false,
+    }));
+    securitySchema.parse(quiet);
+    expect(quiet).toMatchObject({ fetchPrices: false, promptPrices: false });
     await expectError("/api/b/1/securities", json("POST", { name: "Again", symbol: " VTi ", securityType: "etf" }),
       409, `A security with symbol "VTi" already exists (id ${scenario.vti.id})`);
     for (const [body, error] of [
@@ -118,12 +123,13 @@ describe("security HTTP parity", () => {
       [{ name: "A", symbol: "B" }, "missing field `securityType`"],
       [{ name: "A", symbol: "B", securityType: "bond" }, "securityType: must be one of: etf, mutual_fund, stock"],
       [{ name: "A", symbol: "B", securityType: "etf", fetchPrices: null }, "fetchPrices: invalid type: null, expected a boolean"],
+      [{ name: "A", symbol: "B", securityType: "etf", promptPrices: null }, "promptPrices: invalid type: null, expected a boolean"],
       [{ name: "A", symbol: "B", securityType: "etf", fixedPriceMicros: 1.5 }, "fixedPriceMicros: must be a positive integer"],
       [{ name: "A", symbol: "B", securityType: "etf", fixedPriceMicros: 0 }, "fixedPriceMicros: must be a positive integer"],
     ] as const) {
       await expectError("/api/b/1/securities", json("POST", body), 400, error);
     }
-    await expectError("/api/b/1/securities", { method: "POST", body: "{" }, 500, "Failed to create security");
+    await expectError("/api/b/1/securities", { method: "POST", body: "{" }, 400, "Invalid JSON body");
     // The symbol check trims first, so a trailing space still clashes.
     await expectError("/api/b/1/securities", json("POST", { name: "Plain", symbol: "PLN ", securityType: "stock" }),
       409, `A security with symbol "PLN" already exists (id ${plain.id})`);
@@ -136,14 +142,21 @@ describe("security HTTP parity", () => {
     expect((await ok(`/api/b/1/securities/${scenario.idle.id}abc`)).id).toBe(scenario.idle.id);
     await expectError("/api/b/1/securities/abc", {}, 400, "Invalid security id");
     await expectError("/api/b/1/securities/999999", {}, 404, "Security not found");
-    await expectError("/api/b/1/securities/3000000000", {}, 500, "Failed to fetch security");
+    await expectError("/api/b/1/securities/3000000000", {}, 404, "Security not found");
 
     const updated = await ok(path, json("PUT", { name: " Renamed ", fixedPriceMicros: 2_000_000, fetchPrices: true }));
     securitySchema.parse(updated);
     expect(updated).toMatchObject({ name: "Renamed", symbol: "IDLE", fetchPrices: false, fixedPriceMicros: 2_000_000 });
     const cleared = await ok(path, json("PUT", { fixedPriceMicros: null }));
     securitySchema.parse(cleared);
-    expect(cleared).toMatchObject({ fetchPrices: false, fixedPriceMicros: null });
+    expect(cleared).toMatchObject({ fetchPrices: false, fixedPriceMicros: null, promptPrices: true });
+    const quiet = await ok(path, json("PUT", { promptPrices: false }));
+    expect(quiet).toEqual({ ...cleared, promptPrices: false });
+    // Another edit keeps it, and the list and the detail give it.
+    expect(await ok(path, json("PUT", { name: "Renamed" }))).toMatchObject({ promptPrices: false });
+    const list = await ok("/api/b/1/securities");
+    expect(list.find((row: { id: number }) => row.id === scenario.idle.id)).toMatchObject({ promptPrices: false });
+    expect((await ok(`${path}/detail`)).security).toMatchObject({ promptPrices: false });
     for (const [id, body, status, error] of [
       [scenario.idle.id, null, 400, "The request body must be a JSON object"],
       [scenario.idle.id, {}, 400, "No fields to update"],
@@ -156,12 +169,12 @@ describe("security HTTP parity", () => {
       ["abc", { name: "X" }, 400, "Invalid security id"],
       ["abc", null, 400, "Invalid security id"],
       ["999999", { name: "X" }, 404, "Security not found"],
-      ["3000000000", {}, 400, "No fields to update"],
-      ["3000000000", { name: "X" }, 500, "Failed to update security"],
+      ["3000000000", {}, 404, "Security not found"],
+      ["3000000000", { name: "X" }, 404, "Security not found"],
     ] as const) {
       await expectError(`/api/b/1/securities/${id}`, json("PUT", body), status, error);
     }
-    await expectError(path, { method: "PUT", body: "{" }, 500, "Failed to update security");
+    await expectError(path, { method: "PUT", body: "{" }, 400, "Invalid JSON body");
 
     await expectError(`/api/b/1/securities/${scenario.vti.id}`, { method: "DELETE" }, 400,
       "Cannot delete security with investment transactions");

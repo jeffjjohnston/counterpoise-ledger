@@ -1,10 +1,13 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { Passkeys } from "@/components/account/PasskeyManager";
 import { AccountSettings } from "@/components/settings/AccountSettings";
 
 vi.mock("@/lib/navigation", async () =>
   (await import("@/tests/helpers/navigation")).mockNavigation()
 );
+
+const PASSKEYS_OFF: Passkeys = { status: "off", passkeys: [], error: "", remove: async () => {} };
 
 describe("AccountSettings", () => {
   afterEach(() => {
@@ -34,7 +37,7 @@ describe("AccountSettings", () => {
 
     vi.stubGlobal("fetch", fetchMock);
 
-    render(<AccountSettings />);
+    render(<AccountSettings passkeys={PASSKEYS_OFF} />);
 
     await waitFor(() => {
       expect(screen.getByText("Signed in as alice")).toBeInTheDocument();
@@ -87,7 +90,7 @@ describe("AccountSettings", () => {
 
     vi.stubGlobal("fetch", fetchMock);
 
-    render(<AccountSettings />);
+    render(<AccountSettings passkeys={PASSKEYS_OFF} />);
 
     await waitFor(() => {
       expect(screen.getByText("Signed in as alice")).toBeInTheDocument();
@@ -131,7 +134,7 @@ describe("AccountSettings", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    render(<AccountSettings />);
+    render(<AccountSettings passkeys={PASSKEYS_OFF} />);
     await waitFor(() => {
       expect(screen.getByText("Signed in as admin")).toBeInTheDocument();
     });
@@ -158,7 +161,7 @@ describe("AccountSettings", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    render(<AccountSettings />);
+    render(<AccountSettings passkeys={PASSKEYS_OFF} />);
     await waitFor(() => {
       expect(screen.getByText("Signed in as admin")).toBeInTheDocument();
     });

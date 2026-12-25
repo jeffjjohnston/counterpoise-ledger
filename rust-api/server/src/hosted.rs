@@ -78,11 +78,18 @@ pub fn keep_alive_with(hook: impl Fn(js_sys::Promise) + 'static) {
     crate::platform::keep_alive_with(hook);
 }
 
-/// Gives the scheduler's backup a bucket: `hook` takes a dump's name and
-/// JSON text and returns the promise of its write.
+/// Gives the scheduler's backup a bucket: `hook` takes a dump's name and its
+/// bytes and returns the promise of its write.
 #[cfg(target_arch = "wasm32")]
-pub fn export_with(hook: impl Fn(String, Vec<u8>) -> js_sys::Promise + 'static) {
+pub fn export_with(hook: impl Fn(String, js_sys::Uint8Array) -> js_sys::Promise + 'static) {
     crate::platform::export_with(hook);
+}
+
+/// Gives the server the Worker's AI binding: `hook` takes a model's ID and
+/// its input and returns the promise of the `Response`.
+#[cfg(target_arch = "wasm32")]
+pub fn ai_with(hook: impl Fn(&str, &wasm_bindgen::JsValue) -> js_sys::Promise + 'static) {
+    crate::platform::ai_with(hook);
 }
 
 /// The steps that read the rows, with the fold repair: they run again after
@@ -152,6 +159,8 @@ pub fn start(database: Database) -> Result<App, Box<dyn Error>> {
     // As `Config::from_env`: a public URL that is not an origin stops the
     // start, rather than turning OAuth off.
     crate::oauth::Issuer::from_env()?;
+    // The same for a passkey RP ID that is not a domain.
+    crate::routes::passkeys::from_env()?;
     database.exec_batch("PRAGMA case_sensitive_like = ON")?;
     ledger_db::migrate(&database)?;
     prepare_rows(&database)?;

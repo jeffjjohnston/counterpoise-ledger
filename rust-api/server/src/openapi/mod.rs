@@ -53,6 +53,7 @@ fn security(security: Security) -> Vec<SecurityRequirement> {
     match security {
         Security::None => vec![],
         Security::Cookie => vec![scheme("cookieAuth")],
+        Security::Bearer => vec![scheme("bearerAuth")],
         Security::BearerOrCookie => vec![scheme("bearerAuth"), scheme("cookieAuth")],
     }
 }

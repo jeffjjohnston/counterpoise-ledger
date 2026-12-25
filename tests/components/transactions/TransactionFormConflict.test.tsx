@@ -25,8 +25,8 @@ const accounts: AccountWithBalance[] = [
     isInvestmentCash: false,
     icon: null,
     isFavorite: false,
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
     balance: 0,
     hasTransactions: true,
   },
@@ -41,8 +41,8 @@ const accounts: AccountWithBalance[] = [
     isInvestmentCash: false,
     icon: null,
     isFavorite: false,
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
     balance: 0,
     hasTransactions: true,
   },
@@ -61,8 +61,8 @@ const editingTransaction = {
   recurringRuleId: null,
   createdBy: null,
   updatedBy: null,
-  createdAt: new Date(),
-  updatedAt: new Date(),
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
   payee: null,
   splits: [
     {
@@ -199,7 +199,7 @@ describe("TransactionForm after a revision conflict", () => {
     fireEvent.change(screen.getByDisplayValue("Lunch"), { target: { value: "My edit" } });
 
     // The page replaces the transaction with the latest version and ends the conflict.
-    const latest = { ...editingTransaction, description: "Changed by another user", updatedAt: new Date() };
+    const latest = { ...editingTransaction, description: "Changed by another user", updatedAt: "2026-01-01T00:00:00.000Z" };
     rerender(form({ conflict: false, transaction: latest }));
 
     expect(screen.getByDisplayValue("Changed by another user")).toBeInTheDocument();

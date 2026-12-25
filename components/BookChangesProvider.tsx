@@ -77,13 +77,13 @@ function BookChangesScope({ bookId, children }: { bookId: string; children: Reac
     // status: 400 when the credential reads the book, else 401, 403 or 404.
     // A probe that does not answer in 10 seconds counts as no refusal, so the
     // retry follows.
-    let probe: { abort: AbortController; limit: ReturnType<typeof setTimeout> } | undefined;
+    let probe: AbortController | undefined;
     async function refused() {
-      const abort = new AbortController();
-      const current = { abort, limit: setTimeout(() => abort.abort(), 10_000) };
+      const current = new AbortController();
       probe = current;
       try {
-        const response = await fetch(path, { signal: abort.signal, redirect: ACCESS_REDIRECT });
+        const signal = AbortSignal.any([current.signal, AbortSignal.timeout(10_000)]);
+        const response = await fetch(path, { signal, redirect: ACCESS_REDIRECT });
         // Cloudflare Access refused the upgrade: the reload renews its
         // token, and no retry would get past Access before it.
         if (accessExpired(response)) {
@@ -94,7 +94,6 @@ function BookChangesScope({ bookId, children }: { bookId: string; children: Reac
       } catch {
         return false;
       } finally {
-        clearTimeout(current.limit);
         if (probe === current) probe = undefined;
       }
     }
@@ -134,7 +133,7 @@ function BookChangesScope({ bookId, children }: { bookId: string; children: Reac
       active = false;
       clearTimeout(timer);
       clearTimeout(retry);
-      if (probe) { clearTimeout(probe.limit); probe.abort.abort(); }
+      probe?.abort();
       socket?.close();
       socket = null;
       liveRef.current = false;

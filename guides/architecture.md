@@ -79,7 +79,7 @@ says so with `onWorker`.
   client build, behind the same page gate as the native server
   (`security::page_gate`). Run it locally with `npm run build` at the root,
   then `npm run worker:dev` (it needs `worker-build`; no Cloudflare
-  account). It listens on port 4000 in place of the native server, so
+  account, because `--local` leaves the Workers AI binding unconnected). It listens on port 4000 in place of the native server, so
   `npm run dev` then sends `/api` to the Worker. Run every wrangler command
   through `scripts/wrangler.sh`: it pins the version, and approves the
   install scripts of esbuild and workerd, which `.npmrc` blocks otherwise. Its object keeps its file under `rust-api/worker/.wrangler/`
@@ -207,7 +207,7 @@ same validation applies to each.
 Without the Rust server, every API request fails:
 
 ```bash
-cargo run --manifest-path rust-api/Cargo.toml -p counterpoise-rust-api  # listens on 127.0.0.1:4000
+npm run dev:api  # listens on 127.0.0.1:4000, with the settings of .env.local
 npm run dev
 ```
 
@@ -316,7 +316,7 @@ Each Vitest worker gets its own database file; see [testing.md](testing.md).
 
 ```
 counterpoise.db (SQLite)
-├── users, sessions, api_keys, books, book_members, issue_reports (meta tables)
+├── users, sessions, api_keys, passkeys, books, book_members, issue_reports (meta tables)
 ├── accounts                        (+ book_id FK)
 ├── transactions, transaction_splits (+ book_id FK)
 ├── securities, security_prices     (+ book_id FK)
@@ -360,7 +360,7 @@ Without it, the jobs run on UTC and today's date changes in the evening:
 | Security prices | 06:00, Tuesday to Saturday |
 | TypeSafe cleanup | Hourly at :15 |
 | Backup (a `VACUUM INTO` snapshot, then `PRAGMA integrity_check`; the day's first run also writes a JSON dump) | Hourly, 06:00 to 21:00 |
-| Prune (snapshots, dumps and old `.dump` files older than 30 days), then `PRAGMA optimize` | Daily, 04:00 |
+| Prune (snapshots, dumps and old `.dump` files older than 30 days), then `PRAGMA optimize=0x10002` (`ledger_db::statistics`) | Daily, 04:00 |
 | `VACUUM` | The 1st of the month, 03:00 |
 
 Each job calls its job function directly, not over HTTP. The scheduler is
@@ -384,7 +384,7 @@ event comes from it, and no request would set a new one. `VACUUM` needs
 the native server's file and is off the object's schedule. The object's backup is a daily dump into its R2 bucket at 03:45,
 and a copy into an S3 bucket outside Cloudflare when its settings are set
 (see [database-management.md](database-management.md#backups-on-the-worker)),
-and its prune job prunes only the rate limits. It walks UTC minutes and reads
+and its prune job prunes the rate limits and runs the same `PRAGMA optimize`. It walks UTC minutes and reads
 each in the app's zone, so a change to or from daylight saving time needs
 no special case.
 
@@ -427,7 +427,7 @@ run holds the job's lease (`job_leases`), and the new slot starts when the
 run ends. Backup, prune, the ledger audit and `VACUUM` share one lease. Each job records its
 run in `job_runs` (`ledger_db::jobs`), which `/api/system/status` reads. The
 status lists the jobs of its own target: a Durable Object shows its daily
-export as the backup, its prune of the rate limits, and no reindex. The
+export as the backup, its prune of the rate limits and the planner statistics, and no reindex. The
 `/api/cron/*` routes still run a job by hand, all of it in one call;
 `CRON_SECRET` gates them. `/api/cron/backup` runs the backup: on a Durable
 Object it exports a dump under a name of its own, and the day's dump stays

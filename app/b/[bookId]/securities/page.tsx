@@ -19,6 +19,9 @@ import { useToast } from "@/components/ui/ToastProvider";
 import type { Security } from "@/types/db";
 import { useConfirm } from "@/components/ui/ConfirmProvider";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import type { ResponseOf, SecurityListItem } from "@/types/openapi";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { LoadingRegion } from "@/components/ui/LoadingRegion";
 
 const securityTypeLabels: Record<Security["securityType"], string> = {
   stock: "Stock",
@@ -26,14 +29,7 @@ const securityTypeLabels: Record<Security["securityType"], string> = {
   mutual_fund: "Mutual Fund",
 };
 
-type SecurityWithPosition = Security & {
-  sharesMicros: number;
-  costBasisCents: number;
-  priceMicros: number | null;
-  priceDate: string | null;
-  marketValueCents: number | null;
-  incomeCents: number;
-};
+type SecurityWithPosition = SecurityListItem;
 
 const MICROS_PER_SHARE = 1_000_000;
 
@@ -57,7 +53,7 @@ export default function SecuritiesPage() {
   const [searchTerm, setSearchTerm] = useState("");
 
   const loadSecurities = useCallback(async () => {
-    const data = await apiGet<SecurityWithPosition[]>(`/api/b/${bookId}/securities`);
+    const data = await apiGet<ResponseOf<"listSecurities">>(`/api/b/${bookId}/securities`);
     return Array.isArray(data) ? data : [];
   }, [bookId]);
   // Another client (an MCP tool, another tab, a scheduled job) can change
@@ -106,6 +102,7 @@ export default function SecuritiesPage() {
     symbol: string;
     securityType: Security["securityType"];
     fixedPriceMicros: number | null;
+    promptPrices: boolean;
   }) => {
     try {
       await apiPost(`/api/b/${bookId}/securities`, data);
@@ -124,6 +121,7 @@ export default function SecuritiesPage() {
     symbol: string;
     securityType: Security["securityType"];
     fixedPriceMicros: number | null;
+    promptPrices: boolean;
   }) => {
     if (!editingSecurity) return;
 
@@ -193,11 +191,11 @@ export default function SecuritiesPage() {
   if (loading) {
     return (
       <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="animate-pulse space-y-4">
+        <LoadingRegion label="Loading securities" className="space-y-4">
           {[1, 2, 3].map((row) => (
-            <div key={row} className="h-16 bg-surface-tertiary rounded-lg" />
+            <Skeleton key={row} className="h-16 rounded-lg" />
           ))}
-        </div>
+        </LoadingRegion>
       </div>
     );
   }

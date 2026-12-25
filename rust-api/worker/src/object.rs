@@ -66,6 +66,7 @@ impl DurableObject for LedgerObject {
         ledger_db::env::set(settings(&env));
         keep_alive(&state);
         export_to(&env);
+        run_models_on(&env);
         let exports = env.bucket("EXPORTS").ok();
         // The HEAD goes out before the start, so that the bucket can answer
         // while the start runs. Nothing here waits for the answer.
@@ -648,27 +649,71 @@ fn export_to(env: &Env) {
             return;
         }
     };
-    hosted::export_with(move |name, text| {
-        let bucket = bucket.clone();
+    hosted::export_with(move |name, bytes| {
         let content_type = if name.ends_with(".age") {
             "application/octet-stream"
         } else {
             "application/json"
         };
-        wasm_bindgen_futures::future_to_promise(async move {
-            bucket
-                .put(name, text)
-                .http_metadata(worker::HttpMetadata {
-                    // An encrypted dump is not JSON.
-                    content_type: Some(content_type.to_owned()),
-                    ..Default::default()
-                })
-                .execute()
-                .await
-                .map(|_| wasm_bindgen::JsValue::UNDEFINED)
-                .map_err(|cause| wasm_bindgen::JsValue::from_str(&cause.to_string()))
+        put_bytes(&bucket, &name, &bytes, content_type).unwrap_or_else(|| {
+            js_sys::Promise::reject(&"the export bucket did not take the write".into())
         })
     });
+}
+
+/// Starts `R2Bucket.put` and returns its answer to come. `Bucket::put` takes
+/// a `Vec` that it owns, so the caller would need a second copy of the dump
+/// in WebAssembly memory to keep one for S3. `None` when the call cannot be
+/// made.
+fn put_bytes(
+    bucket: &Bucket,
+    name: &str,
+    bytes: &js_sys::Uint8Array,
+    content_type: &str,
+) -> Option<js_sys::Promise> {
+    let metadata = js_sys::Object::new();
+    js_sys::Reflect::set(&metadata, &"contentType".into(), &content_type.into()).ok()?;
+    let options = js_sys::Object::new();
+    js_sys::Reflect::set(&options, &"httpMetadata".into(), &metadata).ok()?;
+    let put: js_sys::Function = js_sys::Reflect::get(bucket.as_ref(), &"put".into())
+        .ok()?
+        .dyn_into()
+        .ok()?;
+    put.call3(bucket.as_ref(), &name.into(), bytes, &options)
+        .ok()?
+        .dyn_into()
+        .ok()
+}
+
+/// Gives the server the AI binding, when the Worker has one.
+fn run_models_on(env: &Env) {
+    let Some(ai) = js_sys::Reflect::get(env, &"AI".into())
+        .ok()
+        .filter(JsValue::is_object)
+    else {
+        return;
+    };
+    hosted::ai_with(move |model, input| {
+        run_model(&ai, model, input).unwrap_or_else(|cause| js_sys::Promise::reject(&cause))
+    });
+}
+
+/// Starts `Ai.run` and returns its answer to come. With `returnRawResponse`
+/// that is the `Response` itself, so the server reads the status and the body
+/// as it does from the REST API. `worker::Ai::run` cannot ask for it, and it
+/// makes a JavaScript `Map` of a JSON object, which the binding would send as
+/// `{}`.
+fn run_model(
+    ai: &JsValue,
+    model: &str,
+    input: &JsValue,
+) -> std::result::Result<js_sys::Promise, JsValue> {
+    let options = js_sys::Object::new();
+    js_sys::Reflect::set(&options, &"returnRawResponse".into(), &true.into())?;
+    let run: js_sys::Function = js_sys::Reflect::get(ai, &"run".into())?.dyn_into()?;
+    let arguments = js_sys::Array::of3(&model.into(), input, &options);
+    let answer = js_sys::Reflect::apply(&run, ai, &arguments)?;
+    Ok(js_sys::Promise::resolve(&answer))
 }
 
 /// Sends the HEAD of the restore marker and returns its answer to come: an

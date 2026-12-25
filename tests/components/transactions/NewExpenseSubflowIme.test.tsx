@@ -5,6 +5,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { NewExpenseSubflow } from "@/components/transactions/NewExpenseSubflow";
 import { ToastProvider } from "@/components/ui/ToastProvider";
+import { apiAccount } from "@/tests/helpers/api-fixtures";
 
 vi.mock("@/lib/navigation", async () =>
   (await import("@/tests/helpers/navigation")).mockNavigation({
@@ -45,7 +46,7 @@ describe("NewExpenseSubflow and IME composition", () => {
     fetchMock.mockReset();
     onToggle.mockReset();
     onNameChange.mockReset();
-    fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ id: 9 }) });
+    fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => apiAccount({ id: 9, type: "expense" }) });
     vi.stubGlobal("fetch", fetchMock);
   });
 

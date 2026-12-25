@@ -55,7 +55,7 @@ async fn write_account(
         "Failed to create account",
     )
     .await?;
-    let body = parse_json_body(&body, "Failed to create account")?;
+    let body = parse_json_body(&body)?;
     let input = CreateAccountBody::read(&body)?;
     require_account_parent(
         &state.database,
@@ -223,6 +223,28 @@ async fn book_and_body_denials_match_node_http_contract() {
         missing.json::<Value>().await.unwrap(),
         json!({"error":"Book not found"})
     );
+    // A book ID that is not a number is a 400; one outside the int4 range
+    // names no book.
+    for (path, status, message) in [
+        ("/book/abc/read", StatusCode::BAD_REQUEST, "Invalid book ID"),
+        (
+            "/book/99999999999/read",
+            StatusCode::NOT_FOUND,
+            "Book not found",
+        ),
+    ] {
+        let answer = client
+            .get(format!("{base}{path}"))
+            .header("cookie", "counterpoise_session=viewer")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), status, "{path}");
+        assert_eq!(
+            answer.json::<Value>().await.unwrap(),
+            json!({ "error": message })
+        );
+    }
     let invalid = request("/book/7/write", "owner")
         .json(&json!({"name":"Child","type":"banana"}))
         .send()
@@ -249,10 +271,16 @@ async fn book_and_body_denials_match_node_http_contract() {
         .send()
         .await
         .unwrap();
-    assert_eq!(malformed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         malformed.json::<Value>().await.unwrap(),
-        json!({"error":"Failed to create account"})
+        json!({"error":"Invalid JSON body"})
+    );
+    let empty = request("/book/7/write", "owner").send().await.unwrap();
+    assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        empty.json::<Value>().await.unwrap(),
+        json!({"error":"Invalid JSON body"})
     );
     let foreign_parent = request("/book/7/write", "owner")
         .json(&json!({"name":"Child","type":"asset","parentId":other_parent}))

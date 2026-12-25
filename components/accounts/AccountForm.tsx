@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { useSubmitGuard } from "@/hooks/useSubmitGuard";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -10,11 +10,15 @@ import { IconPicker } from "@/components/accounts/IconPicker";
 import { CategoryIcon } from "@/components/ui/CategoryIcon";
 import { buildCategoryLabelMap, descendantAccountIds, resolveAccountIconSource } from "@/lib/wasm-client";
 import { getAccountShortName } from "@/lib/wasm-client";
+import { bookOwnerNames, resolveAccountOwner } from "@/lib/account-owners";
 import type { Account } from "@/types/db";
 import type { AccountWithBalance } from "@/types";
 
 interface AccountFormProps {
-  account?: Account;
+  /** The fields that the form edits. A caller gives its own account row. */
+  account?: Pick<Account, "id" | "name" | "type" | "subtype" | "parentId" | "isActive" | "icon"> & {
+    owner?: string | null;
+  };
   accounts?: AccountWithBalance[];
   onSubmit: (data: {
     name: string;
@@ -23,8 +27,14 @@ interface AccountFormProps {
     parentId?: number | null;
     isActive?: boolean;
     icon?: string | null;
+    owner?: string | null;
   }) => void | Promise<unknown>;
   onCancel: () => void;
+  /**
+   * Given only for an account that can be deleted (no transactions, no
+   * children). The form then has a Delete button; the caller confirms.
+   */
+  onDelete?: () => void;
 }
 
 const accountTypes = [
@@ -55,6 +65,7 @@ export function AccountForm({
   accounts = [],
   onSubmit,
   onCancel,
+  onDelete,
 }: AccountFormProps) {
   const [name, setName] = useState(account?.name || "");
   const [type, setType] = useState<Account["type"]>(
@@ -66,6 +77,7 @@ export function AccountForm({
   );
   const [isActive, setIsActive] = useState(account?.isActive ?? true);
   const [icon, setIcon] = useState<string | null>(account?.icon ?? null);
+  const [owner, setOwner] = useState(account?.owner ?? "");
 
   const subtypeOptions =
     type === "asset"
@@ -105,6 +117,10 @@ export function AccountForm({
   ];
 
   const isCategory = type === "income" || type === "expense";
+  // Owner labels are for the balance sheet: whose account or card it is.
+  const hasOwner = type === "asset" || type === "liability";
+  const ownerNames = useMemo(() => bookOwnerNames(accounts), [accounts]);
+  const ownerListId = useId();
 
   const parentAccount = parentId
     ? accounts.find((candidate) => candidate.id === parentId)
@@ -119,6 +135,11 @@ export function AccountForm({
     : null;
   const inheritedIcon = resolvedParentIcon?.icon ?? null;
   const inheritedFrom = resolvedParentIcon?.sourceName ?? null;
+
+  // The owner the account shows with the field blank: its parent's.
+  const inheritedOwner = parentAccount
+    ? resolveAccountOwner(parentAccount, new Map(accounts.map((a) => [a.id, a])))
+    : null;
 
   // The preview runs the real display rule, so on a book with nothing
   // assigned it shows the full-path fallback rather than a bare leaf.
@@ -153,6 +174,9 @@ export function AccountForm({
       // accepts any account type by design: the form only offers an icon for
       // categories, but nothing in the schema restricts it to them.
       icon: isCategory ? icon : undefined,
+      // `undefined` on a category, as for the icon above: an owner set
+      // through the API survives an edit made here. Blank text is no owner.
+      owner: hasOwner ? owner.trim() || null : undefined,
     }));
   };
 
@@ -250,19 +274,51 @@ export function AccountForm({
         </>
       )}
 
+      {hasOwner && (
+        <div>
+          <Input
+            label="Owner"
+            labelSuffix="optional"
+            id="owner"
+            value={owner}
+            onChange={(e) => setOwner(e.target.value)}
+            list={ownerNames.length > 0 ? ownerListId : undefined}
+            maxLength={40}
+            autoComplete="off"
+            placeholder={inheritedOwner ? `Same as parent: ${inheritedOwner}` : "e.g., Joint"}
+            aria-describedby={`${ownerListId}-hint`}
+          />
+          {ownerNames.length > 0 && (
+            <datalist id={ownerListId}>
+              {ownerNames.map((name) => (
+                <option key={name} value={name} />
+              ))}
+            </datalist>
+          )}
+          <p id={`${ownerListId}-hint`} className="mt-1 text-xs text-fg-tertiary">
+            Whose account this is. It shows under the name in the account list and
+            changes no one&apos;s access.
+          </p>
+        </div>
+      )}
+
       {account && (
         <label className="flex items-center gap-2">
           <input
             type="checkbox"
             checked={isActive}
             onChange={(e) => setIsActive(e.target.checked)}
-            className="rounded border-border text-fg-accent focus:ring-border-focus"
           />
           <span className="text-sm text-fg-secondary">Active</span>
         </label>
       )}
 
       <div className="flex justify-end gap-3 pt-4">
+        {onDelete && (
+          <Button type="button" variant="danger" onClick={onDelete} className="mr-auto">
+            Delete
+          </Button>
+        )}
         <Button type="button" variant="secondary" onClick={onCancel}>
           Cancel
         </Button>

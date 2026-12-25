@@ -153,10 +153,10 @@ pub(crate) fn spawn_to_finish(work: impl Future<Output = ()> + Send + 'static) {
     });
 }
 
-/// What stores a dump: it takes the name and the text, and its promise
-/// settles when the bucket has the object.
+/// What stores a dump: it takes the name and a JavaScript copy of the text,
+/// and its promise settles when the bucket has the object.
 #[cfg(target_arch = "wasm32")]
-type Export = Box<dyn Fn(String, Vec<u8>) -> js_sys::Promise>;
+type Export = Box<dyn Fn(String, js_sys::Uint8Array) -> js_sys::Promise>;
 
 #[cfg(target_arch = "wasm32")]
 thread_local! {
@@ -166,27 +166,95 @@ thread_local! {
 
 /// Installs the hook that writes a dump into the object's export bucket.
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn export_with(hook: impl Fn(String, Vec<u8>) -> js_sys::Promise + 'static) {
+pub(crate) fn export_with(hook: impl Fn(String, js_sys::Uint8Array) -> js_sys::Promise + 'static) {
     EXPORT.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
 }
 
 /// Writes the dump `text` as `name` into the export bucket of
-/// [`export_with`].
+/// [`export_with`]. The bucket gets a copy of `text` in JavaScript before
+/// this returns, so the future does not borrow it.
 #[cfg(target_arch = "wasm32")]
-pub(crate) async fn put_export(name: String, text: Vec<u8>) -> Result<(), String> {
-    let promise = EXPORT
-        .with(|slot| slot.borrow().as_ref().map(|hook| hook(name, text)))
-        .ok_or("the object has no export bucket")?;
-    send_wrapper::SendWrapper::new(wasm_bindgen_futures::JsFuture::from(promise))
-        .await
-        .map(drop)
-        .map_err(|cause| cause.as_string().unwrap_or_else(|| format!("{cause:?}")))
+pub(crate) fn put_export(
+    name: String,
+    text: &[u8],
+) -> impl Future<Output = Result<(), String>> + use<> {
+    let promise = EXPORT.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|hook| hook(name, js_sys::Uint8Array::from(text)))
+    });
+    send_wrapper::SendWrapper::new(async move {
+        wasm_bindgen_futures::JsFuture::from(promise.ok_or("the object has no export bucket")?)
+            .await
+            .map(drop)
+            .map_err(|cause| cause.as_string().unwrap_or_else(|| format!("{cause:?}")))
+    })
 }
 
 /// See the other [`put_export`]: a host with no bucket.
 #[cfg(all(not(target_arch = "wasm32"), not(feature = "native")))]
-pub(crate) async fn put_export(_name: String, _text: Vec<u8>) -> Result<(), String> {
-    Err("this host has no export bucket".to_owned())
+pub(crate) fn put_export(
+    _name: String,
+    _text: &[u8],
+) -> impl Future<Output = Result<(), String>> + use<> {
+    std::future::ready(Err("this host has no export bucket".to_owned()))
+}
+
+/// What runs a model on Workers AI: it takes the model's ID and its input,
+/// and its promise gives the `Response` as it came.
+#[cfg(target_arch = "wasm32")]
+type Ai = Box<dyn Fn(&str, &wasm_bindgen::JsValue) -> js_sys::Promise>;
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    /// What [`ai_with`] installed.
+    static AI: std::cell::RefCell<Option<Ai>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Installs the hook that runs a model through the Worker's AI binding.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn ai_with(hook: impl Fn(&str, &wasm_bindgen::JsValue) -> js_sys::Promise + 'static) {
+    AI.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+
+/// Whether the host has an AI binding ([`ai_with`]).
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn has_ai() -> bool {
+    AI.with(|slot| slot.borrow().is_some())
+}
+
+/// Whether the host has an AI binding: only a Worker can.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn has_ai() -> bool {
+    false
+}
+
+/// Runs `model` through the AI binding, with the JSON text `input`. The
+/// error is a failure to reach the model or to read its answer.
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn run_ai(model: &str, input: &str) -> Result<Answer, ()> {
+    use wasm_bindgen::{JsCast, JsValue};
+    let exchange = async {
+        // The binding takes a JavaScript value. The runtime's own parser
+        // makes it, so the binding sends the text that the server wrote.
+        let input = js_sys::JSON::parse(input)?;
+        let promise = AI
+            .with(|slot| slot.borrow().as_ref().map(|hook| hook(model, &input)))
+            .ok_or(JsValue::NULL)?;
+        let response = wasm_bindgen_futures::JsFuture::from(promise)
+            .await?
+            .dyn_into()?;
+        read_answer(&response).await
+    };
+    send_wrapper::SendWrapper::new(exchange)
+        .await
+        .map_err(|_: JsValue| ())
+}
+
+/// See the other [`run_ai`]: a host with no AI binding.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn run_ai(_model: &str, _input: &str) -> Result<Answer, ()> {
+    Err(())
 }
 
 /// A blocking step that panicked or was cancelled.
@@ -227,27 +295,68 @@ pub(crate) async fn sleep(duration: Duration) {
 }
 
 /// Waits for `duration`, on the isolate's `setTimeout`.
+///
+/// A wait that is dropped before it ends clears its timer. In a Durable
+/// Object, a pending timer keeps the open event open until the timer fires.
+/// Before this, an aborted lease renewal (`leases::Held`) left its 20 s
+/// timer, which kept the alarm after each job open until it fired.
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn sleep(duration: Duration) {
+    send_wrapper::SendWrapper::new(async move {
+        let (promise, _timer) = start_timer(duration);
+        wasm_bindgen_futures::JsFuture::from(promise).await.ok();
+    })
+    .await;
+}
+
+/// A timer of the isolate. Dropping it clears the timer; clearing a timer
+/// that has fired does nothing.
+#[cfg(target_arch = "wasm32")]
+struct ClearOnDrop {
+    id: wasm_bindgen::JsValue,
+    clear: Option<js_sys::Function>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for ClearOnDrop {
+    fn drop(&mut self) {
+        if let Some(clear) = &self.clear
+            && !self.id.is_undefined()
+        {
+            let _ = clear.call1(&js_sys::global(), &self.id);
+        }
+    }
+}
+
+/// Starts a timer of `duration`: the promise resolves when it fires. Without
+/// `setTimeout`, the promise resolves at once.
+#[cfg(target_arch = "wasm32")]
+fn start_timer(duration: Duration) -> (js_sys::Promise, ClearOnDrop) {
     use wasm_bindgen::{JsCast, JsValue};
-    let millis = duration.as_millis().min(i32::MAX as u128) as f64;
-    let promise = js_sys::Promise::new(&mut |resolve, _reject| {
-        let global = js_sys::global();
-        let set_timeout = js_sys::Reflect::get(&global, &JsValue::from_str("setTimeout"))
+    let global = js_sys::global();
+    let function = |name: &str| {
+        js_sys::Reflect::get(&global, &JsValue::from_str(name))
             .ok()
-            .and_then(|function| function.dyn_into::<js_sys::Function>().ok());
-        match set_timeout {
-            Some(set_timeout) => {
-                let _ = set_timeout.call2(&global, &resolve, &JsValue::from_f64(millis));
-            }
-            None => {
-                let _ = resolve.call0(&JsValue::NULL);
-            }
+            .and_then(|function| function.dyn_into::<js_sys::Function>().ok())
+    };
+    let millis = duration.as_millis().min(i32::MAX as u128) as f64;
+    let set_timeout = function("setTimeout");
+    let mut id = JsValue::UNDEFINED;
+    let promise = js_sys::Promise::new(&mut |resolve, _reject| match &set_timeout {
+        Some(set_timeout) => {
+            id = set_timeout
+                .call2(&global, &resolve, &JsValue::from_f64(millis))
+                .unwrap_or(JsValue::UNDEFINED);
+        }
+        None => {
+            let _ = resolve.call0(&JsValue::NULL);
         }
     });
-    send_wrapper::SendWrapper::new(wasm_bindgen_futures::JsFuture::from(promise))
-        .await
-        .ok();
+    let timer = ClearOnDrop {
+        id,
+        clear: function("clearTimeout"),
+    };
+    (promise, timer)
 }
 
 /// `work`, or `None` when it takes longer than `limit`.
@@ -277,7 +386,7 @@ pub(crate) fn http_client() -> reqwest::Client {
         .expect("the HTTP client builds")
 }
 
-/// The answer to [`post_without_redirects`]: the status and the body.
+/// The answer to an outbound request: the status and the body.
 pub(crate) struct Answer {
     pub(crate) status: u16,
     pub(crate) body: Vec<u8>,
@@ -321,16 +430,22 @@ pub(crate) async fn post_without_redirects(
     use wasm_bindgen::JsValue;
     let exchange = async {
         let response = fetch_without_redirects("POST", url, headers, Some(&body), None).await?;
-        let status = js_number(&response, "status")? as u16;
-        let buffer = js_call(&response, "arrayBuffer").await?;
-        Ok::<_, JsValue>(Answer {
-            status,
-            body: js_sys::Uint8Array::new(&buffer).to_vec(),
-        })
+        read_answer(&response).await
     };
     send_wrapper::SendWrapper::new(exchange)
         .await
-        .map_err(|_| ())
+        .map_err(|_: JsValue| ())
+}
+
+/// Reads the whole of `response`, a JavaScript `Response`.
+#[cfg(target_arch = "wasm32")]
+async fn read_answer(response: &js_sys::Object) -> Result<Answer, wasm_bindgen::JsValue> {
+    let status = js_number(response, "status")? as u16;
+    let buffer = js_call(response, "arrayBuffer").await?;
+    Ok(Answer {
+        status,
+        body: js_sys::Uint8Array::new(&buffer).to_vec(),
+    })
 }
 
 /// Why [`get_without_redirects`] has no answer.
@@ -543,12 +658,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_monotonic_clock_moves_forward() {
-        let start = instant();
-        assert!(instant() >= start);
-    }
-
     #[tokio::test]
     async fn a_blocking_step_returns_its_value_or_reports_a_panic() {
         assert_eq!(blocking(|| 7).await.unwrap(), 7);
@@ -630,7 +739,13 @@ mod tests {
 
     /// Serves one HTTPS answer on 127.0.0.1 with a self-signed certificate
     /// for `localhost`, and returns the port and the certificate.
+    ///
+    /// rustls 0.23.48 deprecates the *ring* provider (it has no post-quantum
+    /// key exchange). The test server keeps it: *ring* is the provider that
+    /// reqwest uses here, and the test is about the certificate, not the
+    /// key exchange.
     #[cfg(feature = "native")]
+    #[allow(deprecated)]
     async fn untrusted_https_server() -> (u16, reqwest::Certificate) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let signed = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();

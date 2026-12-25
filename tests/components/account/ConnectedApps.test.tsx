@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ConnectedApps } from "@/components/account/ConnectedApps";
+import { apiBook } from "@/tests/helpers/api-fixtures";
 
 const APPS = [
   {
@@ -29,6 +30,8 @@ function json(status: number, body: unknown): Response {
   return { ok: status >= 200 && status < 300, status, json: async () => body } as Response;
 }
 
+const BOOKS = [apiBook({ id: 1, name: "Household", role: "owner" })];
+
 describe("ConnectedApps", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -39,7 +42,7 @@ describe("ConnectedApps", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: RequestInfo | URL) =>
-        url === "/api/books" ? json(200, [{ id: 1, name: "Household", role: "owner" }]) : json(200, APPS)
+        url === "/api/books" ? json(200, BOOKS) : json(200, APPS)
       )
     );
     render(<ConnectedApps />);
@@ -48,7 +51,7 @@ describe("ConnectedApps", () => {
   });
 
   it("lists each app with its host", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => json(200, APPS)));
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => json(200, url === "/api/books" ? BOOKS : APPS)));
     render(<ConnectedApps />);
     expect(await screen.findByText("Claude")).toBeInTheDocument();
     expect(screen.getByText(/Returns to claude\.ai/)).toBeInTheDocument();
@@ -56,8 +59,8 @@ describe("ConnectedApps", () => {
   });
 
   it("disconnects an app", async () => {
-    const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) =>
-      init?.method === "DELETE" ? json(200, { success: true }) : json(200, APPS)
+    const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === "DELETE" ? json(200, { success: true }) : json(200, url === "/api/books" ? BOOKS : APPS)
     );
     vi.stubGlobal("fetch", fetchMock);
     render(<ConnectedApps />);

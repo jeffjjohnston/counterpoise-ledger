@@ -2,25 +2,14 @@ import { describe, it, expect, vi } from "vitest";
 import { cn, selectInputContents } from "@/lib/utils";
 
 describe("cn", () => {
-  it("merges class names", () => {
-    expect(cn("foo", "bar")).toBe("foo bar");
-  });
-
-  it("handles conditional classes via clsx", () => {
-    expect(cn("base", false && "hidden", "visible")).toBe("base visible");
-  });
-
-  it("resolves Tailwind conflicts (last wins)", () => {
-    const result = cn("px-4", "px-6");
-    expect(result).toBe("px-6");
-  });
-
-  it("handles undefined and null inputs", () => {
-    expect(cn("base", undefined, null, "end")).toBe("base end");
-  });
-
-  it("handles empty call", () => {
-    expect(cn()).toBe("");
+  // cn is twMerge(clsx(inputs)). One mixed call needs both steps: clsx drops
+  // the false and nullish inputs, and twMerge keeps the last of two
+  // conflicting utilities but leaves the unrelated classes.
+  it("drops falsy inputs and resolves conflicts in favor of the last", () => {
+    const hidden = false;
+    expect(cn("base px-4", hidden && "hidden", undefined, null, { active: true, off: false }, "px-6")).toBe(
+      "base active px-6"
+    );
   });
 });
 

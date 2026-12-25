@@ -24,6 +24,8 @@ import { useConfirm } from "@/components/ui/ConfirmProvider";
 import { useBookAccounts } from "@/components/BookAccountsProvider";
 import { useTransactionEditor } from "@/hooks/useTransactionEditor";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { LoadingRegion } from "@/components/ui/LoadingRegion";
 
 type PayeeDetail = {
   id: number;
@@ -322,10 +324,10 @@ function PayeeDetailView({ bookId, payeeId }: { bookId: string; payeeId: number 
   if (loading) {
     return (
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="animate-pulse space-y-4">
-          <div className="h-8 bg-surface-tertiary rounded w-48" />
-          <div className="h-64 bg-surface-tertiary rounded-lg" />
-        </div>
+        <LoadingRegion label="Loading the payee" className="space-y-4">
+          <Skeleton className="h-8 rounded w-48" />
+          <Skeleton className="h-64 rounded-lg" />
+        </LoadingRegion>
       </div>
     );
   }

@@ -57,7 +57,7 @@ function AccountBalanceLine({ bookId, accountId, accountType, refreshKey, range 
 
   if (failedKey === key) return <p className="text-sm text-fg-danger">Could not load the balance history.</p>;
   if (loaded?.key !== key) {
-    return <ChartPlaceholder testId="account-balance-placeholder" height={height} />;
+    return <ChartPlaceholder testId="account-balance-placeholder" label="Loading balance history" height={height} />;
   }
   const data = toAccountBalanceChart(loaded.points, accountType, range);
   if (!data) return <p className="text-sm text-fg-tertiary">Not enough history to chart yet.</p>;

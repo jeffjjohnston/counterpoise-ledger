@@ -1,5 +1,6 @@
 //! Plaid connections, account mappings, and the sync read routes.
 
+use crate::validation::path_row_id_number;
 use crate::{
     book_auth::{AccessLevel, authenticate_book},
     book_scope::{BookAccess, Owner},
@@ -235,7 +236,7 @@ pub(crate) async fn create_token(
     const FAILURE: &str = "Failed to create sync token";
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Owner, FAILURE).await?;
-    let body = parse_json_body(&body, FAILURE)?;
+    let body = parse_json_body(&body)?;
     let institution = required_text(&body, "financialInstitution", CREATE_TOKEN_REQUIRED)?;
     let item_id = required_text(&body, "itemId", CREATE_TOKEN_REQUIRED)?;
     let access_token = required_text(&body, "accessToken", CREATE_TOKEN_REQUIRED)?;
@@ -296,7 +297,7 @@ pub(crate) async fn update_token(
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Owner, FAILURE).await?;
     let token_id = finite_path_id(&raw_id, INVALID_TOKEN_ID)?;
-    let body = parse_json_body(&body, FAILURE)?;
+    let body = parse_json_body(&body)?;
     let institution = required_text(&body, "financialInstitution", UPDATE_TOKEN_REQUIRED)?;
     let item_id = required_text(&body, "itemId", UPDATE_TOKEN_REQUIRED)?;
     // A value that is not a string, or is blank after trimming, keeps the
@@ -307,7 +308,7 @@ pub(crate) async fn update_token(
         .map(|value| value.trim_matches(is_js_whitespace))
         .filter(|value| !value.is_empty());
 
-    let token_id = database_id(token_id, FAILURE)?;
+    let token_id = path_row_id_number(token_id, TOKEN_NOT_FOUND)?;
     let Some(stored) = token_in_book(&state, book.book_id(), token_id, FAILURE).await? else {
         return Err(error(StatusCode::NOT_FOUND, TOKEN_NOT_FOUND));
     };
@@ -380,7 +381,7 @@ pub(crate) async fn delete_token(
     const FAILURE: &str = "Failed to delete sync token";
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Owner, FAILURE).await?;
-    let token_id = database_id(finite_path_id(&raw_id, INVALID_TOKEN_ID)?, FAILURE)?;
+    let token_id = path_row_id_number(finite_path_id(&raw_id, INVALID_TOKEN_ID)?, TOKEN_NOT_FOUND)?;
     // The lease name has no book in it, so prove the book first. A member of
     // another book must not hold the lease of this connection.
     if token_in_book(&state, book.book_id(), token_id, FAILURE)
@@ -420,7 +421,7 @@ pub(crate) async fn clear_sync_data(
     const FAILURE: &str = "Failed to reset sync";
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
-    let token_id = database_id(finite_path_id(&raw_id, INVALID_TOKEN_ID)?, FAILURE)?;
+    let token_id = path_row_id_number(finite_path_id(&raw_id, INVALID_TOKEN_ID)?, TOKEN_NOT_FOUND)?;
     if token_in_book(&state, book.book_id(), token_id, FAILURE)
         .await?
         .is_none()
@@ -590,7 +591,7 @@ pub(crate) async fn list_token_accounts(
     const FAILURE: &str = "Failed to fetch token Plaid accounts";
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Read, FAILURE).await?;
-    let token_id = database_id(finite_path_id(&raw_id, INVALID_TOKEN_ID)?, FAILURE)?;
+    let token_id = path_row_id_number(finite_path_id(&raw_id, INVALID_TOKEN_ID)?, TOKEN_NOT_FOUND)?;
     token_in_book(&state, book.book_id(), token_id, FAILURE)
         .await?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, TOKEN_NOT_FOUND))?;
@@ -612,7 +613,7 @@ pub(crate) async fn refresh_token_accounts(
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Owner, FAILURE).await?;
     let owner = book.owner()?;
-    let token_id = database_id(finite_path_id(&raw_id, INVALID_TOKEN_ID)?, FAILURE)?;
+    let token_id = path_row_id_number(finite_path_id(&raw_id, INVALID_TOKEN_ID)?, TOKEN_NOT_FOUND)?;
     let token = token_in_book(&state, book.book_id(), token_id, FAILURE)
         .await?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, TOKEN_NOT_FOUND))?;
@@ -709,9 +710,9 @@ pub(crate) async fn set_token_accounts(
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Owner, FAILURE).await?;
     let token_id = finite_path_id(&raw_id, INVALID_TOKEN_ID)?;
-    let body = parse_json_body(&body, FAILURE)?;
+    let body = parse_json_body(&body)?;
     let assignments = validate_assignments(&body)?;
-    let token_id = database_id(token_id, FAILURE)?;
+    let token_id = path_row_id_number(token_id, TOKEN_NOT_FOUND)?;
     if token_in_book(&state, book.book_id(), token_id, FAILURE)
         .await?
         .is_none()
@@ -1089,7 +1090,7 @@ pub(crate) async fn pending_transactions(
         .query(
             &format!(
                 "SELECT id, book_id, name, type AS account_type, subtype, parent_id, is_active,
-                is_favorite, is_investment_cash, icon, created_at, updated_at
+                is_favorite, is_investment_cash, icon, owner, created_at, updated_at
          FROM accounts WHERE id {in1}",
                 in1 = sql::in_integers("?1")
             ),
@@ -1178,10 +1179,14 @@ pub(crate) async fn transaction_plaid_link(
     const FAILURE: &str = "Failed to fetch Plaid link";
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Read, FAILURE).await?;
-    let Some(transaction_id) = parse_int_prefix_number(&raw_id) else {
+    // An ID that is not a number, or is outside the int4 range, names no
+    // transaction, so it has no link.
+    let Some(transaction_id) = parse_int_prefix_number(&raw_id)
+        .filter(|id| (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(id))
+        .map(|id| id as i32)
+    else {
         return Ok(Json(Value::Null));
     };
-    let transaction_id = database_id(transaction_id, FAILURE)?;
     let row: Option<PlaidLinkRow> = state.database.query_optional("SELECT id, plaid_transaction_id, date, authorized_date, amount_cents, name, merchant_name,
                 original_description, pending, iso_currency_code, category_primary,
                 category_detailed, raw_json
@@ -1208,7 +1213,7 @@ pub(crate) async fn unlink_transaction(
     let access = book.write()?;
     let transaction_id =
         parse_int_prefix_number(&raw_id).ok_or_else(|| bad_request("Invalid transaction ID"))?;
-    let transaction_id = database_id(transaction_id, FAILURE)?;
+    let transaction_id = path_row_id_number(transaction_id, "No Plaid link found")?;
     fn database(cause: impl std::fmt::Display) -> ApiError {
         internal_error(cause, FAILURE)
     }

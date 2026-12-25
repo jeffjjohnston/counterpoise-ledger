@@ -1,3 +1,4 @@
+use crate::validation::path_row_id;
 use crate::{
     body::{
         NonEmpty, Nullable, NullablePositiveInt, present, string_enum, string_or_null_schema,
@@ -69,7 +70,7 @@ fn parse_account_query(raw: Option<&str>) -> Result<AccountQuery, ApiError> {
 }
 
 const ACCOUNT_COLUMNS: &str = "id, book_id, name, type AS account_type, subtype, parent_id,
-    is_active, is_favorite, is_investment_cash, icon, created_at, updated_at";
+    is_active, is_favorite, is_investment_cash, icon, owner, created_at, updated_at";
 
 #[derive(Clone, ledger_db::store::FromRow, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,6 +86,7 @@ struct AccountRow {
     is_favorite: bool,
     is_investment_cash: bool,
     icon: Option<String>,
+    owner: Option<String>,
     #[serde(serialize_with = "serialize_timestamp")]
     created_at: NaiveDateTime,
     #[serde(serialize_with = "serialize_timestamp")]
@@ -153,11 +155,15 @@ fn account_with_children(
     Ok(Some(AccountWithChildren { account, children }))
 }
 
-/// The account `[id]` handlers in Node call `parseInt(id)` with no radix, so
-/// `0x1F` is account 31. NaN or a value outside the int4 range makes the Node
-/// query fail, and the caller returns its 500 message.
-fn account_path_id(raw: &str) -> Option<i32> {
-    parse_int_auto_radix(raw)?.try_into().ok()
+/// The account `[id]` handlers read the ID with `parseInt(id)` and no radix,
+/// so `0x1F` is account 31. A value that is not a number is 400; one outside
+/// the int4 range names no account, so it is 404.
+fn account_path_id(raw: &str) -> Result<i32, ApiError> {
+    path_row_id(
+        parse_int_auto_radix(raw),
+        "Invalid account id",
+        "Account not found",
+    )
 }
 
 string_enum! {
@@ -233,6 +239,52 @@ impl PartialSchema for AccountIcon {
 
 impl ToSchema for AccountIcon {}
 
+/// The longest owner label, in characters (grapheme clusters).
+pub(crate) const ACCOUNT_OWNER_MAX: usize = 40;
+
+/// The rule of an account owner label. Text that is blank after a trim of
+/// JavaScript white space means "no owner", so it is `Ok(None)`. Other text
+/// is kept as trimmed and must be at most `ACCOUNT_OWNER_MAX` characters.
+pub(crate) fn account_owner(text: &str) -> Result<Option<String>, &'static str> {
+    let text = text.trim_matches(is_js_whitespace);
+    if text.is_empty() {
+        Ok(None)
+    } else if text.graphemes(true).count() <= ACCOUNT_OWNER_MAX {
+        Ok(Some(text.to_owned()))
+    } else {
+        Err("must be at most 40 characters")
+    }
+}
+
+/// The owner field of an account body. `null` and blank text are `None`:
+/// no owner. In the schema: a string or null.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct AccountOwner(Option<String>);
+
+impl AccountOwner {
+    fn into_option(self) -> Option<String> {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for AccountOwner {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match Value::deserialize(deserializer)? {
+            Value::Null => Ok(Self(None)),
+            Value::String(text) => account_owner(&text).map(Self).map_err(D::Error::custom),
+            _ => Err(D::Error::custom("must be a string or null")),
+        }
+    }
+}
+
+impl PartialSchema for AccountOwner {
+    fn schema() -> RefOr<Schema> {
+        string_or_null_schema()
+    }
+}
+
+impl ToSchema for AccountOwner {}
+
 // The body of `POST /api/b/{bookId}/accounts`. This struct is the validator
 // and the source of `CreateAccountBody` in the API contract: see
 // `crate::body`.
@@ -260,6 +312,10 @@ pub(crate) struct CreateAccountBody {
     #[serde(default)]
     #[schema(inline, nullable = false)]
     icon: Option<AccountIcon>,
+    /// Whose account this is, such as a person's name or Joint, up to 40 characters. It is a label only and changes no one's access. Send null or blank text for no owner; a sub-account with no owner shows its parent's owner.
+    #[serde(default)]
+    #[schema(inline, nullable = false)]
+    owner: Option<AccountOwner>,
 }
 
 /// The values of a create. They are the only values that the insert binds.
@@ -270,6 +326,7 @@ pub(crate) struct AccountCreate {
     pub(crate) subtype: Option<AccountSubtype>,
     pub(crate) parent_id: Option<i64>,
     pub(crate) icon: Option<String>,
+    pub(crate) owner: Option<String>,
 }
 
 impl CreateAccountBody {
@@ -284,6 +341,7 @@ impl CreateAccountBody {
                 .and_then(Nullable::into_option)
                 .map(|id| id.get()),
             icon: body.icon.and_then(AccountIcon::into_option),
+            owner: body.owner.and_then(AccountOwner::into_option),
         })
     }
 }
@@ -317,6 +375,10 @@ pub(crate) struct UpdateAccountBody {
     #[serde(default, deserialize_with = "present")]
     #[schema(inline, nullable = false)]
     icon: Option<AccountIcon>,
+    /// Whose account this is, such as a person's name or Joint, up to 40 characters. It is a label only and changes no one's access. Send null or blank text for no owner; a sub-account with no owner shows its parent's owner.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(inline, nullable = false)]
+    owner: Option<AccountOwner>,
 }
 
 /// The changes of an update. The outer `Option` is `None` when the field is
@@ -330,6 +392,7 @@ pub(crate) struct AccountUpdate {
     is_active: Option<bool>,
     is_favorite: Option<bool>,
     icon: Option<Option<String>>,
+    owner: Option<Option<String>>,
 }
 
 impl UpdateAccountBody {
@@ -342,6 +405,7 @@ impl UpdateAccountBody {
             is_active: body.is_active,
             is_favorite: body.is_favorite,
             icon: body.icon.map(AccountIcon::into_option),
+            owner: body.owner.map(AccountOwner::into_option),
         })
     }
 }
@@ -412,7 +476,7 @@ pub(crate) async fn create_account(
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
     let access = book.write()?;
-    let input = CreateAccountBody::read(&parse_json_body(&body, FAILURE)?)?;
+    let input = CreateAccountBody::read(&parse_json_body(&body)?)?;
     require_account_parent(&state.database, book.book_id(), input.parent_id, FAILURE)?;
     let parent_id = input.parent_id.map(|id| id as i32);
 
@@ -420,8 +484,8 @@ pub(crate) async fn create_account(
     let query = format!(
         "INSERT INTO accounts
            (name, type, subtype, parent_id, icon, is_active, book_id, created_at, updated_at,
-            name_fold)
-         VALUES (?1, ?2, ?3, ?4, ?5, true, ?6, ?7, ?7, ?8)
+            name_fold, owner)
+         VALUES (?1, ?2, ?3, ?4, ?5, true, ?6, ?7, ?7, ?8, ?9)
          RETURNING {ACCOUNT_COLUMNS}"
     );
     let account = write_transaction(&state.database, FAILURE, |tx| {
@@ -437,7 +501,8 @@ pub(crate) async fn create_account(
                     &input.icon,
                     book.book_id(),
                     now,
-                    ledger_db::folds::fold(&input.name)
+                    ledger_db::folds::fold(&input.name),
+                    &input.owner
                 ],
             )
             .map_err(database)?;
@@ -469,15 +534,14 @@ pub(crate) async fn update_account(
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
     let access = book.write()?;
-    let input = UpdateAccountBody::read(&parse_json_body(&body, FAILURE)?)?;
+    let account_id = account_path_id(&raw_id)?;
+    let input = UpdateAccountBody::read(&parse_json_body(&body)?)?;
     require_account_parent(
         &state.database,
         book.book_id(),
         input.parent_id.flatten(),
         FAILURE,
     )?;
-    let account_id = account_path_id(&raw_id)
-        .ok_or_else(|| error(StatusCode::INTERNAL_SERVER_ERROR, FAILURE))?;
 
     write_transaction(&state.database, FAILURE, |tx| {
         let database = |cause| internal_error(cause, FAILURE);
@@ -515,6 +579,9 @@ pub(crate) async fn update_account(
         }
         if let Some(icon) = &input.icon {
             update.push(", icon = ").push_bind(icon);
+        }
+        if let Some(owner) = &input.owner {
+            update.push(", owner = ").push_bind(owner);
         }
         update
             .push(" WHERE id = ")
@@ -560,8 +627,7 @@ pub(crate) async fn delete_account(
     const FAILURE: &str = "Failed to delete account";
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
-    let account_id = account_path_id(&raw_id)
-        .ok_or_else(|| error(StatusCode::INTERNAL_SERVER_ERROR, FAILURE))?;
+    let account_id = account_path_id(&raw_id)?;
     // Node checks in this order: transactions, sub-accounts, then the delete.
     // The checks and the delete are one transaction, so no write comes
     // between them.
@@ -626,12 +692,7 @@ pub(crate) async fn get_account(
         "Failed to fetch account",
     )
     .await?;
-    let Some(account_id) = account_path_id(&raw_id) else {
-        return Err(error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Failed to fetch account",
-        ));
-    };
+    let account_id = account_path_id(&raw_id)?;
     let AccountWithChildren { account, children } = account_with_children(
         &state.database,
         book.book_id(),
@@ -835,7 +896,7 @@ pub(crate) mod tests {
         assert_eq!(
             read(json!({
                 "name": " A ", "type": "asset", "subtype": "investment", "parentId": 1.0,
-                "icon": " 👨‍👩‍👧‍👦 ", "bookId": 999, "id": 888
+                "icon": " 👨‍👩‍👧‍👦 ", "owner": " Sarah ", "bookId": 999, "id": 888
             })),
             AccountCreate {
                 // The name is not trimmed.
@@ -844,19 +905,22 @@ pub(crate) mod tests {
                 subtype: Some(AccountSubtype::Investment),
                 parent_id: Some(1),
                 icon: Some("👨‍👩‍👧‍👦".to_owned()),
+                // The owner is trimmed.
+                owner: Some("Sarah".to_owned()),
             }
         );
-        // On a create, null is the same as a field that is not there, and a
-        // blank icon inherits.
+        // On a create, null is the same as a field that is not there, a
+        // blank icon inherits, and a blank owner is no owner.
         for body in [
             json!({"name": "A", "type": "expense"}),
             json!({"name": "A", "type": "expense", "subtype": null, "parentId": null, "icon": null}),
-            json!({"name": "A", "type": "expense", "icon": " "}),
+            json!({"name": "A", "type": "expense", "icon": " ", "owner": " "}),
+            json!({"name": "A", "type": "expense", "owner": null}),
         ] {
             let create = read(body);
             assert_eq!(
-                (create.subtype, create.parent_id, create.icon),
-                (None, None, None)
+                (create.subtype, create.parent_id, create.icon, create.owner),
+                (None, None, None, None)
             );
         }
     }
@@ -900,6 +964,14 @@ pub(crate) mod tests {
                 json!({"name": "A", "type": "asset", "icon": 5}),
                 "icon: must be a string or null",
             ),
+            (
+                json!({"name": "A", "type": "asset", "owner": "x".repeat(41)}),
+                "owner: must be at most 40 characters",
+            ),
+            (
+                json!({"name": "A", "type": "asset", "owner": false}),
+                "owner: must be a string or null",
+            ),
         ] {
             assert_eq!(refusal(body), message);
         }
@@ -924,6 +996,7 @@ pub(crate) mod tests {
                 is_active: Some(false),
                 is_favorite: None,
                 icon: Some(None),
+                owner: None,
             }
         );
         assert_eq!(
@@ -937,6 +1010,23 @@ pub(crate) mod tests {
                 ..AccountUpdate::default()
             }
         );
+        // A null or blank owner clears it; 40 characters of an emoji of
+        // several code points still fit.
+        let forty = "👨‍👩‍👧‍👦".repeat(40);
+        for (owner, expected) in [
+            (json!(null), None),
+            (json!("  "), None),
+            (json!(" Joint "), Some("Joint".to_owned())),
+            (json!(forty.clone()), Some(forty.clone())),
+        ] {
+            assert_eq!(
+                read(json!({ "owner": owner })).unwrap(),
+                AccountUpdate {
+                    owner: Some(expected),
+                    ..AccountUpdate::default()
+                }
+            );
+        }
         for (body, message) in [
             (json!(null), "The request body must be a JSON object"),
             (
@@ -964,6 +1054,7 @@ pub(crate) mod tests {
                 "isFavorite: invalid type: number, expected a boolean",
             ),
             (json!({"icon": []}), "icon: must be a string or null"),
+            (json!({"owner": 1}), "owner: must be a string or null"),
         ] {
             let error = read(body.clone()).unwrap_err();
             assert_eq!(error.status(), StatusCode::BAD_REQUEST, "{body}");

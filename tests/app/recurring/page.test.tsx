@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { apiAccount, apiSplit, apiTransaction } from "@/tests/helpers/api-fixtures";
 import RecurringPage from "@/app/b/[bookId]/recurring/page";
 import { BookChangesProvider } from "@/components/BookChangesProvider";
 import { ToastProvider } from "@/components/ui/ToastProvider";
@@ -55,26 +56,8 @@ vi.mock("@/components/ui/Button", () => ({
 }));
 
 const accountPayload = [
-  {
-    id: 1,
-    name: "Checking",
-    type: "asset",
-    subtype: "bank",
-    parentId: null,
-    isActive: true,
-    isInvestmentCash: false,
-    icon: null,
-  },
-  {
-    id: 2,
-    name: "Rent",
-    type: "expense",
-    subtype: "other",
-    parentId: null,
-    isActive: true,
-    isInvestmentCash: false,
-    icon: null,
-  },
+  apiAccount({ id: 1, name: "Checking", type: "asset", subtype: "bank" }),
+  apiAccount({ id: 2, name: "Rent", type: "expense", subtype: "other" }),
 ];
 
 const longRuleName = "Very Long Recurring Transaction Name For Truncation";
@@ -733,14 +716,13 @@ describe("RecurringPage viewer access", () => {
       if (url === "/api/b/1/transactions/55") {
         return {
           ok: true,
-          json: async () => ({
+          json: async () => apiTransaction({
             id: 55,
             description: "Rent",
-            payeeId: null,
             payee: null,
             splits: [
-              { accountId: 2, amount: 150000 },
-              { accountId: 1, amount: -150000 },
+              apiSplit({ id: 1, transactionId: 55, accountId: 2, amount: 150000, account: { name: "Rent", type: "expense", subtype: "other" } }),
+              apiSplit({ id: 2, transactionId: 55, accountId: 1, amount: -150000, account: { name: "Checking", type: "asset", subtype: "bank" } }),
             ],
           }),
         } as Response;

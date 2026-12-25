@@ -7,7 +7,7 @@ use crate::{
     error::{ApiError, ApiResult, error, error_owned, internal_error},
     platform,
     state::AppState,
-    validation::{database_integer, from_json_bytes, parse_json_body},
+    validation::{from_json_bytes, parse_json_body},
 };
 use axum::{
     Json,
@@ -151,7 +151,7 @@ pub(crate) async fn create_book(
 ) -> ApiResult {
     let user_id = session_user(&state, &headers, "Failed to create book").await?;
     refuse_limited_credential(&state, &headers, "Failed to create book").await?;
-    let body: CreateBookBody = typed_body(&parse_json_body(&body, "Failed to create book")?)?;
+    let body: CreateBookBody = typed_body(&parse_json_body(&body)?)?;
     let name = body.name.into_string();
     let sql = format!(
         "INSERT INTO books (user_id, name, created_at, updated_at) VALUES ($1, $2, $3, $3) RETURNING {BOOK_COLUMNS}"
@@ -171,10 +171,9 @@ pub(crate) async fn update_book(
 ) -> ApiResult {
     let user_id = session_user(&state, &headers, "Failed to update book").await?;
     let book_id = parse_book_id(&raw_book_id)?;
-    let update = UpdateBookBody::read(&parse_json_body(&body, "Failed to update book")?)?;
+    let update = UpdateBookBody::read(&parse_json_body(&body)?)?;
     let name = update.name.map(NonBlank::into_string);
     let upcoming = update.upcoming_days.map(|days| days.get());
-    let book_id = database_integer(book_id, "Failed to update book")?;
     let authenticated = authenticate_book_membership(
         &state,
         user_id,
@@ -216,7 +215,7 @@ pub(crate) async fn delete_book(
     headers: HeaderMap,
 ) -> ApiResult {
     let user_id = session_user(&state, &headers, "Failed to delete book").await?;
-    let book_id = database_integer(parse_book_id(&raw_book_id)?, "Failed to delete book")?;
+    let book_id = parse_book_id(&raw_book_id)?;
     let authenticated = authenticate_book_membership(
         &state,
         user_id,

@@ -169,7 +169,7 @@ describe("TypeSafe settings and cleanup HTTP parity", () => {
     for (const id of ["0", "01", "abc", "1.5"]) {
       await expectError(client, `/api/b/${id}/settings/typesafe`, {}, 400, "Invalid book ID");
     }
-    await expectError(client, "/api/b/99999999999/settings/typesafe", {}, 503, "AI suggestions are temporarily unavailable");
+    await expectError(client, "/api/b/99999999999/settings/typesafe", {}, 404, "Book not found");
     await expectError(client, SETTINGS, json("PATCH", "{"), 400, "Invalid JSON");
     for (const body of [{ enabled: "yes" }, { enabled: true, extra: 1 }, {}, null, [true]]) {
       await expectError(client, SETTINGS, json("PATCH", body), 400, "Expected enabled or entrySuggestionsEnabled: true or false");

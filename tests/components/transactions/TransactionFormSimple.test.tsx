@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { TransactionForm } from "@/components/transactions/TransactionForm";
 import { ToastProvider } from "@/components/ui/ToastProvider";
 import type { AccountWithBalance } from "@/types";
+import { apiPayee } from "@/tests/helpers/api-fixtures";
 
 const renderWithToast = (ui: React.ReactElement) =>
   render(<ToastProvider>{ui}</ToastProvider>);
@@ -34,8 +35,8 @@ const mockAccounts: AccountWithBalance[] = [
     isInvestmentCash: false,
     icon: null,
     isFavorite: false,
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
     balance: 0,
     hasTransactions: true,
   },
@@ -50,8 +51,8 @@ const mockAccounts: AccountWithBalance[] = [
     isInvestmentCash: true,
     icon: null,
     isFavorite: false,
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
     balance: 0,
     hasTransactions: true,
   },
@@ -66,8 +67,8 @@ const mockAccounts: AccountWithBalance[] = [
     isInvestmentCash: false,
     icon: null,
     isFavorite: false,
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
     balance: 0,
     hasTransactions: true,
   },
@@ -82,8 +83,8 @@ const mockAccounts: AccountWithBalance[] = [
     isInvestmentCash: false,
     icon: null,
     isFavorite: false,
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
     balance: 0,
     hasTransactions: true,
   },
@@ -98,8 +99,8 @@ const mockAccounts: AccountWithBalance[] = [
     isInvestmentCash: false,
     icon: null,
     isFavorite: false,
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
     balance: 0,
     hasTransactions: true,
   },
@@ -124,7 +125,7 @@ describe("TransactionForm simple mode", () => {
       if (url.startsWith("/api/b/1/payees")) {
         return Promise.resolve({
           ok: true,
-          json: async () => [{ id: 1, name: "Blue Bottle" }],
+          json: async () => [apiPayee({ id: 1, name: "Blue Bottle" })],
         });
       }
       return Promise.resolve({ ok: true, json: async () => [] });
@@ -353,8 +354,8 @@ describe("TransactionForm simple mode", () => {
           recurringRuleId: null,
           createdBy: null,
           updatedBy: null,
-          createdAt: new Date(),
-          updatedAt: new Date(),
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
           payee: null,
           splits: [
             {
@@ -424,8 +425,8 @@ describe("TransactionForm simple mode", () => {
           recurringRuleId: null,
           createdBy: null,
           updatedBy: null,
-          createdAt: new Date(),
-          updatedAt: new Date(),
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
           payee: null,
           splits: [
             { id: 1, bookId: 1, transactionId: 99, accountId: 4, amount: 1250, account: mockAccounts[3] },
@@ -592,7 +593,7 @@ describe("TransactionForm simple mode", () => {
       if (url.startsWith("/api/b/1/payees")) {
         return Promise.resolve({
           ok: true,
-          json: async () => [{ id: 1, name: "Blue Bottle" }],
+          json: async () => [apiPayee({ id: 1, name: "Blue Bottle" })],
         });
       }
       return Promise.resolve({ ok: true, json: async () => [] });
@@ -688,7 +689,7 @@ describe("TransactionForm simple mode", () => {
       if (url.startsWith("/api/b/1/payees")) {
         return Promise.resolve({
           ok: true,
-          json: async () => [{ id: 1, name: "Blue Bottle" }],
+          json: async () => [apiPayee({ id: 1, name: "Blue Bottle" })],
         });
       }
       return Promise.resolve({ ok: true, json: async () => [] });
@@ -882,7 +883,7 @@ describe("TransactionForm simple mode", () => {
       if (url.startsWith("/api/b/1/payees")) {
         return Promise.resolve({
           ok: true,
-          json: async () => [{ id: 1, name: "IKEA" }, { id: 2, name: "Ikea" }],
+          json: async () => [apiPayee({ id: 1, name: "IKEA" }), apiPayee({ id: 2, name: "Ikea" })],
         });
       }
       return Promise.resolve({ ok: true, json: async () => [] });
@@ -912,7 +913,7 @@ describe("TransactionForm simple mode", () => {
         // Sorted by name, so the newer payee comes first.
         return Promise.resolve({
           ok: true,
-          json: async () => [{ id: 2, name: "IKEA" }, { id: 1, name: "Ikea" }],
+          json: async () => [apiPayee({ id: 2, name: "IKEA" }), apiPayee({ id: 1, name: "Ikea" })],
         });
       }
       return Promise.resolve({ ok: true, json: async () => [] });

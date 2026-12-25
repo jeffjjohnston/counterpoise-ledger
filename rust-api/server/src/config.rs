@@ -46,7 +46,12 @@ impl Config {
                 .filter(|dir| !dir.is_empty())
                 .map(PathBuf::from),
             trust_proxy,
-            public_url: crate::oauth::Issuer::from_env()?,
+            public_url: {
+                // A COUNTERPOISE_PASSKEY_RP_ID that is not a domain stops the
+                // start, as a COUNTERPOISE_PUBLIC_URL that is not an origin does.
+                crate::routes::passkeys::from_env()?;
+                crate::oauth::Issuer::from_env()?
+            },
         })
     }
 

@@ -8,6 +8,9 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { apiGet } from "@/lib/api-client";
 import { type ChartRange, rangeStart } from "@/lib/chart-range";
 import { type PriceHistoryChartRow, toPriceHistoryChart } from "@/lib/price-history-chart";
+import type { ResponseOf } from "@/types/openapi";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { LoadingRegion } from "@/components/ui/LoadingRegion";
 
 /** The most rows that the prices route gives for one request. */
 const MAX_PRICES = 5000;
@@ -33,7 +36,7 @@ function PriceHistoryLine({ bookId, securityId, range, refreshKey }: {
     const start = rangeStart(range, new Date());
     const params = new URLSearchParams({ limit: String(MAX_PRICES) });
     if (start) params.set("startDate", start);
-    apiGet<{ prices?: PriceHistoryChartRow[] }>(`/api/b/${bookId}/securities/${securityId}/prices?${params}`)
+    apiGet<ResponseOf<"listSecurityPrices">>(`/api/b/${bookId}/securities/${securityId}/prices?${params}`)
       .then((data) => {
         if (current) setRows(Array.isArray(data.prices) ? data.prices : []);
       })
@@ -52,7 +55,11 @@ function PriceHistoryLine({ bookId, securityId, range, refreshKey }: {
 
   if (failed) return <p className="text-sm text-fg-danger">Could not load price history.</p>;
   if (rows === null) {
-    return <div data-testid="price-history-placeholder" className="animate-pulse rounded bg-surface-tertiary" style={{ height }} />;
+    return (
+      <LoadingRegion label="Loading price history">
+        <Skeleton data-testid="price-history-placeholder" style={{ height }} />
+      </LoadingRegion>
+    );
   }
   const data = toPriceHistoryChart(rows, range);
   if (!data) return <p className="text-sm text-fg-tertiary">Not enough prices to chart yet.</p>;

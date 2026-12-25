@@ -176,7 +176,8 @@ fn note_id(raw_id: &str) -> Result<i64, ApiError> {
 // Routes
 // ---------------------------------------------------------------------------
 
-/// `GET /api/b/{bookId}/weekly-review/notes`: `{notes}`, in ID order.
+/// `GET /api/b/{bookId}/weekly-review/notes`: `{notes, today}`, the notes
+/// in ID order.
 pub(crate) async fn list_weekly_review_notes(
     State(state): State<AppState>,
     Path(raw_book_id): Path<String>,
@@ -194,7 +195,11 @@ pub(crate) async fn list_weekly_review_notes(
         .map_err(failed)?;
     let today = platform::today();
     let notes: Vec<Value> = rows.iter().map(|row| note_json(row, today)).collect();
-    Ok(no_store(json!({ "notes": notes })))
+    // `today` is in the app's zone: the note form takes its first allowed
+    // date from it, not from the browser's zone.
+    Ok(no_store(
+        json!({ "notes": notes, "today": today.to_string() }),
+    ))
 }
 
 /// `POST /api/b/{bookId}/weekly-review/notes`: `{text, appliesUntil?,

@@ -3,6 +3,7 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BookChangesProvider, useBookChanges, useBookChangesLive } from "@/components/BookChangesProvider";
 import { FakeWebSocket } from "@/tests/helpers/web-socket";
+import { timeoutOnFakeClock } from "@/tests/helpers/abort-timeout";
 import { BOOK_SESSION_ENDED_EVENT } from "@/lib/events";
 let bookId = "1";
 vi.mock("@/lib/navigation", async () =>
@@ -147,6 +148,7 @@ describe("shared book changes", () => {
     view.unmount();
   });
   it("retries when the check after a failed handshake does not answer", async () => {
+    timeoutOnFakeClock();
     let signal: AbortSignal | undefined;
     vi.stubGlobal("fetch", vi.fn((_input: string, init?: RequestInit) => {
       signal = init?.signal ?? undefined;
@@ -167,6 +169,9 @@ describe("shared book changes", () => {
     await act(async () => {});
     view.unmount();
     expect(signal?.aborted).toBe(true);
+    // The limit of the ended check may still be due. Nothing runs after it.
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(FakeWebSocket.instances).toHaveLength(2);
     expect(vi.getTimerCount()).toBe(0);
   });
   it("closes on book switch/logout and ignores obsolete callbacks", async () => {

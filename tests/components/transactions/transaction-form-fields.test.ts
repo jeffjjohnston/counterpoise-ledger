@@ -15,7 +15,8 @@ import {
   type SubmitFields,
 } from "@/components/transactions/transaction-form-fields";
 import type { TransactionWithSplits } from "@/types";
-import type { Account, InvestmentSplit } from "@/types/db";
+import type { AccountRow as Account, InvestmentSplitRow as InvestmentSplit } from "@/types/openapi";
+import { apiInvestmentSplit } from "@/tests/helpers/api-fixtures";
 
 const account = (id: number, overrides: Partial<Account> = {}): Account => ({
   id,
@@ -28,8 +29,8 @@ const account = (id: number, overrides: Partial<Account> = {}): Account => ({
   isFavorite: false,
   isInvestmentCash: false,
   icon: null,
-  createdAt: new Date(0),
-  updatedAt: new Date(0),
+  createdAt: "1970-01-01T00:00:00.000Z",
+  updatedAt: "1970-01-01T00:00:00.000Z",
   ...overrides,
 });
 
@@ -56,8 +57,8 @@ const transaction = (
   recurringRuleId: null,
   createdBy: null,
   updatedBy: null,
-  createdAt: new Date(0),
-  updatedAt: new Date(0),
+  createdAt: "1970-01-01T00:00:00.000Z",
+  updatedAt: "1970-01-01T00:00:00.000Z",
   payee: null,
   splits: splits.map(([acct, amount], i) => ({
     id: i + 1,
@@ -67,18 +68,13 @@ const transaction = (
     amount,
     account: acct,
   })),
-  investmentSplits: investmentSplits.map((split, i) => ({
+  investmentSplits: investmentSplits.map((split, i) => apiInvestmentSplit({
     id: i + 1,
-    bookId: 1,
     transactionId: 9,
     accountId: 1,
     securityId: 10,
-    action: "buy",
     sharesMicros: 0,
     priceMicros: 0,
-    feesCents: 0,
-    splitNumerator: null,
-    splitDenominator: null,
     ...split,
   })),
 });

@@ -4,7 +4,10 @@ import TransactionsPage from "@/app/b/[bookId]/transactions/page";
 import { PRICES_SAVED_EVENT } from "@/lib/events";
 import { toDateString } from "@/lib/formatters";
 import { TRANSACTION_CONFLICT_MESSAGE } from "@/lib/transaction-requests";
-import type { TransactionWithSplits } from "@/types";
+import { apiAccount, apiAccountRow, apiTransactionPage } from "@/tests/helpers/api-fixtures";
+// The server sends the timestamps of a transaction as strings. types/db.ts
+// types them as Date, so the fixtures use the type of the contract.
+import type { Transaction as ApiTransaction } from "@/types/openapi";
 
 const pushMock = vi.fn();
 const replaceMock = vi.fn();
@@ -116,7 +119,7 @@ vi.mock("@/components/ui/Button", () => ({
 }));
 
 const accountsPayload = [
-  {
+  apiAccount({
     id: 1,
     name: "Vanguard 401(k)",
     type: "asset",
@@ -126,8 +129,8 @@ const accountsPayload = [
     isInvestmentCash: false,
     icon: null,
     balance: 0,
-  },
-  {
+  }),
+  apiAccount({
     id: 2,
     name: "Vanguard Cash",
     type: "asset",
@@ -137,7 +140,7 @@ const accountsPayload = [
     isInvestmentCash: true,
     icon: null,
     balance: 0,
-  },
+  }),
 ];
 
 const transactionsPayload = {
@@ -172,8 +175,8 @@ function standardFetchResponse(url: string): Response | undefined {
 }
 
 function makeTransaction(
-  overrides: Partial<TransactionWithSplits> = {}
-): TransactionWithSplits {
+  overrides: Partial<ApiTransaction> = {}
+): ApiTransaction {
   return {
     id: 7,
     bookId: 1,
@@ -187,8 +190,8 @@ function makeTransaction(
     recurringRuleId: null,
     createdBy: null,
     updatedBy: null,
-    createdAt: new Date("2024-06-01T00:00:00.000Z"),
-    updatedAt: new Date("2024-06-01T00:00:00.000Z"),
+    createdAt: "2024-06-01T00:00:00.000Z",
+    updatedAt: "2024-06-01T00:00:00.000Z",
     payee: null,
     splits: [],
     investmentSplits: [],
@@ -419,7 +422,13 @@ describe("TransactionsPage", () => {
       if (url === "/api/b/1/accounts/1" && init?.method === "PUT") {
         return {
           ok: true,
-          json: async () => ({ ...accountsPayload[0], isFavorite: true }),
+          // The PUT answers with the account and its child rows, with no balance.
+          json: async () => ({
+            ...apiAccountRow({
+              id: 1, name: "Vanguard 401(k)", type: "asset", subtype: "investment", isFavorite: true,
+            }),
+            children: [],
+          }),
         } as Response;
       }
       if (url.startsWith("/api/b/1/transactions")) {
@@ -654,7 +663,7 @@ describe("TransactionsPage", () => {
   it("re-fetches the target account and keeps the highlight after a client navigation", async () => {
     const targetAccounts = [
       ...accountsPayload,
-      {
+      apiAccount({
         id: 42,
         name: "Checking",
         type: "asset",
@@ -664,7 +673,7 @@ describe("TransactionsPage", () => {
         isInvestmentCash: false,
         icon: null,
         balance: 0,
-      },
+      }),
     ];
 
     const highlightedTransaction = {
@@ -680,12 +689,12 @@ describe("TransactionsPage", () => {
       recurringRuleId: null,
       createdBy: null,
       updatedBy: null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: "2026-02-05T00:00:00.000Z",
+      updatedAt: "2026-02-05T00:00:00.000Z",
       payee: null,
       splits: [],
       investmentSplits: [],
-    } as unknown as TransactionWithSplits;
+    } satisfies ApiTransaction;
 
     const transactionsUrls: string[] = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -766,7 +775,7 @@ describe("TransactionsPage", () => {
       ).toBe(true);
       expect(transactionListProps?.highlightTransactionId).toBe(99);
       expect(
-        (transactionListProps?.transactions as TransactionWithSplits[]).map(
+        (transactionListProps?.transactions as ApiTransaction[]).map(
           (tx) => tx.id
         )
       ).toContain(99);
@@ -774,7 +783,7 @@ describe("TransactionsPage", () => {
   });
 
   it("stops auto-retrying after a failed \"load more\" and lets the user retry manually", async () => {
-    const buildTransaction = (id: number): TransactionWithSplits => ({
+    const buildTransaction = (id: number): ApiTransaction => ({
       id,
       bookId: 1,
       date: "2026-02-05",
@@ -787,8 +796,8 @@ describe("TransactionsPage", () => {
       recurringRuleId: null,
       createdBy: null,
       updatedBy: null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: "2026-02-05T00:00:00.000Z",
+      updatedAt: "2026-02-05T00:00:00.000Z",
       payee: null,
       splits: [],
       investmentSplits: [],
@@ -837,12 +846,12 @@ describe("TransactionsPage", () => {
           }
           return {
             ok: true,
-            json: async () => ({ transactions: secondPage, totalCount: 75 }),
+            json: async () => apiTransactionPage({ transactions: secondPage, totalCount: 75 }),
           } as Response;
         }
         return {
           ok: true,
-          json: async () => ({ transactions: firstPage, totalCount: 75 }),
+          json: async () => apiTransactionPage({ transactions: firstPage, totalCount: 75 }),
         } as Response;
       }
       if (url.startsWith("/api/b/1/investments/positions")) {
@@ -932,7 +941,7 @@ describe("TransactionsPage", () => {
     // this is the case fetchTransactionsPage used to swallow by parsing the
     // error body as an empty page, which dropped totalCount to 0 and made
     // the load-more sentinel (and any retry) disappear entirely.
-    const buildTransaction = (id: number): TransactionWithSplits => ({
+    const buildTransaction = (id: number): ApiTransaction => ({
       id,
       bookId: 1,
       date: "2026-02-05",
@@ -945,8 +954,8 @@ describe("TransactionsPage", () => {
       recurringRuleId: null,
       createdBy: null,
       updatedBy: null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: "2026-02-05T00:00:00.000Z",
+      updatedAt: "2026-02-05T00:00:00.000Z",
       payee: null,
       splits: [],
       investmentSplits: [],
@@ -999,12 +1008,12 @@ describe("TransactionsPage", () => {
           }
           return {
             ok: true,
-            json: async () => ({ transactions: secondPage, totalCount: 75 }),
+            json: async () => apiTransactionPage({ transactions: secondPage, totalCount: 75 }),
           } as Response;
         }
         return {
           ok: true,
-          json: async () => ({ transactions: firstPage, totalCount: 75 }),
+          json: async () => apiTransactionPage({ transactions: firstPage, totalCount: 75 }),
         } as Response;
       }
       if (url.startsWith("/api/b/1/investments/positions")) {
@@ -1090,9 +1099,9 @@ describe("TransactionsPage", () => {
   it("reloads the transaction after an in-modal Plaid unlink, so the next save sends the new updatedAt", async () => {
     const original = makeTransaction({
       id: 7,
-      updatedAt: new Date("2024-06-01T00:00:00.000Z"),
+      updatedAt: "2024-06-01T00:00:00.000Z",
     });
-    const reloaded = { ...original, updatedAt: new Date("2024-06-02T00:00:00.000Z") };
+    const reloaded = { ...original, updatedAt: "2024-06-02T00:00:00.000Z" };
     const putBodies: Array<Record<string, unknown>> = [];
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1122,7 +1131,7 @@ describe("TransactionsPage", () => {
     await waitFor(() => expect(transactionListProps?.onEdit).toBeTypeOf("function"));
 
     act(() => {
-      (transactionListProps!.onEdit as (t: TransactionWithSplits) => void)(original);
+      (transactionListProps!.onEdit as (t: ApiTransaction) => void)(original);
     });
 
     await waitFor(() => expect(transactionFormProps?.onPlaidUnlinked).toBeTypeOf("function"));
@@ -1135,7 +1144,7 @@ describe("TransactionsPage", () => {
     // The modal's editingTransaction now carries the reloaded (newer) updatedAt.
     await waitFor(() =>
       expect(
-        (transactionFormProps?.editingTransaction as TransactionWithSplits | null)?.updatedAt
+        (transactionFormProps?.editingTransaction as ApiTransaction | null)?.updatedAt
       ).toEqual(reloaded.updatedAt)
     );
 
@@ -1150,18 +1159,18 @@ describe("TransactionsPage", () => {
     // The save must send the NEW (reloaded) updatedAt, not the stale one the
     // modal opened with — otherwise the server refuses it as a conflict.
     expect(putBodies).toHaveLength(1);
-    expect(putBodies[0].expectedUpdatedAt).toBe(reloaded.updatedAt.toISOString());
+    expect(putBodies[0].expectedUpdatedAt).toBe("2024-06-02T00:00:00.000Z");
   });
 
   it("keeps the editor open on a 409 save, blocks the save, and reloads the latest version", async () => {
     const editing = makeTransaction({
       id: 8,
-      updatedAt: new Date("2024-06-01T00:00:00.000Z"),
+      updatedAt: "2024-06-01T00:00:00.000Z",
     });
     const latest = makeTransaction({
       id: 8,
       description: "Changed by another user",
-      updatedAt: new Date("2024-06-02T00:00:00.000Z"),
+      updatedAt: "2024-06-02T00:00:00.000Z",
     });
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1194,7 +1203,7 @@ describe("TransactionsPage", () => {
     await waitFor(() => expect(transactionListProps?.onEdit).toBeTypeOf("function"));
 
     act(() => {
-      (transactionListProps!.onEdit as (t: TransactionWithSplits) => void)(editing);
+      (transactionListProps!.onEdit as (t: ApiTransaction) => void)(editing);
     });
 
     await waitFor(() => expect(transactionFormProps?.onSubmit).toBeTypeOf("function"));
@@ -1225,7 +1234,7 @@ describe("TransactionsPage", () => {
     expect(screen.getByTestId("edit-transaction-form")).toBeInTheDocument();
     expect(transactionFormProps!.conflict).toBe(false);
     expect(
-      (transactionFormProps!.editingTransaction as TransactionWithSplits).description
+      (transactionFormProps!.editingTransaction as ApiTransaction).description
     ).toBe("Changed by another user");
   });
 
@@ -1259,7 +1268,7 @@ describe("TransactionsPage", () => {
 
     await waitFor(() => expect(transactionListProps?.onEdit).toBeTypeOf("function"));
     act(() => {
-      (transactionListProps!.onEdit as (t: TransactionWithSplits) => void)(editing);
+      (transactionListProps!.onEdit as (t: ApiTransaction) => void)(editing);
     });
     await waitFor(() => expect(transactionFormProps?.onDelete).toBeTypeOf("function"));
 
@@ -1275,12 +1284,12 @@ describe("TransactionsPage", () => {
     const original = makeTransaction({
       id: 9,
       isReconciled: false,
-      updatedAt: new Date("2024-06-01T00:00:00.000Z"),
+      updatedAt: "2024-06-01T00:00:00.000Z",
     });
     const afterToggle = {
       ...original,
       isReconciled: true,
-      updatedAt: new Date("2024-06-03T00:00:00.000Z"),
+      updatedAt: "2024-06-03T00:00:00.000Z",
       updatedBy: 5,
     };
     const putBodies: Array<Record<string, unknown>> = [];
@@ -1312,7 +1321,7 @@ describe("TransactionsPage", () => {
     await waitFor(() => {
       expect(transactionListProps?.onToggleReconciled).toBeTypeOf("function");
       expect(
-        (transactionListProps?.transactions as TransactionWithSplits[] | undefined)?.some(
+        (transactionListProps?.transactions as ApiTransaction[] | undefined)?.some(
           (t) => t.id === 9
         )
       ).toBe(true);
@@ -1328,18 +1337,18 @@ describe("TransactionsPage", () => {
     });
 
     await waitFor(() => {
-      const row = (transactionListProps?.transactions as TransactionWithSplits[]).find(
+      const row = (transactionListProps?.transactions as ApiTransaction[]).find(
         (t) => t.id === 9
       );
       expect(row?.updatedAt).toEqual(afterToggle.updatedAt);
     });
 
     const rowAfterToggle = (
-      transactionListProps!.transactions as TransactionWithSplits[]
+      transactionListProps!.transactions as ApiTransaction[]
     ).find((t) => t.id === 9)!;
 
     act(() => {
-      (transactionListProps!.onEdit as (t: TransactionWithSplits) => void)(rowAfterToggle);
+      (transactionListProps!.onEdit as (t: ApiTransaction) => void)(rowAfterToggle);
     });
 
     await waitFor(() => expect(transactionFormProps?.onSubmit).toBeTypeOf("function"));
@@ -1357,8 +1366,8 @@ describe("TransactionsPage", () => {
     // carry the updatedAt from the toggle response, not the stale value the
     // row had when the page loaded it.
     expect(putBodies).toHaveLength(2);
-    expect(putBodies[0].expectedUpdatedAt).toBe(original.updatedAt.toISOString());
-    expect(putBodies[1].expectedUpdatedAt).toBe(afterToggle.updatedAt.toISOString());
+    expect(putBodies[0].expectedUpdatedAt).toBe("2024-06-01T00:00:00.000Z");
+    expect(putBodies[1].expectedUpdatedAt).toBe("2024-06-03T00:00:00.000Z");
   });
 
   describe("row writes and the revision check", () => {
@@ -1366,7 +1375,7 @@ describe("TransactionsPage", () => {
       id: 9,
       date: "2024-06-03",
       isReconciled: false,
-      updatedAt: new Date("2024-06-01T00:00:00.000Z"),
+      updatedAt: "2024-06-01T00:00:00.000Z",
     });
 
     /** A register with one row. Each PUT to the row gets `putResponse`. */
@@ -1404,7 +1413,7 @@ describe("TransactionsPage", () => {
       fetchMock.mock.calls.filter(([input]) => String(input).startsWith("/api/b/1/transactions?")).length;
 
     const shownRow = () =>
-      (transactionListProps?.transactions as TransactionWithSplits[] | undefined)?.find((t) => t.id === 9);
+      (transactionListProps?.transactions as ApiTransaction[] | undefined)?.find((t) => t.id === 9);
 
     async function renderWithRow() {
       render(<TransactionsPage />);
@@ -1470,7 +1479,7 @@ describe("TransactionsPage", () => {
     });
 
     it("sends the revision with Move to next business day", async () => {
-      const moved = { ...row, date: "2024-06-04", updatedAt: new Date("2024-06-05T00:00:00.000Z") };
+      const moved = { ...row, date: "2024-06-04", updatedAt: "2024-06-05T00:00:00.000Z" };
       const { putBodies } = stubRowFetch(() => ({ ok: true, json: async () => moved }) as Response);
       await renderWithRow();
 
@@ -1524,6 +1533,103 @@ describe("TransactionsPage", () => {
         await first;
       });
       expect(shownRow()?.isReconciled).toBe(true);
+    });
+
+    // The list puts these two callbacks in the context that every memoized
+    // row gets. A new callback on each rows update renders every row again.
+    const rowCallbacks = () => ({
+      onToggleReconciled: transactionListProps!.onToggleReconciled,
+      onMoveToNextBusinessDay: transactionListProps!.onMoveToNextBusinessDay,
+    });
+
+    // The callbacks read the row from a ref, so each write must still send
+    // the updatedAt that the write before it merged in.
+    it("keeps the row callbacks across toggles and a move, and each write reads the latest row", async () => {
+      const { putBodies } = stubRowFetch(() => {
+        const body = { ...putBodies[putBodies.length - 1] };
+        delete body.expectedUpdatedAt;
+        return {
+          ok: true,
+          json: async () => ({
+            ...row,
+            ...body,
+            updatedAt: `2024-06-0${4 + putBodies.length}T00:00:00.000Z`,
+          }),
+        } as Response;
+      });
+      await renderWithRow();
+      const before = rowCallbacks();
+
+      await act(async () => {
+        await toggle(true);
+      });
+      await act(async () => {
+        await toggle(false);
+      });
+      await act(async () => {
+        await move();
+      });
+
+      expect(putBodies).toEqual([
+        { isReconciled: true, expectedUpdatedAt: "2024-06-01T00:00:00.000Z" },
+        { isReconciled: false, expectedUpdatedAt: "2024-06-05T00:00:00.000Z" },
+        { date: "2024-06-04", expectedUpdatedAt: "2024-06-06T00:00:00.000Z" },
+      ]);
+      expect(rowCallbacks().onToggleReconciled).toBe(before.onToggleReconciled);
+      expect(rowCallbacks().onMoveToNextBusinessDay).toBe(before.onMoveToNextBusinessDay);
+    });
+
+    it("keeps the row callbacks when a load more appends rows", async () => {
+      let observerCallback: IntersectionObserverCallback | null = null;
+      vi.stubGlobal(
+        "IntersectionObserver",
+        vi.fn(function (
+          this: { observe: () => void; unobserve: () => void; disconnect: () => void },
+          callback: IntersectionObserverCallback
+        ) {
+          observerCallback = callback;
+          this.observe = () => {};
+          this.unobserve = () => {};
+          this.disconnect = () => {};
+        }) as unknown as typeof IntersectionObserver
+      );
+      const firstPage = Array.from({ length: 50 }, (_, i) => makeTransaction({ id: i + 1 }));
+      const secondPage = Array.from({ length: 5 }, (_, i) => makeTransaction({ id: i + 51 }));
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url = typeof input === "string" ? input : input.toString();
+          if (url.startsWith("/api/b/1/transactions")) {
+            const transactions = url.includes("offset=50") ? secondPage : firstPage;
+            return {
+              ok: true,
+              json: async () => apiTransactionPage({ transactions, totalCount: 55 }),
+            } as Response;
+          }
+          const standard = standardFetchResponse(url);
+          if (standard) return standard;
+          throw new Error(`Unexpected fetch url: ${url}`);
+        })
+      );
+
+      render(<TransactionsPage />);
+      await waitFor(() => {
+        expect(screen.getByText("Scroll for more")).toBeInTheDocument();
+        expect(observerCallback).not.toBeNull();
+      });
+      const before = rowCallbacks();
+
+      await act(async () => {
+        observerCallback!(
+          [{ isIntersecting: true } as IntersectionObserverEntry],
+          {} as IntersectionObserver
+        );
+      });
+      await waitFor(() =>
+        expect((transactionListProps?.transactions as unknown[] | undefined)?.length).toBe(55)
+      );
+      expect(rowCallbacks().onToggleReconciled).toBe(before.onToggleReconciled);
+      expect(rowCallbacks().onMoveToNextBusinessDay).toBe(before.onMoveToNextBusinessDay);
     });
   });
 
@@ -1799,7 +1905,7 @@ describe("TransactionsPage", () => {
     });
   });
   describe("balance chart", () => {
-    const checking = {
+    const checking = apiAccount({
       id: 3,
       name: "Checking",
       type: "asset",
@@ -1809,7 +1915,7 @@ describe("TransactionsPage", () => {
       isInvestmentCash: false,
       icon: null,
       balance: 0,
-    };
+    });
 
     function stubFetch() {
       const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -1871,6 +1977,10 @@ describe("TransactionsPage", () => {
 
     it("shows no chart for All Transactions", async () => {
       searchParamsValue = new URLSearchParams("");
+      // An earlier test selected Checking. The register opens a remembered
+      // active account when the URL names none, and this test is about the
+      // view of all accounts.
+      localStorage.removeItem("lastSelectedAccountId:1");
       stubFetch();
       render(<TransactionsPage />);
       await waitFor(() => expect(transactionListProps?.isLoading).toBe(false));
@@ -1891,10 +2001,10 @@ describe("TransactionsPage", () => {
   // The register keeps its scroll offset in sessionStorage when the view
   // goes, and scrolls back when the same view mounts again (Back).
   describe("saved register view", () => {
-    const checking = {
+    const checking = apiAccount({
       id: 3, name: "Checking", type: "asset", subtype: "bank", parentId: null,
       isFavorite: false, isInvestmentCash: false, icon: null, balance: 0,
-    };
+    });
     const rows = Array.from({ length: 66 }, (_, i) => makeTransaction({ id: i + 1, description: `Row ${i + 1}` }));
 
     beforeEach(() => {

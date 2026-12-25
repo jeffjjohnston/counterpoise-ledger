@@ -10,6 +10,9 @@ import type { BookRole } from "@/lib/book-roles";
 import { useToast } from "@/components/ui/ToastProvider";
 import { useConfirm } from "@/components/ui/ConfirmProvider";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import type { ResponseOf } from "@/types/openapi";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { LoadingRegion } from "@/components/ui/LoadingRegion";
 
 interface Book {
   id: number;
@@ -64,7 +67,7 @@ export default function BookSelectorPage() {
 
   const fetchBooks = useCallback(async () => {
     try {
-      const data = await apiGet<Book[]>("/api/books");
+      const data = await apiGet<ResponseOf<"listBooks">>("/api/books");
       setBooks(data);
     } catch (err) {
       setError(toMessage(err, "Could not load books."));
@@ -112,7 +115,7 @@ export default function BookSelectorPage() {
     setError("");
 
     try {
-      const book = await apiPost<Book>("/api/books", { name });
+      const book = await apiPost<ResponseOf<"createBook">>("/api/books", { name });
       setNewBookName("");
       setBooks((prev) => [...prev, book]);
     } catch (err) {
@@ -240,14 +243,14 @@ export default function BookSelectorPage() {
   if (loading) {
     return (
       <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-16">
-        <div className="animate-pulse space-y-6">
-          <div className="h-8 bg-surface-tertiary rounded w-48" />
+        <LoadingRegion label="Loading books" className="space-y-6">
+          <Skeleton className="h-8 rounded w-48" />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {[1, 2].map((i) => (
-              <div key={i} className="h-32 bg-surface-tertiary rounded-lg" />
+              <Skeleton key={i} className="h-32 rounded-lg" />
             ))}
           </div>
-        </div>
+        </LoadingRegion>
       </div>
     );
   }
@@ -406,18 +409,17 @@ export default function BookSelectorPage() {
               type="checkbox"
               checked={showAllIssues}
               onChange={(e) => setShowAllIssues(e.target.checked)}
-              className="rounded border-border"
             />
             Show all
           </label>
         </div>
 
         {issuesLoading ? (
-          <div className="animate-pulse space-y-3">
+          <LoadingRegion label="Loading issue reports" className="space-y-3">
             {[1, 2].map((i) => (
-              <div key={i} className="h-16 bg-surface-tertiary rounded-lg" />
+              <Skeleton key={i} className="h-16 rounded-lg" />
             ))}
-          </div>
+          </LoadingRegion>
         ) : filteredIssues.length === 0 ? (
           <p className="text-sm text-fg-tertiary py-4">
             {showAllIssues ? "No reported issues." : "No new issues."}

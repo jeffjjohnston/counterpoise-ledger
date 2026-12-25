@@ -61,6 +61,13 @@
   --color-chart-7: var(--chart-7);
   --color-chart-8: var(--chart-8);
 
+  --color-owner-1: var(--owner-1);
+  --color-owner-2: var(--owner-2);
+  --color-owner-3: var(--owner-3);
+  --color-owner-4: var(--owner-4);
+  --color-owner-5: var(--owner-5);
+  --color-owner-6: var(--owner-6);
+
   --shadow-soft: var(--shadow-md);
 
   --text-10: 0.625rem;
@@ -172,6 +179,17 @@
   --chart-6: #0891b2;
   --chart-7: #dc2626;
   --chart-8: #71717a;
+
+  /* Account owner label colors (lib/account-owners.ts). Small text, so each
+     has 4.5:1 contrast or more on --bg-primary, --bg-tertiary (a hovered row)
+     and --bg-accent-subtle (the selected row).
+     tests/lib/owner-palette.test.ts checks them. */
+  --owner-1: #1d4ed8;
+  --owner-2: #9a3412;
+  --owner-3: #065f46;
+  --owner-4: #be185d;
+  --owner-5: #6d28d9;
+  --owner-6: #155e75;
 }
 
 /* ── Dark mode ── */
@@ -223,13 +241,18 @@
   --chart-6: #22d3ee;
   --chart-7: #f87171;
   --chart-8: #a1a1aa;
+
+  --owner-1: #93c5fd;
+  --owner-2: #fdba74;
+  --owner-3: #6ee7b7;
+  --owner-4: #f9a8d4;
+  --owner-5: #c4b5fd;
+  --owner-6: #67e8f9;
 }
 
 body {
   color: var(--fg-primary);
   background: var(--bg-secondary);
-  font-family: "General Sans", system-ui, -apple-system, BlinkMacSystemFont,
-    "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   /* iPhone safe area for landscape and home indicator */
@@ -256,6 +279,16 @@ dialog::backdrop {
 
 @media (min-width: 64rem) {
   .register-height { --navbar-height: 4rem; }
+}
+
+/* A loading placeholder (components/ui/Skeleton.tsx). Forced colors drops its
+   background, and the shape would disappear: the page would look empty rather
+   than loading. GrayText follows the user's theme. */
+@media (forced-colors: active) {
+  .skeleton {
+    forced-color-adjust: none;
+    background-color: GrayText;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -378,12 +411,6 @@ dialog::backdrop {
   }
   .note-content hr {
     border-color: var(--border-primary);
-  }
-}
-
-@layer utilities {
-  .text-balance {
-    text-wrap: balance;
   }
 }
 

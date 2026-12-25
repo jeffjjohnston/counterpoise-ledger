@@ -58,6 +58,8 @@ fn database_with_books(count: i32) -> TempDatabase {
 /// Plaid Hosted Link sessions of the Sync page, which the seed never writes,
 /// so it is left out and the hashes stay as before migration 0005. The
 /// weekly review and TypeSafe entry tables hold no seed data either.
+/// `prompt_prices` (migration 0031) and `owner` (migration 0032) are columns
+/// that the seed never writes, so they are left out for the same reason.
 fn dump_hash(database: &Database, book_id: i32) -> String {
     let tables: Vec<String> = database
         .query(
@@ -80,7 +82,8 @@ fn dump_hash(database: &Database, book_id: i32) -> String {
     for table in tables {
         let columns: Vec<String> = database
             .query(
-                "SELECT name FROM pragma_table_info(?1) WHERE name NOT LIKE '%\\_at' ESCAPE '\\' ORDER BY cid",
+                "SELECT name FROM pragma_table_info(?1) WHERE name NOT LIKE '%\\_at' ESCAPE '\\'
+                   AND name NOT IN ('prompt_prices', 'owner') ORDER BY cid",
                 &params![&table],
             )
             .unwrap();

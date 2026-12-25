@@ -179,8 +179,8 @@ read-only access to this book" (`write`) or "Only an owner can do this"
 
 ## MCP Client Configuration
 
-A local checkout, over stdio. `npm run mcp:dev` runs the same command, and
-`mcp-dev-server.sh` runs it with the variables in `.env.local`:
+A local checkout, over stdio. `npm run mcp:dev` (`scripts/dev-api.sh mcp`)
+runs the same command with the variables in `.env.local`:
 
 ```json
 {
@@ -496,7 +496,7 @@ open book. The Rust server serves its endpoint from the same registry as
 - `list_accounts` — List accounts with balances, filterable by type and as-of date
 - `get_account_tree` — Hierarchical account tree grouped by type
 - `create_account` — Create an account in the chart of accounts
-- `update_account` — Update an account's fields
+- `update_account` — Update an account's fields, including its owner label
 - `delete_account` — Delete an account; refuses if it still has transactions or sub-accounts
 
 **Transactions** (require `bookId`):
@@ -533,7 +533,7 @@ open book. The Rust server serves its endpoint from the same registry as
 - `list_securities` — List every security in a book with shares, cost basis, latest price, market value, and income received
 - `get_security_detail` — Security info, price history, transactions, and position. `includeLots` adds the open FIFO lots; dividend and capital-gain rows carry the cash received
 - `create_security` — Create a new security (ETF, mutual fund, or stock); fails if the symbol already exists in the book
-- `update_security` — Update a security's name, symbol, type, fetch setting, or fixed price; setting a fixed price forces fetching off
+- `update_security` — Update a security's name, symbol, type, fetch setting, fixed price, or price prompt; setting a fixed price forces fetching off
 - `delete_security` — Delete a security; refuses when it still has investment transactions
 
 **Security prices** (require `bookId`):
@@ -599,7 +599,7 @@ get the same validation, the same lot rebuild, and the same messages.
 
 ## API Key Management
 
-- **Routes**: `GET`/`POST /api/auth/api-keys` and `DELETE /api/auth/api-keys/[id]`, served by `list_keys()`, `create_key()` and `delete_key()` in `rust-api/server/src/routes/auth.rs`. They accept the cookie session only, so a key cannot mint or revoke keys
+- **Routes**: `GET`/`POST /api/auth/api-keys` and `DELETE /api/auth/api-keys/[id]`, served by `list_keys()`, `create_key()` and `delete_key()` in `rust-api/server/src/routes/auth.rs`. They accept the cookie session only, so a key cannot mint, list or revoke other keys. The exception is `DELETE /api/auth/api-keys/current` (`delete_current_key()`), which takes the bearer key only and revokes that key
 - **Verification**: `principal()` in `rust-api/server/src/auth.rs` checks a bearer key: its shape, then the scrypt hash of the candidates with the same `keyPrefix`
 - **UI**: `/components/account/ApiKeyManager.tsx` in the Account group of the settings page (`/settings`)
 - **Tests**: `tests/helpers/api-keys.ts` mints and hashes keys in the stored format — `generateApiKey()`, `hashApiKey()`, `verifyApiKey()`, `getKeyPrefix()`

@@ -5,13 +5,14 @@ import { useBookRole } from "@/components/BookRoleProvider";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { useConfirm } from "@/components/ui/ConfirmProvider";
-import { WeeklyReviewNoteForm } from "@/components/dashboard/WeeklyReviewNoteForm";
+import { DISCARD_NOTE_CHANGES, WeeklyReviewNoteForm } from "@/components/dashboard/WeeklyReviewNoteForm";
 import { apiFetch, apiGet, toMessage } from "@/lib/api-client";
 import {
   WEEKLY_REVIEW_SETTINGS_EVENT,
   errorText,
   formatPeriod,
   readHidden,
+  transactionLabel,
   writeHidden,
 } from "@/lib/weekly-review";
 import type { WeeklyReviewNote, WeeklyReview, WeeklyReviewItem, WeeklyReviewState } from "@/types";
@@ -37,6 +38,11 @@ export function WeeklyReviewCard({ bookId }: { bookId: string }) {
   } | null>(null);
   // The item whose "Add note" form is open.
   const [noteItemId, setNoteItemId] = useState<number | null>(null);
+  // True when the open "Add note" form holds text that a switch would lose.
+  const noteDirty = useRef(false);
+  const setNoteDirty = useCallback((dirty: boolean) => {
+    noteDirty.current = dirty;
+  }, []);
   const [hidden, setHidden] = useState(() => readHidden(bookId));
   const url = `/api/b/${bookId}/weekly-review`;
   // The book that the card shows now. An answer for another book is late
@@ -246,6 +252,12 @@ export function WeeklyReviewCard({ bookId }: { bookId: string }) {
     canWrite,
     noteItemId,
     onDismiss: (item) => latest && void setDismissed(item, true, latest.id),
+    today: state.today,
+    onNoteDirty: setNoteDirty,
+    onLeaveNote: (then) => {
+      if (!noteDirty.current) then();
+      else void confirm(DISCARD_NOTE_CHANGES).then((discard) => discard && then());
+    },
     onOpenNote: (item) => setNoteItemId(item.id),
     onCloseNote: () => setNoteItemId(null),
     onSaveNote: async (item, text, appliesUntil) => (latest ? saveNote(item, text, appliesUntil, latest.id) : false),
@@ -336,6 +348,11 @@ export function WeeklyReviewCard({ bookId }: { bookId: string }) {
 type ItemActions = {
   canWrite: boolean;
   noteItemId: number | null;
+  /** Today in the app's zone, for the first date of a note. */
+  today: string;
+  onNoteDirty: (dirty: boolean) => void;
+  /** Runs `then`, after a confirmation when an open note form holds a change. */
+  onLeaveNote: (then: () => void) => void;
   onDismiss: (item: WeeklyReviewItem) => void;
   onOpenNote: (item: WeeklyReviewItem) => void;
   onCloseNote: () => void;
@@ -366,6 +383,9 @@ function ItemRow({
   bookId,
   canWrite,
   noteItemId,
+  today,
+  onNoteDirty,
+  onLeaveNote,
   onDismiss,
   onOpenNote,
   onCloseNote,
@@ -387,15 +407,19 @@ function ItemRow({
           <p className="font-medium text-fg">{item.title}</p>
           <p className="text-fg-secondary">{item.detail}</p>
           <p className="mt-1 flex flex-wrap gap-x-3 text-xs">
-            {item.transactions.map(({ id, accountId }) => (
-              <Link
-                key={id}
-                href={`/b/${bookId}/transactions?${accountId === null ? "" : `accountId=${accountId}&`}highlight=${id}`}
-                className="text-fg-accent"
-              >
-                Transaction {id}
-              </Link>
-            ))}
+            {item.transactions.map(({ id, accountId, date, payee }) =>
+              date === null ? (
+                <span key={id} className="text-fg-tertiary">Deleted transaction</span>
+              ) : (
+                <Link
+                  key={id}
+                  href={`/b/${bookId}/transactions?${accountId === null ? "" : `accountId=${accountId}&`}highlight=${id}`}
+                  className="text-fg-accent"
+                >
+                  {transactionLabel(date, payee)}
+                </Link>
+              ),
+            )}
             {item.recurringRuleId !== null && (
               <Link href={`/b/${bookId}/recurring/${item.recurringRuleId}`} className="text-fg-accent">
                 Recurring rule
@@ -412,7 +436,8 @@ function ItemRow({
               aria-expanded={noteOpen}
               aria-controls={noteOpen ? formId : undefined}
               className="text-xs text-fg-tertiary hover:text-fg"
-              onClick={() => (noteOpen ? closeNote() : onOpenNote(item))}
+              // Another item's form, or this one, may hold a draft.
+              onClick={() => onLeaveNote(() => (noteOpen ? closeNote() : onOpenNote(item)))}
             >
               Add note
             </button>
@@ -431,6 +456,8 @@ function ItemRow({
         <WeeklyReviewNoteForm
           id={formId}
           label={`Note on ${item.title}`}
+          today={today}
+          onDirtyChange={onNoteDirty}
           onSave={(text, appliesUntil) => onSaveNote(item, text, appliesUntil)}
           onCancel={closeNote}
         />

@@ -63,7 +63,9 @@ pub(crate) async fn list_payees(
   logs the cause and answers 500 with the route's message. They are in
   `rust-api/server/src/error.rs`.
 - **Bodies**: read the body as `Bytes` and parse it with `parse_json_body()`
-  or `from_json_bytes()` in `validation.rs`. Then validate it with a typed
+  or `from_json_bytes()` in `validation.rs`. A body that is not JSON, an
+  empty body included, is the client's error: `parse_json_body()` answers
+  400 `Invalid JSON body`. Then validate it with a typed
   body (`typed_body()` and a struct such as `CreateAccountBody`), or with a
   typed validator where the domain has not moved yet. See "Rust request
   validation and references" and "Typed bodies" below.
@@ -216,8 +218,16 @@ They keep these Node rules:
   Rust's `trim` or `str::parse`. For a value that Node reads with `Number()`
   or `z.coerce.number()`, use `parse_js_number`, which also refuses the `inf`
   and `nan` words that Rust's `f64` parser accepts.
-- A path or body ID that is NaN or outside the int4 range made the Node query
-  fail. Rust returns the same 500 message and does not report "not found".
+- A path ID that is not a number is 400 (`Invalid account id`). A path ID
+  outside the int4 range names no row, so it is 404 (`Account not found`),
+  as for an ID that matches no row. `path_row_id()` and
+  `path_row_id_number()` in `validation.rs` give both answers; the book ID
+  of every book route goes through them too (400 `Invalid book ID`, 404
+  `Book not found`). The Node server answered 500 for both, because its
+  query failed; that was not kept.
+- The account `PUT` reads the path ID, then the body, then looks the
+  account up. A `PUT` with no body is 400 `Invalid JSON body`, not the 500
+  that it once was.
 - The payee name uses JavaScript whitespace for trim and collapse. Rust's
   `char::is_whitespace` differs at U+0085 and U+FEFF, so use
   `is_js_whitespace` in `validation.rs`.
@@ -260,10 +270,10 @@ payee page chart reads `GET /api/b/[bookId]/reports/data?payeeId=N`. The
 `Invalid payeeId`. The filter works on the rows of this book, so a payee of
 another book gives `{"splits": [...]}` with no rows. The MCP tool
 `get_report_data` has no payee filter. The
-security `[id]` routes use `parseInt(id, 10)`,
-so an unparsable ID is a 400 there, not a 500. `PUT` validates the body
-before an out-of-range ID fails at the database, and a clashing symbol on
-`PUT` is a 500 because the Node route does not map that error.
+security `[id]` routes use `parseInt(id, 10)`: an unparsable ID is 400
+`Invalid security id`, and an ID outside the int4 range is 404
+`Security not found`, before the body is read. A clashing symbol on `PUT`
+is a 409, as on create.
 `tests/http/investments.test.ts` and `securities.test.ts` compare full bodies
 with snapshots.
 
@@ -272,9 +282,8 @@ The price routes are in `rust-api/server/src/routes/security_prices.rs`:
 `securities/prices-due`, `security-prices/bulk`, and `security-prices/tiingo`.
 They keep these Node rules:
 
-- `PUT` refuses a NaN ID first, then reads and validates the body. An ID
-  outside the int4 range then gets the 500 message, as it did when PostgreSQL
-  refused it.
+- `PUT` refuses a NaN ID (400) or an ID outside the int4 range (404
+  `Security not found`) first, then reads and validates the body.
   A new `priceDate` moves the entry, and a move onto an occupied date is 409.
 - `source` is not validated. A value that is not a string or null is stored
   as JavaScript `String(value)`, which `js_string` in `validation.rs` gives.
@@ -304,8 +313,9 @@ schema returns the first zod issue in schema key order. The routes keep these
 Node rules:
 
 - The `[id]` routes read the ID with `parseInt(id)` and no radix. An
-  unparsable ID or an ID outside the int4 range is a 500, not a 404. `PUT`
-  validates the body first. `DELETE` validates `expectedUpdatedAt` first.
+  unparsable ID is 400 `Invalid transaction id`, and an ID outside the int4
+  range is 404 `Transaction not found`. `PUT` reads the ID before the body,
+  and `DELETE` reads it before `expectedUpdatedAt`.
 - The register repeats `REGISTER_ORDER` and the starting-balance boundary of
   the Node route. Only the `limit` spelling `0` means every row. `00` is a
   limit of zero. With `ensureId`, the position count binds every filter ID
@@ -331,8 +341,9 @@ request schemas are in `rust-api/server/src/recurring_input.rs`. The
 recurrence math is `ledger_core::recurring`. The routes keep these Node rules:
 
 - The `[id]` routes read the ID with `parseInt(id)` and no radix. An
-  unparsable ID or an ID outside the int4 range is a 500. `PUT` validates the
-  body first, and the 500 comes at the first query that uses the ID.
+  unparsable ID is 400 `Invalid recurring rule id`, and an ID outside the
+  int4 range is 404 `Recurring rule not found`. `PUT` reads the ID before
+  the body.
 - The schema declares `interval`, `daysOfWeek`, `weekOfMonth`, `daysOfMonth`,
   `templateDescription`, `payeeId`, and `payeeName` with `z.any()` or
   `z.unknown()`. Rust keeps each value as sent. A text column stores
@@ -412,9 +423,11 @@ The routes keep these Node rules:
   `SameSite=Lax`, so a link on another site could start the refresh. A GET
   must not change data. The GET now reads only, and it ignores `refresh`.
 - The `[id]` routes read the ID with `parseInt(id, 10)`. A value that is not a
-  finite number is a 400. An ID outside the int4 range fails only when a
-  query binds it, so a `PUT` validates its body first. `transactions/[id]/plaid`
-  answers `null` for an ID that is not a number.
+  finite number is a 400. An ID outside the int4 range is 404, with the
+  route's not-found message (`Token not found`, `Link session not found`,
+  `Linked sync account not found`); `PUT` still reads the body after a NaN
+  check, and then answers the 404. `transactions/[id]/plaid` answers `null`
+  for an ID that is not a number or is outside the int4 range.
 - The item-ID check covers the book only. Item IDs are unique across the
   installation, so a duplicate in another book fails the insert with the 500
   message.
@@ -433,14 +446,12 @@ The routes keep these Node rules:
   date, and the local calendar date of the server.
 - Unlink records the TypeSafe `unlink` observations after its own
   transaction commits, as `recordTypeSafeUnlink` does. A failure there is
-  logged and does not change the response. The route sends
-  `sync_transaction_unlinked`.
+  logged and does not change the response.
 - A sync holds the lease `leases::plaid_sync(token ID)` (a row of
   `job_leases`) and runs every query on one reserved connection. A second sync of the connection gets 409 and does not wait. A
   demo connection is refused before the step that records `last_error`;
-  every later failure is recorded there. An ID outside the int4 range gets
-  the message that the PostgreSQL lock query gave (`parse_pg_int4`), with a
-  502, as in Node.
+  every later failure is recorded there. An ID outside the int4 range is
+  404 `Token not found`, before the lease.
 - The sync stores `raw_json` as `JSON.stringify(item)` writes it. The server
   crate turns on serde_json's `preserve_order`, and `js_stringify()` lists
   array-index keys first, as a JavaScript object does. `amount_cents` is
@@ -462,8 +473,7 @@ The routes keep these Node rules:
   days, and the initial sync drops items older than seven local days.
 - Auto-match stamps the transaction with `pickMatchedDate` and chooses the
   candidate nearest that date. It claims the staged row with a guarded
-  `UPDATE`, so a row resolved in the meantime is not matched. It sends one
-  `sync_transaction_auto_matched` per match to the book owner.
+  `UPDATE`, so a row resolved in the meantime is not matched.
 - The reconcile POST checks the link before it reads the body. The schema
   runs the action rule only on a body without field issues. The resolver
   reads the staged row inside a `BEGIN IMMEDIATE` transaction, which holds
@@ -494,8 +504,10 @@ page does not send:
   `DATABASE_FAILURE` message in Rust, in the response and in
   `plaid_tokens.last_error`; `database_failure()` logs the SQLite text. Node
   reported the Drizzle "Failed query" text, and the per-link queue and the
-  reconcile POST repeat it. A reconcile body that is not JSON is a 500 with
-  the route's message; Node repeats the V8 SyntaxError.
+  reconcile POST repeat it. A reconcile body that is not JSON is 400
+  `Invalid JSON body`. A body ID outside the int4 range names no row: it
+  gets the answer of a missing row (404 `Reconciliation row not found`, or
+  the 400 of a transaction or counter account that is not there).
 - A field of a Plaid transaction that has another JSON type is stored as
   JavaScript `String(value)`.
 
@@ -627,7 +639,7 @@ the bytes as `request.json()` and `response.json()` do: invalid UTF-8
 becomes U+FFFD, and up to two leading byte order marks are removed (undici
 removes one, and its `TextDecoder` removes one more). `from_slice` refuses
 both, so Node accepts a body that Rust would refuse.
-Malformed JSON receives the route's existing 500 message. A parsed body with
+Malformed JSON, or an empty body, receives 400 `Invalid JSON body`. A parsed body with
 invalid fields receives a 400 `{ error }`, and only the declared fields go
 into a write handler. Unknown JSON keys such as `bookId` and `id` cannot be
 passed on to SQL. `require_account_parent` checks `id` **and** `book_id`
@@ -691,8 +703,8 @@ keyword cannot differ:
   `routes/security_prices.rs`. `typed_object` reads one item and gives the
   reason as text.
 
-- Read the body with `typed_body(&parse_json_body(...)?)`. Malformed JSON
-  still gets the route's 500 message, from `parse_json_body`.
+- Read the body with `typed_body(&parse_json_body(&body)?)`. Malformed JSON
+  gets 400 `Invalid JSON body`, from `parse_json_body`.
 - A refusal is a 400. Its message starts with the field name:
   `name: must not be blank`, `securityType: must be one of: etf,
   mutual_fund, stock`. A required field that is not there gives serde's

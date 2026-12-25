@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, type ReactNode } from "react";
 import { Link } from "@/lib/navigation";
+import { usePasskeys } from "@/components/account/PasskeyManager";
 import { AccountSettings } from "@/components/settings/AccountSettings";
 import { DeviceSettings } from "@/components/settings/DeviceSettings";
 import { BookFeaturesSettings } from "@/components/settings/BookFeaturesSettings";
@@ -16,15 +17,18 @@ import { cn } from "@/lib/utils";
 
 type MenuGroup = { title: string; items: Array<{ id: string; label: string }> };
 
-const ACCOUNT_GROUP: MenuGroup = {
+/** The Account group. The Passkeys section is there only when the server has
+ * passkeys on. */
+const accountGroup = (passkeysOn: boolean): MenuGroup => ({
   title: "Account",
   items: [
     { id: "account", label: "Profile" },
     { id: "security", label: "Password" },
+    ...(passkeysOn ? [{ id: "passkeys", label: "Passkeys" }] : []),
     { id: "api-keys", label: "API keys" },
     { id: "connected-apps", label: "Connected apps" },
   ],
-};
+});
 
 const DEVICE_GROUP: MenuGroup = { title: "This device", items: [{ id: "device", label: "Appearance" }] };
 
@@ -64,6 +68,7 @@ const HOLD_TOLERANCE = 2;
  */
 export function SettingsPage({ bookId }: { bookId?: string }) {
   const { currentBook, canWrite, isOwner, status } = useBookRole();
+  const passkeys = usePasskeys();
   const book = bookId ? currentBook : null;
   const bookGroup: MenuGroup | null = book
     ? {
@@ -76,14 +81,16 @@ export function SettingsPage({ bookId }: { bookId?: string }) {
         ],
       }
     : null;
-  const groups = bookGroup ? [bookGroup, ACCOUNT_GROUP, DEVICE_GROUP] : [ACCOUNT_GROUP, DEVICE_GROUP];
+  const groups = [...(bookGroup ? [bookGroup] : []), accountGroup(passkeys.status === "on"), DEVICE_GROUP];
 
   const { active, pin } = useActiveSection(groups.flatMap((group) => group.items.map((item) => item.id)));
   const content = useRef<HTMLDivElement>(null);
 
   // A link can open the page at a section. The book sections render only
-  // after the book loads, so scroll when they exist.
-  const ready = !bookId || book !== null || status !== "loading";
+  // after the book loads, and the Passkeys section after its list loads, so
+  // scroll when they exist.
+  const waitsForPasskeys = passkeys.status === "loading" && window.location.hash === "#passkeys";
+  const ready = (!bookId || book !== null || status !== "loading") && !waitsForPasskeys;
   useEffect(() => {
     if (!ready) return;
     const id = window.location.hash.slice(1);
@@ -193,7 +200,7 @@ export function SettingsPage({ bookId }: { bookId?: string }) {
             </Group>
           )}
           <Group heading="Account: applies to all your books">
-            <AccountSettings />
+            <AccountSettings passkeys={passkeys} />
           </Group>
           <Group heading="This device: stored in this browser">
             <DeviceSettings />

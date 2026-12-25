@@ -19,12 +19,12 @@ or data means this feature, and "Jev" in a report key means the model.
 
 1. Run a release whose schema has the TypeSafe tables. The SQLite baseline
    (`rust-api/db/migrations/0001_baseline.sql`) has them.
-2. Set server-only `TYPESAFE_ENABLED=true`, `TYPESAFE_CLEF_ACCOUNT_ID` and
-   `TYPESAFE_CLEF_API_TOKEN` in the relevant deployment's environment, then
-   restart that app. No variable is public.
+2. Set server-only `TYPESAFE_ENABLED=true` in the relevant deployment's
+   environment. On the Docker target, set `TYPESAFE_CLEF_ACCOUNT_ID` and
+   `TYPESAFE_CLEF_API_TOKEN` too. Then restart that app. No variable is public.
 3. In the current book's **Settings → AI suggestions — Experimental**, enable
    **Suggest Plaid transaction matches**. Every book starts off; configuring a
-   token never opts a book in. Future features need separate permission.
+   provider never opts a book in. Future features need separate permission.
 
 Set `TYPESAFE_ENABLED=false` and restart to disable the integration across the
 installation. A book owner can turn off their feature in Settings without a
@@ -42,21 +42,37 @@ data.
 
 ## The provider
 
-The server sends the questions to the model `clef-2` through the Workers AI REST
-API. `rust-api/server/src/typesafe_client.rs` holds the request.
+The server sends the questions to the model `clef-2` on Workers AI.
+`rust-api/server/src/typesafe_client.rs` holds the request.
 
-- **Settings.** `TYPESAFE_CLEF_ACCOUNT_ID` is the Cloudflare account, and
-  `TYPESAFE_CLEF_API_TOKEN` is an API token that can run Workers AI. Without
-  both, or with an account that is not letters and digits, the integration is
-  not configured. On the Worker, set them with
+- **Two ways to the model.** `provider()` chooses one for each request:
+  - *The Worker* uses its Workers AI binding, `AI` in
+    `rust-api/worker/wrangler.toml` (once for each environment, because an
+    environment does not inherit a binding). The binding needs no credential,
+    so the Worker holds no token that can leak. Workers AI bills the account
+    of the Worker.
+  - *The Docker target* uses the REST API. `TYPESAFE_CLEF_ACCOUNT_ID` is the
+    Cloudflare account, and `TYPESAFE_CLEF_API_TOKEN` is an API token that can
+    run Workers AI. Without both, or with an account that is not letters and
+    digits, the integration is not configured.
+
+  The binding comes first: a Worker that has it does not read the account and
+  the token. The exception is `TYPESAFE_CLEF_API_URL`, which always selects
+  the REST API (see **Tests**).
+- **On the Worker, `TYPESAFE_ENABLED` is a secret.** Set it with
   `scripts/wrangler.sh secret put`: a deploy removes a plain variable that is
-  not in `wrangler.toml`.
-- **One code path.** Both targets use the REST API, so the Worker and the
-  Docker image run the same code. The Worker has no AI binding.
-- **The request.** `POST
-  /client/v4/accounts/<account>/ai/run/@cf/cloudflare/clef-2` with `model`,
-  `state` and `questions`. The answer is in the `result` of the Cloudflare
-  envelope. An answer whose `success` is not `true` is `provider_error`.
+  not in `wrangler.toml`. A Worker from before the binding has the secrets
+  `TYPESAFE_CLEF_ACCOUNT_ID` and `TYPESAFE_CLEF_API_TOKEN`. Delete them, and
+  revoke the token, after the new version gives suggestions. A rollback to a
+  version without the binding needs them again.
+- **The request.** Both ways send the same `model`, `state` and `questions`.
+  The REST API is `POST
+  /client/v4/accounts/<account>/ai/run/@cf/cloudflare/clef-2`, and its answer
+  is in the `result` of the Cloudflare envelope. An answer whose `success` is
+  not `true` is `provider_error`. The binding is
+  `env.AI.run("@cf/cloudflare/clef-2", …)` with `returnRawResponse`, so the
+  server gets the status and the body, and the body is the output with no
+  envelope. All the checks after that are the same.
 - **Model identity.** The request and response must both name `clef-2`.
   The server rejects another model's answer. Both reconciliation and entry
   include the model in the snapshot fingerprint, so an old `clef` answer
@@ -77,7 +93,15 @@ API. `rust-api/server/src/typesafe_client.rs` holds the request.
   covers both suggestion features together.
 - **Tests.** `TYPESAFE_CLEF_API_URL` replaces the Cloudflare origin. The HTTP
   tests use it with a local mock (`tests/http/clef-provider.test.ts` checks
-  the URL, the token and the envelope).
+  the URL, the token and the envelope). A real binding always calls
+  Cloudflare, so `tests/http/worker-ai-binding.test.ts` binds a small local
+  Worker in its place. That test cannot show that Cloudflare still answers in
+  this form: after a change of the binding path, ask for one suggestion on the
+  staging Worker.
+- **Local Worker.** `npm run worker:dev` runs with `--local`, so the binding
+  has no connection and a suggestion fails there. To call the real model, set
+  `TYPESAFE_CLEF_API_URL=https://api.cloudflare.com` with the account and the
+  token in `rust-api/worker/.dev.vars`.
 
 **Historical comparison of the original Clef and Jev.** Until 2026-11 the provider was TypeSafe's
 `jev-1.13.0`. On 2026-11-10, 64 stored production requests of 30 days were
@@ -135,7 +159,7 @@ together until the old ones are 30 days old.
   transaction notes, asset and liability account names, account numbers, and
   Plaid IDs/tokens are omitted. Request
   bodies never enter logs or analytics.
-- The HTTP adapter sends the model `clef-2` and the prompt
+- The provider client sends the model `clef-2` and the prompt
   `plaid-match-v3`, validates the complete Choice distribution of every answer,
   allows `none`, and times out after five seconds without automatic retry. A
   returned score is not displayed as a percentage of proven accuracy. Each

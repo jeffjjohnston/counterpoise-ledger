@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import IncomeStatementPage from "@/app/b/[bookId]/reports/income-statement/page";
 import { BookChangesProvider } from "@/components/BookChangesProvider";
 import { FakeWebSocket } from "@/tests/helpers/web-socket";
+import { apiAccount } from "@/tests/helpers/api-fixtures";
 
 // The page keeps its period in the URL, so the mock keeps one location.
 const location = vi.hoisted(() => ({ reset: (() => {}) as (href: string) => void }));
@@ -18,9 +19,8 @@ vi.mock("@/components/reports/IncomeStatementCharts", () => ({
   IncomeStatementCharts: () => null,
 }));
 
-const account = (id: number, name: string, type: "income" | "expense", balance: number) => ({
-  id, name, type, subtype: null, parentId: null, isActive: true, balance, children: [],
-});
+const account = (id: number, name: string, type: "income" | "expense", balance: number) =>
+  apiAccount({ id, name, type, balance });
 
 // Another client (an MCP tool, a second tab, a scheduled job) changes the
 // book. The server sends the book socket a hint for each changed table, and
@@ -148,6 +148,36 @@ describe("IncomeStatementPage live updates", () => {
     expect(screen.getByText("$2,990.00")).toBeInTheDocument();
     expect(screen.getByText("Food")).toBeInTheDocument();
     expect(screen.queryByText("Could not load accounts.")).not.toBeInTheDocument();
+    error.mockRestore();
+  });
+
+  it("shows an error, not $0.00 totals, when the first period request fails, and retries", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    let failStatement = true;
+    const base = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (failStatement && String(input).startsWith("/api/b/1/reports/income-statement")) {
+        statementUrls.push(String(input));
+        return { ok: false, status: 500, json: async () => ({ error: "boom" }) } as Response;
+      }
+      return base(input, init);
+    });
+
+    renderLive();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not load the income statement for this period."
+    );
+    expect(screen.queryByText("$0.00")).not.toBeInTheDocument();
+    expect(screen.queryByText("Food")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Download CSV" })).toBeDisabled();
+
+    failStatement = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    expect(await screen.findByText("$2,990.00")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(statementUrls).toHaveLength(2);
     error.mockRestore();
   });
 });

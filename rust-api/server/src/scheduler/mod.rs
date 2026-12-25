@@ -6,7 +6,8 @@
 //! - security prices: 06:00, Tuesday to Saturday;
 //! - TypeSafe cleanup: hourly at :15;
 //! - issue sync: hourly at :30, when `ISSUE_SYNC_GITHUB_REPO` and
-//!   `ISSUE_SYNC_GITHUB_TOKEN` are set (guides/issue-sync.md);
+//!   `ISSUE_SYNC_GITHUB_TOKEN` are set (guides/issue-sync.md). Each run that
+//!   succeeds pings `HEARTBEAT_URL`, when it is set ([`heartbeat`]);
 //! - weekly review: Monday 05:00, for each book that opted in, and again
 //!   at 06:00 and 07:00 for each book that still has no review;
 //! - backup: hourly from 06:00 to 21:00 (`ledger_db::backup::snapshot` into
@@ -57,6 +58,7 @@
 //! manual `/api/cron/*` routes record a run the same way (`record_run`, and
 //! [`backup_now`] for the backup).
 
+mod heartbeat;
 mod offsite;
 mod plan;
 
@@ -333,7 +335,19 @@ async fn backup_into(state: &AppState, dir: &std::path::Path) -> Result<Report, 
     })
     .await?;
     tracing::info!(path = %snapshot.path.display(), bytes = snapshot.bytes, "Backup written");
-    // A failed dump does not fail the copy: the record names it.
+    Ok(backup_report(snapshot, dumped))
+}
+
+/// The record of a backup run: the snapshot, and the day's dump when the run
+/// wrote one. A copy that fails its check, or a dump that fails, does not
+/// fail the run: the copy is still a copy. The record says `verified: false`
+/// and names the problem in `detail`, so the job's state is `unverified`
+/// and the job alert opens an issue (`issue_sync::alerts`).
+#[cfg(feature = "native")]
+fn backup_report(
+    snapshot: ledger_db::backup::Snapshot,
+    dumped: Result<Option<(std::path::PathBuf, u64)>, String>,
+) -> Report {
     let dump_problem = match dumped {
         Ok(Some((path, bytes))) => {
             tracing::info!(path = %path.display(), bytes, "Dump written");
@@ -345,10 +359,8 @@ async fn backup_into(state: &AppState, dir: &std::path::Path) -> Result<Report, 
             Some(format!("dump: {cause}"))
         }
     };
-    // A copy that fails its check is still a copy: the run succeeds, and the
-    // record says that the copy is not verified, as for a dump that
-    // pg_restore could not read.
-    Ok(Report {
+    Report {
+        verified: Some(snapshot.verified && dump_problem.is_none()),
         detail: snapshot
             .problem
             .map(|problem| format!("integrity_check: {problem}"))
@@ -356,13 +368,12 @@ async fn backup_into(state: &AppState, dir: &std::path::Path) -> Result<Report, 
             .chain(dump_problem)
             .reduce(|first, second| format!("{first}; {second}")),
         bytes: Some(snapshot.bytes),
-        verified: Some(snapshot.verified),
         name: snapshot
             .path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned()),
         ..Report::default()
-    })
+    }
 }
 
 #[cfg(feature = "native")]
@@ -373,9 +384,25 @@ async fn prune(state: &AppState) -> Result<Report, String> {
 #[cfg(feature = "native")]
 async fn prune_in(state: &AppState, dir: &Path) -> Result<Report, String> {
     let deleted = ledger_db::backup::prune(dir, 30)?;
-    ledger_db::backup::optimize(&state.database)?;
     tracing::info!(deleted, "Old backups pruned");
-    prune_rate_limits(state)
+    prune_rate_limits(state)?;
+    refresh_statistics(state)
+}
+
+/// The planner statistics, after the prune: a database loaded from a dump
+/// has none until this runs (`ledger_db::statistics`).
+fn refresh_statistics(state: &AppState) -> Result<Report, String> {
+    let refreshed = ledger_db::statistics::refresh(&state.database)
+        .map_err(|cause| format!("{}: {cause}", ledger_db::statistics::OPTIMIZE))?;
+    tracing::info!(
+        before = refreshed.before,
+        after = refreshed.after,
+        "Planner statistics refreshed"
+    );
+    Ok(Report {
+        detail: Some(refreshed.summary()),
+        ..Report::default()
+    })
 }
 
 /// Checks that each transaction balances and has two or more splits, and
@@ -399,7 +426,7 @@ async fn ledger_audit(state: &AppState) -> Result<Report, String> {
 
 /// The failures of the rate limiter prune its table as they come; this
 /// catches the rows of a quiet day.
-fn prune_rate_limits(state: &AppState) -> Result<Report, String> {
+fn prune_rate_limits(state: &AppState) -> Result<(), String> {
     let expired = state
         .rate_limits
         .prune(platform::timestamp())
@@ -408,7 +435,7 @@ fn prune_rate_limits(state: &AppState) -> Result<Report, String> {
     let keys = crate::idempotency::prune(&state.database)
         .map_err(|cause| format!("prune the idempotency keys: {cause}"))?;
     tracing::info!(keys, "Expired idempotency keys deleted");
-    Ok(Report::default())
+    Ok(())
 }
 
 #[cfg(feature = "native")]
@@ -584,15 +611,15 @@ enum Copy<P> {
 type NoCopy = fn(String, Vec<u8>) -> std::future::Ready<Result<(), String>>;
 
 /// Writes the dump of `database` as `name` with `put`, which takes the name
-/// and the JSON text, then with `copy`. A copy that fails, or that cannot
-/// run, makes the run a failure, but the first dump stays stored. Without a
-/// copy the text is the one copy of the dump in memory; with one there are
-/// two.
+/// and the bytes, then with `copy`. A copy that fails, or that cannot run,
+/// makes the run a failure, but the first dump stays stored. `put` borrows
+/// the bytes and `copy` then takes them, so there is one copy of the dump
+/// here, and one more in JavaScript during each write.
 #[cfg_attr(feature = "native", allow(dead_code))]
 async fn export<F, G, P>(
     database: &Database,
     name: String,
-    put: impl FnOnce(String, Vec<u8>) -> F,
+    put: impl FnOnce(String, &[u8]) -> F,
     copy: Copy<P>,
     seal: Seal,
 ) -> Result<Report, String>
@@ -606,8 +633,24 @@ where
     if let Seal::Faulty(fault) = &seal {
         return Err(fault.clone());
     }
+    // One buffer, of the size of the file that the export stores: a first
+    // pass counts the dump, the second writes it, and the encryption works in
+    // place. A buffer that grows by doubling would hold two copies while it
+    // moves, and the plain dump and a sealed copy would be two more: an
+    // isolate has 128 MB, and the copies below need the room.
+    let sealed = matches!(seal, Seal::To(_));
     let dump = database
-        .read_transaction(|tx| ledger_db::dump::dump_json(tx))
+        .read_transaction(|tx| {
+            let length = ledger_db::dump::dump_len(tx)?;
+            let room = if sealed {
+                crate::age::sealed_len(length)
+            } else {
+                length
+            };
+            let mut dump = Vec::with_capacity(room);
+            ledger_db::dump::dump_into(tx, &mut dump)?;
+            Ok::<_, ledger_db::dump::DumpError>(dump)
+        })
         .map_err(|cause| format!("the dump failed: {cause}"))?;
     let (name, dump, note) = match seal {
         Seal::To(recipient) => {
@@ -616,39 +659,30 @@ where
             platform::random(&mut random)
                 .map_err(|cause| format!("no random bytes for the encryption: {cause}"))?;
             let mut taken = 0;
-            let sealed = crate::age::encrypt(recipient, &dump, |buffer: &mut [u8]| {
+            let sealed = crate::age::encrypt_in_place(recipient, dump, |buffer: &mut [u8]| {
                 buffer.copy_from_slice(&random[taken..taken + buffer.len()]);
                 taken += buffer.len();
             })?;
-            // The plain dump goes now, not at the end of the export: an
-            // isolate has 128 MB, and the copies below need the room.
-            drop(dump);
             (format!("{name}.age"), sealed, None)
         }
         Seal::Off | Seal::Faulty(_) => (name, dump, Some(NOT_ENCRYPTED)),
     };
     let bytes = dump.len() as u64;
-    // The export holds the dump, a copy for S3 and a copy in JavaScript at
-    // once, in an isolate of 128 MB. Say so well before that fails.
+    // The export holds the dump and a copy in JavaScript at once, in an
+    // isolate of 128 MB. Say so well before that fails.
     let note = [note.map(str::to_owned), size_note(bytes)]
         .into_iter()
         .flatten()
         .reduce(|first, second| format!("{first}; {second}"));
-    let copy = match copy {
-        Copy::Off => None,
-        Copy::Faulty(fault) => Some(Err(fault)),
-        Copy::On(put_copy) => Some(Ok((put_copy, dump.clone()))),
-    };
-    put(name.clone(), dump)
+    put(name.clone(), &dump)
         .await
         .map_err(|cause| format!("the dump was not stored: {cause}"))?;
     tracing::info!(name, bytes, "Dump exported");
     let detail = match copy {
-        None => None,
-        Some(copy) => {
-            let (put_copy, text) =
-                copy.map_err(|fault| format!("the dump is in R2 but not in S3: {fault}"))?;
-            put_copy(name.clone(), text)
+        Copy::Off => None,
+        Copy::Faulty(fault) => return Err(format!("the dump is in R2 but not in S3: {fault}")),
+        Copy::On(put_copy) => {
+            put_copy(name.clone(), dump)
                 .await
                 .map_err(|cause| format!("the dump is in R2 but not in S3: {cause}"))?;
             tracing::info!(name, bytes, "Dump copied to S3");
@@ -684,10 +718,11 @@ fn manual_export_name(now: DateTime<Utc>) -> String {
 }
 
 /// The prune of a Durable Object, which has no backup folder: the rate
-/// limits, which are in the database.
+/// limits, which are in the database, then the planner statistics.
 #[cfg(not(feature = "native"))]
 async fn prune(state: &AppState) -> Result<Report, String> {
-    prune_rate_limits(state)
+    prune_rate_limits(state)?;
+    refresh_statistics(state)
 }
 
 /// `VACUUM` needs the native server's file.
@@ -1137,7 +1172,9 @@ async fn step(
         )),
         outcome => outcome,
     };
-    end(state, job, slot, &outcome)
+    let ended = end(state, job, slot, &outcome);
+    heartbeat::after_run(job.name, &outcome).await;
+    ended
 }
 
 /// Ends the run of `job` for `slot`: marks the slot finished and records the
@@ -1671,7 +1708,7 @@ mod tests {
             file.database(),
             export_name(day),
             |name, text| {
-                stored.lock().unwrap().push((name, text));
+                stored.lock().unwrap().push((name, text.to_vec()));
                 async { Ok(()) }
             },
             Copy::<NoCopy>::Off,
@@ -1730,7 +1767,7 @@ mod tests {
             file.database(),
             export_name(day),
             |name, text| {
-                stored.lock().unwrap().push((name, text));
+                stored.lock().unwrap().push((name, text.to_vec()));
                 async { Ok(()) }
             },
             Copy::<NoCopy>::Off,
@@ -1756,7 +1793,7 @@ mod tests {
             file.database(),
             export_name(day),
             |name, text| {
-                stored.lock().unwrap().push((name, text));
+                stored.lock().unwrap().push((name, text.to_vec()));
                 async { Ok(()) }
             },
             Copy::<NoCopy>::Off,
@@ -1799,8 +1836,8 @@ mod tests {
         let now = Utc.with_ymd_and_hms(2026, 10, 22, 14, 30, 0).unwrap();
         // The bucket: a `put` of a name that is there replaces its object.
         let bucket = std::sync::Mutex::new(std::collections::BTreeMap::new());
-        let put = |name: String, text: Vec<u8>| {
-            bucket.lock().unwrap().insert(name, text);
+        let put = |name: String, text: &[u8]| {
+            bucket.lock().unwrap().insert(name, text.to_vec());
             async { Ok(()) }
         };
         export(
@@ -1870,8 +1907,8 @@ mod tests {
         let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 4).unwrap();
         let stored = std::sync::Mutex::new(Vec::new());
         let copied = std::sync::Mutex::new(Vec::new());
-        let store = |name: String, text: Vec<u8>| {
-            stored.lock().unwrap().push((name, text));
+        let store = |name: String, text: &[u8]| {
+            stored.lock().unwrap().push((name, text.to_vec()));
             async { Ok(()) }
         };
 
@@ -1968,6 +2005,32 @@ mod tests {
                 job.name
             );
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The prune gives a database with no planner statistics its
+    /// statistics, and says so in the job record.
+    #[tokio::test]
+    async fn the_prune_refreshes_the_planner_statistics() {
+        let file = ledger_db::testing::TempDatabase::new();
+        seed_household(&file);
+        let (_unused, mut state) = unconfigured_state().await;
+        state.database = AppState::new(file.path()).unwrap().database;
+        let dir =
+            std::env::temp_dir().join(format!("counterpoise-job-stats-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let report = prune_in(&state, &dir).await.unwrap();
+        let rows: i64 = state
+            .database
+            .query_row("SELECT COUNT(*) FROM sqlite_stat1", &[])
+            .unwrap();
+        assert!(rows > 0);
+        assert_eq!(
+            report.detail.as_deref(),
+            Some(format!("planner statistics: 0 rows before, {rows} after").as_str())
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2068,6 +2131,31 @@ mod tests {
         suffixes.sort();
         assert_eq!(suffixes, ["db", "json"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_dump_leaves_the_backup_unverified() {
+        let snapshot = |verified: bool, problem: Option<&str>| ledger_db::backup::Snapshot {
+            path: "/backups/counterpoise-20261220-100000.db".into(),
+            bytes: 4096,
+            verified,
+            problem: problem.map(str::to_owned),
+        };
+        let good = backup_report(snapshot(true, None), Ok(None));
+        assert_eq!((good.verified, good.detail), (Some(true), None));
+        let no_dump = backup_report(snapshot(true, None), Err("disk full".into()));
+        assert_eq!(no_dump.verified, Some(false));
+        assert_eq!(no_dump.detail.as_deref(), Some("dump: disk full"));
+        assert_eq!(
+            no_dump.name.as_deref(),
+            Some("counterpoise-20261220-100000.db")
+        );
+        let both = backup_report(snapshot(false, Some("page 3")), Err("disk full".into()));
+        assert_eq!(both.verified, Some(false));
+        assert_eq!(
+            both.detail.as_deref(),
+            Some("integrity_check: page 3; dump: disk full")
+        );
     }
 
     /// One book of the household sample.

@@ -1,4 +1,5 @@
 use super::investments::{EFFECTIVE_DATE, MAX_SAFE_INTEGER, positions};
+use crate::validation::path_row_id;
 use crate::{
     body::{NonBlank, Nullable, NullablePositiveInt, present, string_enum, typed_body},
     book_auth::{AccessLevel, authenticate_book},
@@ -25,8 +26,7 @@ use serde_json::{Map, Value, json, to_value};
 use std::collections::HashMap;
 use utoipa::ToSchema;
 
-const SECURITY_COLUMNS: &str =
-    "id, book_id, name, symbol, security_type, fetch_prices, created_at, fixed_price_micros";
+const SECURITY_COLUMNS: &str = "id, book_id, name, symbol, security_type, fetch_prices, created_at, fixed_price_micros, prompt_prices";
 
 #[derive(ledger_db::store::FromRow, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +40,7 @@ pub(super) struct SecurityRecord {
     #[serde(serialize_with = "serialize_timestamp")]
     created_at: NaiveDateTime,
     fixed_price_micros: Option<i64>,
+    prompt_prices: bool,
 }
 
 fn serialize_timestamp<S: serde::Serializer>(
@@ -48,6 +49,8 @@ fn serialize_timestamp<S: serde::Serializer>(
 ) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&value.and_utc().to_rfc3339_opts(SecondsFormat::Millis, true))
 }
+
+const SECURITY_NOT_FOUND: &str = "Security not found";
 
 fn bad_request(message: &'static str) -> ApiError {
     error(StatusCode::BAD_REQUEST, message)
@@ -61,11 +64,13 @@ fn account_label(account_id: Option<i32>, name: Option<String>) -> String {
 }
 
 /// The security routes read the path with `Number.parseInt(id, 10)`. NaN is
-/// a 400. A number outside the int4 range reaches the query, which fails,
-/// and the route returns its 500 message.
-pub(super) fn security_path_id(raw: &str, failure: &'static str) -> Result<i32, ApiError> {
-    let id = parse_int_prefix(raw).ok_or_else(|| bad_request("Invalid security id"))?;
-    i32::try_from(id).map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, failure))
+/// a 400. A number outside the int4 range names no security, so it is 404.
+pub(super) fn security_path_id(raw: &str) -> Result<i32, ApiError> {
+    path_row_id(
+        parse_int_prefix(raw),
+        "Invalid security id",
+        SECURITY_NOT_FOUND,
+    )
 }
 
 pub(super) fn find_security(
@@ -77,7 +82,7 @@ pub(super) fn find_security(
     let query = format!("SELECT {SECURITY_COLUMNS} FROM securities WHERE id = $1 AND book_id = $2");
     pool.query_optional(&query, &params![security_id, book_id])
         .map_err(|cause| internal_error(cause, failure))?
-        .ok_or_else(|| error(StatusCode::NOT_FOUND, "Security not found"))
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, SECURITY_NOT_FOUND))
 }
 
 string_enum! {
@@ -114,6 +119,10 @@ pub(crate) struct CreateSecurityBody {
     #[serde(default)]
     #[schema(inline, nullable = false)]
     fixed_price_micros: Option<NullablePositiveInt>,
+    /// False to keep this security out of the prices-due list, for a security whose price comes only on a statement. The default is true.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
+    prompt_prices: Option<bool>,
 }
 
 impl CreateSecurityBody {
@@ -154,6 +163,10 @@ pub(crate) struct UpdateSecurityBody {
     #[serde(default, deserialize_with = "present")]
     #[schema(inline, nullable = false)]
     fixed_price_micros: Option<NullablePositiveInt>,
+    /// False to keep this security out of the prices-due list. True to put it back.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
+    prompt_prices: Option<bool>,
 }
 
 /// The changes of an update, after the rules across its fields.
@@ -165,6 +178,7 @@ struct SecurityUpdate {
     fetch_prices: Option<bool>,
     /// `Some(None)` removes the fixed price.
     fixed_price_micros: Option<Option<i64>>,
+    prompt_prices: Option<bool>,
 }
 
 impl UpdateSecurityBody {
@@ -184,6 +198,7 @@ impl UpdateSecurityBody {
                 _ => body.fetch_prices,
             },
             fixed_price_micros,
+            prompt_prices: body.prompt_prices,
         };
         if update == SecurityUpdate::default() {
             return Err(bad_request("No fields to update"));
@@ -230,10 +245,11 @@ pub(crate) async fn list_securities(
     fn failed(cause: impl std::fmt::Display) -> ApiError {
         internal_error(cause, FAILURE)
     }
-    let securities: Vec<(i32, String, String, String, bool, Option<i64>)> = state
+    type Row = (i32, String, String, String, bool, Option<i64>, bool);
+    let securities: Vec<Row> = state
         .database
         .query(
-            "SELECT id, name, symbol, security_type, fetch_prices, fixed_price_micros
+            "SELECT id, name, symbol, security_type, fetch_prices, fixed_price_micros, prompt_prices
          FROM securities WHERE book_id = ?1 ORDER BY name, id",
             &params![book.book_id()],
         )
@@ -263,7 +279,7 @@ pub(crate) async fn list_securities(
     let rows: Vec<Value> = securities
         .into_iter()
         .map(
-            |(id, name, symbol, security_type, fetch_prices, fixed_price_micros)| {
+            |(id, name, symbol, security_type, fetch_prices, fixed_price_micros, prompt_prices)| {
                 let position = positions.get(&i64::from(id));
                 json!({
                     "id": id,
@@ -272,6 +288,7 @@ pub(crate) async fn list_securities(
                     "securityType": security_type,
                     "fetchPrices": fetch_prices,
                     "fixedPriceMicros": fixed_price_micros,
+                    "promptPrices": prompt_prices,
                     "sharesMicros": position.map_or(0, |p| p.shares_micros),
                     "costBasisCents": position.map_or(0, |p| p.cost_basis_cents),
                     "priceMicros": position.and_then(|p| p.price_micros),
@@ -294,8 +311,9 @@ pub(crate) async fn create_security(
     const FAILURE: &str = "Failed to create security";
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
-    let input: CreateSecurityBody = typed_body(&parse_json_body(&body, FAILURE)?)?;
+    let input: CreateSecurityBody = typed_body(&parse_json_body(&body)?)?;
     let (fixed_price_micros, fetch_prices) = (input.fixed_price_micros(), input.fetch_prices());
+    let prompt_prices = input.prompt_prices.unwrap_or(true);
     let (name, symbol) = (input.name.into_string(), input.symbol.into_string());
     let existing: Option<i32> = state
         .database
@@ -313,8 +331,8 @@ pub(crate) async fn create_security(
     let query = format!(
         "INSERT INTO securities
            (book_id, name, symbol, security_type, fixed_price_micros, fetch_prices, created_at,
-            symbol_fold)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING {SECURITY_COLUMNS}"
+            symbol_fold, prompt_prices)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING {SECURITY_COLUMNS}"
     );
     let created: SecurityRecord = state
         .database
@@ -328,7 +346,8 @@ pub(crate) async fn create_security(
                 fixed_price_micros,
                 fetch_prices,
                 platform::timestamp(),
-                ledger_db::folds::fold(&symbol)
+                ledger_db::folds::fold(&symbol),
+                prompt_prices
             ],
         )
         .map_err(|cause| internal_error(cause, FAILURE))?;
@@ -343,7 +362,7 @@ pub(crate) async fn get_security(
     const FAILURE: &str = "Failed to fetch security";
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Read, FAILURE).await?;
-    let security_id = security_path_id(&raw_id, FAILURE)?;
+    let security_id = security_path_id(&raw_id)?;
     let security = find_security(&*state.database, book.book_id(), security_id, FAILURE)?;
     Ok(Json(to_value(security).expect("security serializes")))
 }
@@ -372,14 +391,8 @@ pub(crate) async fn update_security(
     const FAILURE: &str = "Failed to update security";
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
-    // Node reads the body before it checks the ID, and validates the body
-    // before an out-of-range ID fails at the database.
-    let body = parse_json_body(&body, FAILURE)?;
-    let security_id =
-        parse_int_prefix(&raw_id).ok_or_else(|| bad_request("Invalid security id"))?;
-    let input = UpdateSecurityBody::read(&body)?;
-    let security_id = i32::try_from(security_id)
-        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, FAILURE))?;
+    let security_id = security_path_id(&raw_id)?;
+    let input = UpdateSecurityBody::read(&parse_json_body(&body)?)?;
     find_security(&*state.database, book.book_id(), security_id, FAILURE)?;
     if let Some(symbol) = &input.symbol {
         // A clash is a 409, as on create.
@@ -409,6 +422,9 @@ pub(crate) async fn update_security(
     if let Some(fixed_price_micros) = input.fixed_price_micros {
         fields.push(("fixed_price_micros", fixed_price_micros.into()));
     }
+    if let Some(prompt_prices) = input.prompt_prices {
+        fields.push(("prompt_prices", prompt_prices.into()));
+    }
     let mut update = Builder::new("UPDATE securities SET ");
     for (index, (column, value)) in fields.into_iter().enumerate() {
         if index > 0 {
@@ -425,7 +441,7 @@ pub(crate) async fn update_security(
     let updated: SecurityRecord = update
         .query_optional(&*state.database)
         .map_err(|cause| internal_error(cause, FAILURE))?
-        .ok_or_else(|| error(StatusCode::NOT_FOUND, "Security not found"))?;
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, SECURITY_NOT_FOUND))?;
     Ok(Json(to_value(updated).expect("security serializes")))
 }
 
@@ -437,7 +453,7 @@ pub(crate) async fn delete_security(
     const FAILURE: &str = "Failed to delete security";
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
-    let security_id = security_path_id(&raw_id, FAILURE)?;
+    let security_id = security_path_id(&raw_id)?;
     // Splits, lots, and prices cascade from a security, so a delete would
     // erase its investment history and leave the transactions in place. The
     // check and the delete are one transaction, so no split comes between
@@ -462,7 +478,7 @@ pub(crate) async fn delete_security(
         .map_err(|cause| internal_error(cause, FAILURE))
     })?;
     if deleted == 0 {
-        return Err(error(StatusCode::NOT_FOUND, "Security not found"));
+        return Err(error(StatusCode::NOT_FOUND, SECURITY_NOT_FOUND));
     }
     Ok(Json(json!({ "success": true })))
 }
@@ -554,7 +570,7 @@ pub(crate) async fn security_detail(
     fn failed(cause: impl std::fmt::Display) -> ApiError {
         internal_error(cause, FAILURE)
     }
-    let security_id = security_path_id(&raw_id, FAILURE)?;
+    let security_id = security_path_id(&raw_id)?;
     let security = find_security(&*state.database, book.book_id(), security_id, FAILURE)?;
     let latest: Option<(i64, String)> = state
         .database
@@ -700,7 +716,7 @@ pub(crate) async fn security_lots(
     const FAILURE: &str = "Failed to fetch lots";
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Read, FAILURE).await?;
-    let security_id = security_path_id(&raw_id, FAILURE)?;
+    let security_id = security_path_id(&raw_id)?;
     find_security(&*state.database, book.book_id(), security_id, FAILURE)?;
     let rows: Vec<LotRow> = state
         .database
@@ -740,7 +756,7 @@ pub(crate) async fn security_splits(
     fn failed(cause: impl std::fmt::Display) -> ApiError {
         internal_error(cause, FAILURE)
     }
-    let security_id = security_path_id(&raw_id, FAILURE)?;
+    let security_id = security_path_id(&raw_id)?;
     find_security(&*state.database, book.book_id(), security_id, FAILURE)?;
     let params = first_query_values(raw_query.as_deref());
     let limit = page_param(params.get("limit"), 1.0).map_or(50, |limit| limit.min(200));
@@ -849,6 +865,11 @@ mod tests {
         assert_eq!(renamed.name.as_deref(), Some("New"));
         assert_eq!(renamed.security_type, Some(SecurityType::Stock));
         assert_eq!(renamed.fixed_price_micros, None);
+        assert_eq!(renamed.prompt_prices, None);
+        // The prompt alone is a change, and it leaves the feed as it is.
+        let quiet = read(json!({"promptPrices": false})).unwrap();
+        assert_eq!(quiet.prompt_prices, Some(false));
+        assert_eq!(quiet.fetch_prices, None);
     }
 
     #[test]

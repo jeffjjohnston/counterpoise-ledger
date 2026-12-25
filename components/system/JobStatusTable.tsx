@@ -8,6 +8,8 @@ import {
   type JobHealth,
   type JobState,
 } from "@/lib/job-health";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { LoadingRegion } from "@/components/ui/LoadingRegion";
 
 type Overall = "ok" | "attention" | "unknown";
 
@@ -155,11 +157,11 @@ export function JobStatusTable() {
       )}
 
       {!status ? (
-        <div className="animate-pulse space-y-2">
+        <LoadingRegion label="Loading job status" className="space-y-2">
           {[1, 2, 3].map((i) => (
-            <div key={i} className="h-10 bg-surface-tertiary rounded-lg" />
+            <Skeleton key={i} className="h-10 rounded-lg" />
           ))}
-        </div>
+        </LoadingRegion>
       ) : (
         <div className="bg-surface rounded-lg border border-border overflow-x-auto">
           <table className="w-full text-sm">

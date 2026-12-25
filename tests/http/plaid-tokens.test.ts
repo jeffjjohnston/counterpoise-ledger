@@ -175,7 +175,7 @@ describe("Plaid connection HTTP parity", () => {
     ]) {
       await expectError(client, "/api/b/1/sync/tokens", post(body), 400, required);
     }
-    await expectError(client, "/api/b/1/sync/tokens", { method: "POST", body: "{" }, 500, "Failed to create sync token");
+    await expectError(client, "/api/b/1/sync/tokens", { method: "POST", body: "{" }, 400, "Invalid JSON body");
     expect(await rows("SELECT * FROM plaid_tokens WHERE book_id = $1", [1])).toHaveLength(1);
   });
 
@@ -226,7 +226,7 @@ describe("Plaid connection HTTP parity", () => {
     for (const body of [null, [], "x", {}, { financialInstitution: "A" }, { financialInstitution: "A", itemId: " " }]) {
       await expectError(client, path, json("PUT", body), 400, required);
     }
-    await expectError(client, path, { method: "PUT", body: "not json" }, 500, "Failed to update sync token");
+    await expectError(client, path, { method: "PUT", body: "not json" }, 400, "Invalid JSON body");
 
     const other = await createBook({ name: "Other" });
     const foreign = await createPlaidToken({ financialInstitution: "F", itemId: "item-f", accessToken: "t", bookId: other.id });
@@ -237,7 +237,7 @@ describe("Plaid connection HTTP parity", () => {
     // a query binds the ID.
     await expectError(client, "/api/b/1/sync/tokens/abc", json("PUT", {}), 400, "Invalid token id");
     await expectError(client, "/api/b/1/sync/tokens/3000000000", json("PUT", {}), 400, required);
-    await expectError(client, "/api/b/1/sync/tokens/3000000000", valid, 500, "Failed to update sync token");
+    await expectError(client, "/api/b/1/sync/tokens/3000000000", valid, 404, "Token not found");
     await expectError(client, `/api/b/1/sync/tokens/${"9".repeat(400)}`, valid, 400, "Invalid token id");
   });
 
@@ -271,7 +271,7 @@ describe("Plaid connection HTTP parity", () => {
     expect(await rows("SELECT * FROM plaid_transaction_reconciliation ORDER BY id")).toEqual([]);
     await expectError(client, path, { method: "DELETE" }, 404, "Token not found");
     await expectError(client, "/api/b/1/sync/tokens/x1", { method: "DELETE" }, 400, "Invalid token id");
-    await expectError(client, "/api/b/1/sync/tokens/-3000000000", { method: "DELETE" }, 500, "Failed to delete sync token");
+    await expectError(client, "/api/b/1/sync/tokens/-3000000000", { method: "DELETE" }, 404, "Token not found");
   });
 
   it("allows only an owner to change connections", async () => {
@@ -331,7 +331,7 @@ describe("Plaid connection HTTP parity", () => {
     await expectError(client, `/api/b/1/sync/tokens/${foreign.id}/accounts/refresh`, { method: "POST" }, 404, "Token not found");
     await expectError(client, "/api/b/1/sync/tokens/none/accounts/refresh", { method: "POST" }, 400, "Invalid token id");
     await expectError(client, "/api/b/1/sync/tokens/none/accounts", {}, 400, "Invalid token id");
-    await expectError(client, "/api/b/1/sync/tokens/3000000000/accounts", {}, 500, "Failed to fetch token Plaid accounts");
+    await expectError(client, "/api/b/1/sync/tokens/3000000000/accounts", {}, 404, "Token not found");
   });
 
   it("reports a failed refresh as Plaid's and keeps the stored accounts", async () => {
@@ -449,7 +449,7 @@ describe("Plaid connection HTTP parity", () => {
       await expectError(client, path, put(assignments), 400, error);
     }
     await expectError(client, path, put([{ plaidAccountId: "pa-1", counterpoiseAccountId: 3_000_000_000 }]), 500, "Failed to save Plaid account assignments");
-    await expectError(client, path, { method: "PUT", body: "[" }, 500, "Failed to save Plaid account assignments");
+    await expectError(client, path, { method: "PUT", body: "[" }, 400, "Invalid JSON body");
     // The body is checked before the connection is looked up.
     await expectError(client, `/api/b/1/sync/tokens/${token.id + 100}/accounts`, put("x"), 400, "assignments must be an array");
     await expectError(client, `/api/b/1/sync/tokens/${token.id + 100}/accounts`, put([]), 404, "Token not found");

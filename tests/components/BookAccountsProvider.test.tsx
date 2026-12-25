@@ -7,6 +7,7 @@ vi.mock("@/lib/navigation", async () =>
 );
 
 import { BookAccountsProvider, useBookAccounts } from "@/components/BookAccountsProvider";
+import { apiAccount, apiPayee } from "@/tests/helpers/api-fixtures";
 import { usePayeeSearch } from "@/hooks/usePayeeSuggestions";
 
 function json(body: unknown): Response {
@@ -23,7 +24,7 @@ describe("BookAccountsProvider", () => {
     route.bookId = "1";
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (url: string) => json([{ id: Number(url.split("/")[3]), name: `Book ${url.split("/")[3]} account`, isActive: true }]))
+      vi.fn(async (url: string) => json([apiAccount({ id: Number(url.split("/")[3]), name: `Book ${url.split("/")[3]} account` })]))
     );
   });
   afterEach(() => vi.unstubAllGlobals());
@@ -72,7 +73,7 @@ describe("usePayeeSearch", () => {
 
   it("asks once after the typing stops, and names the text that it answers", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const fetchMock = vi.fn(async (url: string) => json([{ id: 1, name: decodeURIComponent(url.split("search=")[1].split("&")[0]) }]));
+    const fetchMock = vi.fn(async (url: string) => json([apiPayee({ id: 1, name: decodeURIComponent(url.split("search=")[1].split("&")[0]) })]));
     vi.stubGlobal("fetch", fetchMock);
     const { rerender } = render(<Search name="Sh" />);
     rerender(<Search name="Sho" />);

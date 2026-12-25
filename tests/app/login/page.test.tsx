@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { LoginForm, returnPath } from "@/app/login/LoginForm";
 import { REGISTRATION_STATUS_TIMEOUT_MS } from "@/hooks/useRegistrationOpen";
+import { timeoutOnFakeClock } from "@/tests/helpers/abort-timeout";
 
 vi.mock("@/lib/navigation", async () =>
   (await import("@/tests/helpers/navigation")).mockNavigation({
@@ -112,6 +113,7 @@ describe("LoginForm", () => {
 
   it("shows no register link when the gate request does not answer in time", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    timeoutOnFakeClock();
     vi.stubGlobal("fetch", stalledFetch());
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     render(<LoginForm />);

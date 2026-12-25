@@ -4,8 +4,8 @@ import { sessionHttpClient, startHttpTestServer } from "../helpers/http-parity";
 
 /**
  * Response compression (rust-api/server/src/compression.rs), sent to the real
- * binary. The unit tests in that file hold the rules. This case proves that
- * `serve()` puts the layer around the routes.
+ * binary or the Worker. The unit tests in that file hold the rules. The first
+ * case proves that `serve()` puts the layer around the routes.
  *
  * `fetch` removes the encoding from the body, but it keeps the
  * `Content-Encoding` header, so the header tells what the server sent.
@@ -44,6 +44,22 @@ describe("response compression HTTP parity", () => {
       expect(response.headers.get("vary"), accept).toBe("accept-encoding");
       expect(response.headers.get("content-length"), accept).toBeNull();
       expect(await response.text(), accept).toBe(text);
+    }
+  });
+
+  // On the Worker, workerd compresses the object's response. Its JSON 404
+  // of more than 32 bytes once arrived empty under `wrangler dev` with gzip,
+  // while the same request with `identity` got it whole. This case keeps
+  // the body of each encoding.
+  it("keeps the body of a compressed JSON 404 longer than 32 bytes", async () => {
+    const path = "/api/b/1/sync/accounts/99999/reconcile";
+    const expected = { error: "Linked sync account not found" };
+    expect(Buffer.byteLength(JSON.stringify(expected))).toBeGreaterThan(32);
+    for (const accept of ["identity", "gzip", "gzip, deflate, br, zstd"]) {
+      for (const method of ["GET", "POST"]) {
+        const response = await client.request(path, { method, headers: { "accept-encoding": accept } });
+        expect([response.status, await response.json()], `${method} ${accept}`).toEqual([404, expected]);
+      }
     }
   });
 });

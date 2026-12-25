@@ -20,7 +20,7 @@ vi.mock("@/lib/navigation", async () =>
 const account = (id: number, name: string, type: string, subtype: string | null) =>
   ({
     id, bookId: 1, name, type, subtype, parentId: null, isActive: true, isInvestmentCash: false, icon: null,
-    isFavorite: false, createdAt: new Date(), updatedAt: new Date(), balance: 0, hasTransactions: true,
+    isFavorite: false, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", balance: 0, hasTransactions: true,
   }) as AccountWithBalance;
 
 const accounts = [account(3, "Checking", "asset", "bank"), account(4, "Groceries", "expense", null)];
@@ -247,7 +247,7 @@ describe("TransactionForm save state", () => {
     const editing = {
       id: 8, bookId: 1, date: "2024-06-01", description: "Coffee", checkNumber: null, notes: null,
       payeeId: null, isReconciled: false, isFloating: false, recurringRuleId: null, createdBy: null,
-      updatedBy: null, createdAt: new Date("2024-06-01T00:00:00.000Z"), updatedAt: new Date("2024-06-01T00:00:00.000Z"),
+      updatedBy: null, createdAt: "2024-06-01T00:00:00.000Z", updatedAt: "2024-06-01T00:00:00.000Z",
       payee: null, investmentSplits: [],
       splits: [
         { id: 1, transactionId: 8, accountId: 4, amount: 2500, account: accounts[1] },

@@ -1,12 +1,6 @@
 import { test, expect } from "@playwright/test";
 
 test.describe("account settings", () => {
-  test("displays account page with username", async ({ page }) => {
-    await page.goto("/account");
-    await expect(page.getByRole("heading", { name: "Account" })).toBeVisible();
-    await expect(page.getByText("Signed in as testuser")).toBeVisible();
-  });
-
   test("shows validation error for mismatched new passwords", async ({ page }) => {
     await page.goto("/account");
     await expect(page.getByRole("heading", { name: "Account" })).toBeVisible();
@@ -28,8 +22,10 @@ test.describe("account settings", () => {
     await page.getByLabel("Confirm new password", { exact: true }).fill("newpass123");
     await page.getByRole("button", { name: "Change password" }).click();
 
-    // Server should reject with an error
-    await expect(page.locator("[class*='danger']")).toBeVisible();
+    // The server's own message, in the password form: not any error.
+    const form = page.locator("form").filter({ has: page.getByRole("button", { name: "Change password" }) });
+    await expect(form.getByText("Current password is incorrect", { exact: true })).toBeVisible();
+    await expect(page.getByText("Password updated successfully")).toHaveCount(0);
   });
 
   test("successfully changes password", async ({ browser }) => {
@@ -58,8 +54,10 @@ test.describe("account settings", () => {
     await context.close();
   });
 
-  test("displays API Keys section", async ({ page }) => {
+  test("displays the shared user's identity and the API Keys section", async ({ page }) => {
     await page.goto("/account");
+    await expect(page.getByRole("heading", { name: "Account" })).toBeVisible();
+    await expect(page.getByText("Signed in as testuser")).toBeVisible();
     await expect(page.getByRole("heading", { name: "API Keys" })).toBeVisible();
     await expect(page.getByText("MCP clients")).toBeVisible();
   });

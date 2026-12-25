@@ -25,8 +25,8 @@ const account = (id: number, name: string, type: string, subtype: string | null)
   isInvestmentCash: false,
   icon: null,
   isFavorite: false,
-  createdAt: new Date(),
-  updatedAt: new Date(),
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
   balance: 0,
   hasTransactions: true,
 }) as AccountWithBalance;

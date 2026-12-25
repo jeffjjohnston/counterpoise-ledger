@@ -92,6 +92,11 @@ chacha20poly1305 = { version = "0.11", default-features = false, features = ["al
 # The `age` crate itself brings about 150 crates (i18n among them).
 x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize"] }
 bech32 = { version = "0.12", default-features = false, features = ["alloc"] }
+# Passkey sign-in (routes/passkeys.rs). The state of a ceremony is kept in the
+# database between its two requests, so it must serialize; discoverable
+# sign-in is behind `conditional-ui`. The version is pinned because the
+# workspace patches webauthn-rs-core 0.6.3 (see the root Cargo.toml).
+webauthn-rs = { version = "=0.6.3", default-features = false, features = ["conditional-ui", "danger-allow-state-serialisation"] }
 
 # The random source of wasm32 is `crypto.getRandomValues`: getrandom 0.4
 # (platform.rs) and uuid (under rmcp) need it named.

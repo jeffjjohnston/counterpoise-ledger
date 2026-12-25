@@ -119,13 +119,37 @@ pub(crate) fn from_json_bytes<T: DeserializeOwned>(bytes: &[u8]) -> serde_json::
     serde_json::from_str(text.strip_prefix('\u{FEFF}').unwrap_or(&text))
 }
 
-/// Node catches malformed JSON at the route boundary and returns that
-/// route's 500 message before running its zod schema.
-pub(crate) fn parse_json_body(
-    body: &Bytes,
-    failure_message: &'static str,
-) -> Result<Value, ApiError> {
-    from_json_bytes(body).map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, failure_message))
+/// The answer to a request body that is not JSON (an empty body too).
+pub(crate) const INVALID_JSON_BODY: &str = "Invalid JSON body";
+
+/// A request body as JSON, before the route's own validator runs. A body
+/// that does not parse is the client's error: 400 [`INVALID_JSON_BODY`].
+pub(crate) fn parse_json_body(body: &Bytes) -> Result<Value, ApiError> {
+    from_json_bytes(body).map_err(|_| error(StatusCode::BAD_REQUEST, INVALID_JSON_BODY))
+}
+
+/// A row ID from the path, as the parser of the route read it (`None` when
+/// it is not a number). A value that is not a number is 400 `invalid`. A
+/// number outside the int4 range of the ID columns names no row, so it is
+/// 404 `not_found`, the answer to an ID that matches no row.
+pub(crate) fn path_row_id(
+    parsed: Option<i64>,
+    invalid: &'static str,
+    not_found: &'static str,
+) -> Result<i32, ApiError> {
+    let id = parsed.ok_or_else(|| error(StatusCode::BAD_REQUEST, invalid))?;
+    i32::try_from(id).map_err(|_| error(StatusCode::NOT_FOUND, not_found))
+}
+
+/// [`path_row_id`] for a path ID that the route read as a whole, finite
+/// double: outside the int4 range it is 404 `not_found`.
+pub(crate) fn path_row_id_number(value: f64, not_found: &'static str) -> Result<i32, ApiError> {
+    if (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&value) {
+        // The value is a whole number, so this conversion is exact.
+        Ok(value as i32)
+    } else {
+        Err(error(StatusCode::NOT_FOUND, not_found))
+    }
 }
 
 /// URLSearchParams.get takes the first occurrence; route schemas ignore keys

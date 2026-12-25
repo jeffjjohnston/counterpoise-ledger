@@ -36,13 +36,7 @@ export function KeyboardShortcutOverlay() {
   if (!isOverlayOpen) return null;
 
   // Group shortcuts by category
-  const groups = allShortcuts.reduce<
-    Record<string, typeof allShortcuts>
-  >((acc, shortcut) => {
-    if (!acc[shortcut.category]) acc[shortcut.category] = [];
-    acc[shortcut.category].push(shortcut);
-    return acc;
-  }, {});
+  const groups = Object.groupBy(allShortcuts, (shortcut) => shortcut.category);
 
   // SHORTCUT_CATEGORIES is both the ordering here and the type of
   // ShortcutDef.category, so this can only ever skip a category nothing
@@ -59,7 +53,7 @@ export function KeyboardShortcutOverlay() {
               {category}
             </h3>
             <div className="space-y-2">
-              {groups[category].map((shortcut) => (
+              {(groups[category] ?? []).map((shortcut) => (
                 <div
                   key={shortcut.id}
                   className="flex items-center justify-between py-1"

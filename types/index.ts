@@ -1,7 +1,7 @@
+import type { AccountNode as ApiAccountNode, Transaction as ApiTransaction } from "@/types/openapi";
 import type {
   Account,
   Transaction,
-  TransactionSplit,
   RecurringRule,
   RecurringTemplateSplit,
   Payee,
@@ -13,26 +13,16 @@ import type {
   PlaidAccount,
 } from "@/types/db";
 
-export type AccountWithBalance = Account & {
-  balance: number;
-  hasTransactions: boolean;
+/**
+ * An account of `GET /api/b/{bookId}/accounts`, from the contract. The
+ * account tree of the client can leave `children` out of a leaf.
+ */
+export type AccountWithBalance = Omit<ApiAccountNode, "children"> & {
   children?: AccountWithBalance[];
 };
 
-export type TransactionWithSplits = Transaction & {
-  payee: Payee | null;
-  splits: Array<
-    TransactionSplit & {
-      account: Account;
-    }
-  >;
-  investmentSplits: Array<
-    InvestmentSplit & {
-      security?: Security | null;
-      account?: Account | null;
-    }
-  >;
-};
+/** A transaction as the transaction routes give it, from the contract. */
+export type TransactionWithSplits = ApiTransaction;
 
 export type DisplayTransaction = TransactionWithSplits & {
   isProjected?: boolean;
@@ -291,8 +281,12 @@ export interface WeeklyReviewItem {
   title: string;
   detail: string;
   transactionIds: number[];
-  /** The register account of each transaction; null when it was deleted. */
-  transactions: Array<{ id: number; accountId: number | null }>;
+  /**
+   * The link of each transaction: its register account, its effective date and
+   * its payee. Each is null when the transaction was deleted; payee is also null
+   * for a transaction without one.
+   */
+  transactions: Array<{ id: number; accountId: number | null; date: string | null; payee: string | null }>;
   recurringRuleId: number | null;
   dismissedAt: string | null;
 }
@@ -319,6 +313,8 @@ export interface WeeklyReviewState {
   latest: WeeklyReview | null;
   running: Pick<WeeklyReview, "id" | "periodStart" | "periodEnd" | "startedAt"> | null;
   lastFailure: Pick<WeeklyReview, "id" | "error" | "completedAt"> | null;
+  /** Today in the app's zone (YYYY-MM-DD): the first date a new note may name. */
+  today: string;
 }
 
 export interface WeeklyReviewSettings {

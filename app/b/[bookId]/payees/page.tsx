@@ -8,6 +8,9 @@ import { useBookId } from "@/hooks/useBookId";
 import { useBookResource } from "@/hooks/useBookResource";
 import { apiGet } from "@/lib/api-client";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import type { ResponseOf } from "@/types/openapi";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { LoadingRegion } from "@/components/ui/LoadingRegion";
 
 type PayeeSummary = {
   id: number;
@@ -38,7 +41,7 @@ function PayeesList({ bookId }: { bookId: string }) {
   const [sortDirection, setSortDirection] = useState<SortDirection>("asc");
 
   const loadPayees = useCallback(async () => {
-    const data = await apiGet<PayeeSummary[]>(`/api/b/${bookId}/payees`);
+    const data = await apiGet<ResponseOf<"listPayees">>(`/api/b/${bookId}/payees`);
     return Array.isArray(data) ? data : [];
   }, [bookId]);
   // A reload after a change by another client keeps the search text and the
@@ -118,11 +121,11 @@ function PayeesList({ bookId }: { bookId: string }) {
   if (loading) {
     return (
       <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="animate-pulse space-y-4">
+        <LoadingRegion label="Loading payees" className="space-y-4">
           {[1, 2, 3].map((i) => (
-            <div key={i} className="h-16 bg-surface-tertiary rounded-lg" />
+            <Skeleton key={i} className="h-16 rounded-lg" />
           ))}
-        </div>
+        </LoadingRegion>
       </div>
     );
   }

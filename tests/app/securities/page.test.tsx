@@ -5,6 +5,8 @@ import { BookChangesProvider } from "@/components/BookChangesProvider";
 import { ToastProvider } from "@/components/ui/ToastProvider";
 import { FakeWebSocket } from "@/tests/helpers/web-socket";
 import { stubResizeObserver } from "@/tests/helpers/resize-observer";
+import { apiSecurity, apiSecurityRow } from "@/tests/helpers/api-fixtures";
+import type { SecurityListItem, SecurityRow } from "@/types/openapi";
 
 vi.mock("@/lib/navigation", async () =>
   (await import("@/tests/helpers/navigation")).mockNavigation({
@@ -20,60 +22,61 @@ vi.mock("@/components/BookRoleProvider", () => ({
   useBookRole: () => bookRoleValue,
 }));
 
-const securitiesFixture = [
-  {
+const securitiesFixture: SecurityListItem[] = [
+  apiSecurity({
     id: 1,
     name: "Vanguard Total Stock Market",
     symbol: "VTI",
     securityType: "etf",
     fetchPrices: true,
     fixedPriceMicros: null,
-    createdAt: new Date("2024-01-01T00:00:00.000Z"),
     sharesMicros: 10_000_000,
     costBasisCents: 10000,
     priceMicros: 30_000_000,
     priceDate: "2024-01-10",
     marketValueCents: 30000,
     incomeCents: 0,
-  },
-  {
+  }),
+  apiSecurity({
     id: 2,
     name: "Acme Corp",
     symbol: "ACME",
     securityType: "stock",
     fetchPrices: true,
     fixedPriceMicros: null,
-    createdAt: new Date("2024-01-01T00:00:00.000Z"),
     sharesMicros: 0,
     costBasisCents: 0,
     priceMicros: null,
     priceDate: null,
     marketValueCents: null,
     incomeCents: 0,
-  },
-  {
+  }),
+  apiSecurity({
     id: 3,
     name: "Vanguard Federal Money Market",
     symbol: "VMFXX",
     securityType: "mutual_fund",
     fetchPrices: false,
     fixedPriceMicros: 1_000_000,
-    createdAt: new Date("2024-01-01T00:00:00.000Z"),
     sharesMicros: 2_500_000_000,
     costBasisCents: 250_000,
     priceMicros: 1_000_000,
     priceDate: "2024-01-10",
     marketValueCents: 250_000,
     incomeCents: 0,
-  },
+  }),
 ];
 
 function stubFetch() {
   // Typed by signature rather than by parameter list: the tests read the
-  // RequestInit of the POST call, but the stub itself never needs it.
+  // RequestInit of the POST call. The stub answers the POST with the new row.
   const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
-    async (input) => {
+    async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/b/1/securities" && init?.method === "POST") {
+        const body = JSON.parse(init.body as string) as Partial<SecurityRow>;
+        return { ok: true, json: async () => apiSecurityRow({ ...body, id: 4 }) } as Response;
+      }
       if (url.startsWith("/api/b/1/securities")) {
         return {
           ok: true,

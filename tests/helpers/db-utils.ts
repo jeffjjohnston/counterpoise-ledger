@@ -33,7 +33,7 @@ export const setupTestDatabase = async () => {
  * direct foreign key, so the cascade clears them without a table order. The
  * exceptions have no user: the transaction change log, which the cascade
  * adds rows to, so it is cleared after the cascade, the OAuth clients, the
- * job leases and runs, and the rate limits.
+ * job leases and runs, the rate limits, and the passkey sign-in challenges.
  */
 export const resetTestDatabase = async () => {
   if (!didSetup) throw new Error("Call setupTestDatabase before resetting test data");
@@ -45,6 +45,7 @@ export const resetTestDatabase = async () => {
     DELETE FROM job_runs;
     DELETE FROM rate_limits;
     DELETE FROM idempotency_keys;
+    DELETE FROM passkey_challenges;
     DELETE FROM sqlite_sequence;
     ${BASELINE}
   `);
@@ -210,6 +211,7 @@ export const createSecurity = async (data: {
   securityType: "etf" | "mutual_fund" | "stock";
   fetchPrices?: boolean;
   fixedPriceMicros?: number | null;
+  promptPrices?: boolean;
   bookId?: number;
 }) => {
   const security = await insert<Security>("securities", {
@@ -221,6 +223,7 @@ export const createSecurity = async (data: {
       ...(data.fixedPriceMicros !== undefined
         ? { fixedPriceMicros: data.fixedPriceMicros }
         : {}),
+      ...(data.promptPrices !== undefined ? { promptPrices: data.promptPrices } : {}),
     });
 
   return security;

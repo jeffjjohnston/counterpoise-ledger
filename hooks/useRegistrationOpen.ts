@@ -25,18 +25,16 @@ export function useRegistrationOpen(): boolean | null {
     const controller = new AbortController();
     let unmounted = false;
     // A stalled request must not leave the pages without an answer.
-    const timeout = setTimeout(() => controller.abort(), REGISTRATION_STATUS_TIMEOUT_MS);
-    apiGet<{ open?: unknown }>("/api/auth/registration-open", { signal: controller.signal })
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(REGISTRATION_STATUS_TIMEOUT_MS)]);
+    apiGet<{ open?: unknown }>("/api/auth/registration-open", { signal })
       .then((body) => setOpen(body?.open === true))
       .catch((cause: unknown) => {
         if (unmounted) return;
         console.warn("[counterpoise] Registration status unavailable; showing registration as closed", cause);
         setOpen(false);
-      })
-      .finally(() => clearTimeout(timeout));
+      });
     return () => {
       unmounted = true;
-      clearTimeout(timeout);
       controller.abort();
     };
   }, []);

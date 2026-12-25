@@ -1,5 +1,9 @@
 [workspace]
 members = ["core", "db", "derive", "server", "cli", "worker"]
+# Patched crates from crates.io (vendor/*/VENDORED.md). They are not
+# workspace members: fmt, clippy and the workspace lints leave them as
+# published.
+exclude = ["vendor"]
 default-members = ["server"]
 resolver = "3"
 
@@ -60,3 +64,10 @@ strip = true
 # the server binary, so the binary stays stripped.
 [profile.release.build-override]
 strip = false
+
+# webauthn-rs-core 0.6.3 calls SystemTime::now() when it registers a passkey,
+# and that call traps on wasm32 (the Worker). The vendored copy reads the
+# JavaScript clock there. Remove this patch when a release has the fix: see
+# vendor/webauthn-rs-core/VENDORED.md.
+[patch.crates-io]
+webauthn-rs-core = { path = "vendor/webauthn-rs-core" }

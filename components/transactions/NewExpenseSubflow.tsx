@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { AccountAutocomplete } from "@/components/ui/AccountAutocomplete";
 import type { AccountWithBalance } from "@/types";
+import type { ResponseOf } from "@/types/openapi";
 
 // Renders the "+ New Expense Account" mini-form shared by TransactionForm's
 // compact and desktop layouts. Both call sites render this component
@@ -78,7 +79,7 @@ export function NewExpenseSubflow({
 
     onCreatingChange(true);
     try {
-      const newAccount = await apiPost<{ id: number }>(`/api/b/${bookId}/accounts`, {
+      const newAccount = await apiPost<ResponseOf<"createAccount">>(`/api/b/${bookId}/accounts`, {
         name,
         type: "expense",
         parentId,

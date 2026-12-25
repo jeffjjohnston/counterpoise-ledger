@@ -17,8 +17,7 @@ import {
   BALANCE_SHEET_TYPES,
   validateSplits,
 } from "@/lib/wasm-client";
-import { getInvestmentGrossAmountCents as originalGrossAmount } from "@/lib/investment-arithmetic";
-import { formatCurrency as originalFormatCurrency, toDateString } from "@/lib/formatters";
+import { toDateString } from "@/lib/formatters";
 
 describe("browser WASM core in Node", () => {
   it("validates whole-cent balanced splits synchronously", () => {
@@ -68,16 +67,26 @@ describe("browser WASM core in Node", () => {
   });
 
   it("keeps editable and out-of-range amounts renderable", () => {
-    for (const value of [1.5, 1e19, NaN, undefined]) {
-      expect(formatCurrency(value as number)).toBe(originalFormatCurrency(value as number));
-    }
-    expect(getInvestmentGrossAmountCents(1_000_000, 1e19))
-      .toBe(originalGrossAmount(1_000_000, 1e19));
-    expect(getInvestmentGrossAmountCents(1.5, 2_500_000))
-      .toBe(originalGrossAmount(1.5, 2_500_000));
+    // JSON/i64 cannot carry these inputs, so the JavaScript fallbacks answer.
+    // Each expected value is worked by hand, not read from the fallback.
+    // 1.5 cents rounds half up to 2 cents; 1e19 cents is $1e17.
+    expect(formatCurrency(1.5)).toBe("$0.02");
+    expect(formatCurrency(1e19)).toBe("$100,000,000,000,000,000.00");
+    expect(formatCurrency(NaN)).toBe("$0.00");
+    expect(formatCurrency(undefined as unknown as number)).toBe("$0.00");
+    // cents = shares micros × price micros / 1e10.
+    // 1 share at a price of 1e19 micros: 1e6 × 1e19 / 1e10 = 1e15 cents.
+    expect(getInvestmentGrossAmountCents(1_000_000, 1e19)).toBe(1_000_000_000_000_000);
+    // A fraction of a micro rounds away: 1 share at $2.50 is 250 cents.
+    expect(getInvestmentGrossAmountCents(1_000_000.4, 2_500_000)).toBe(250);
     expect(getInvestmentGrossAmountCents(NaN, 1_000_000)).toBe(0);
-    expect(formatCurrency(getInvestmentGrossAmountCents(9e15, 9e15)))
-      .toBe(originalFormatCurrency(originalGrossAmount(9e15, 9e15)));
+    expect(getInvestmentGrossAmountCents(1_000_000, Infinity)).toBe(0);
+    // Safe integers whose product passes i64 × 1e10: 9e15 × 9e15 / 1e10 = 8.1e21 cents.
+    expect(getInvestmentGrossAmountCents(9e15, 9e15)).toBe(8.1e21);
+    expect(formatCurrency(8.1e21)).toBe("$81,000,000,000,000,000,000.00");
+    // The same functions still go to Rust for safe inputs.
+    expect(getInvestmentGrossAmountCents(1_000_000, 2_500_000)).toBe(250);
+    expect(formatCurrency(12_345)).toBe("$123.45");
   });
 
   it("batches account lookups and derives every label from Rust tables", () => {

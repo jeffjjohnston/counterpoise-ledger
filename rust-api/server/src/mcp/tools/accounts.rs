@@ -86,6 +86,7 @@ pub(super) async fn list(
                 "isActive": row["isActive"],
                 "isFavorite": row["isFavorite"],
                 "isInvestmentCash": row["isInvestmentCash"],
+                "owner": row["owner"],
                 "balanceCents": balance,
                 "displayBalance": display,
                 "formattedBalance": formatted_balance(display),

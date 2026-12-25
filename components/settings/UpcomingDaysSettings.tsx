@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/Input";
 import { useToast } from "@/components/ui/ToastProvider";
 import type { BookSummary } from "@/components/BookRoleProvider";
 import { apiPut, toMessage } from "@/lib/api-client";
+import type { ResponseOf } from "@/types/openapi";
 
 /**
  * Records which books have an upcoming-days save in flight. The owner must
@@ -84,7 +85,7 @@ export function UpcomingDaysSettings({ bookId, storedValue, saves, onSaved }: Pr
     const next = value;
     void saves.run(bookId, async () => {
       try {
-        const book = await apiPut<SavedBook>(`/api/books/${bookId}`, { upcomingDays: next });
+        const book = await apiPut<ResponseOf<"updateBook">>(`/api/books/${bookId}`, { upcomingDays: next });
         dirty.current = false;
         onSaved(book);
       } catch (err) {

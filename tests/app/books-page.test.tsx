@@ -2,6 +2,8 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import BookSelectorPage from "@/app/page";
 import { ToastProvider } from "@/components/ui/ToastProvider";
+import { apiBook } from "@/tests/helpers/api-fixtures";
+import type { Book as ApiBook } from "@/types/openapi";
 
 // Declared before vi.mock so the mocked useRouter's closure can return a
 // single stable push mock across re-renders (see BookNavbar.test.tsx for the
@@ -17,12 +19,8 @@ vi.mock("@/lib/navigation", async () =>
   })
 );
 
-type Book = {
-  id: number;
-  name: string;
-  createdAt: string;
-  updatedAt: string;
-};
+/** The fields of a book that a test gives. `apiBook` fills the rest, as the server sends them. */
+type Book = Partial<ApiBook>;
 
 type IssueReport = {
   id: number;
@@ -57,7 +55,7 @@ function stubFetch(
   demoHook?: () => Promise<Response>,
   datasets: DemoDatasetRow[] | "fail" = DATASETS
 ) {
-  const books = initialBooks.map((b) => ({ ...b }));
+  const books = initialBooks.map((b) => apiBook(b));
   const issues = initialIssues.map((i) => ({ ...i }));
 
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -94,12 +92,12 @@ function stubFetch(
     if (url === "/api/books/demo" && method === "POST") {
       if (demoHook) return demoHook();
       const body = init?.body ? (JSON.parse(init.body as string) as { dataset?: string }) : {};
-      const created = {
+      const created = apiBook({
         id: Math.max(0, ...books.map((item) => item.id)) + 1,
         name: body.dataset === "single" ? "Demo Book - Single" : "Demo Book",
         createdAt: "2026-03-01T00:00:00.000Z",
         updatedAt: "2026-03-01T00:00:00.000Z",
-      };
+      });
       books.push(created);
       return createJsonResponse(created);
     }

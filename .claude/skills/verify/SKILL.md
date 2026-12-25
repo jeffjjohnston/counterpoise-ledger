@@ -16,15 +16,15 @@ When the **production Docker container** (`counterpoise-rust-api-1`) is running 
 # 0. Once, with no server running on the file: the sample data
 npm run db:seed
 
-# 1. The Rust API server, on its own port
-RUST_BIND=127.0.0.1:4100 \
-  cargo run --manifest-path rust-api/Cargo.toml -p counterpoise-rust-api   # ready when /health returns 200
+# 1. The Rust API server, on its own port, with the settings of .env.local
+#    (the shell's RUST_BIND wins over the file)
+RUST_BIND=127.0.0.1:4100 npm run dev:api   # ready when /health returns 200
 
 # 2. The Vite dev server, which proxies /api to that Rust server
 RUST_API_URL=http://127.0.0.1:4100 npm run dev -- --port 3001   # ready when /login returns 200
 ```
 
-The Vite port is strict: if 3001 is in use, Vite stops with an error. Pick another port. The Rust server uses the SQLite file `data/counterpoise.db` in this checkout (set `DATABASE_PATH` for another file). It needs no Docker and no production environment file. Only one server can use a file: a second one stops with "another server uses ...". `npm run db:seed` also refuses while a server holds the file, so seed before you start the server. Rust code changes need a restart of the Rust server; client changes reload in the browser.
+The Vite port is strict: if 3001 is in use, Vite stops with an error. Pick another port. The Rust server uses the SQLite file `data/counterpoise.db` in this checkout (set `DATABASE_PATH` for another file). It needs no Docker and no production environment file. Only one server can use a file: a second one stops with "another server uses ...". `npm run db:seed` also refuses while a server holds the file, so seed before you start the server. Rust code changes need a restart of the Rust server; client changes reload in the browser. A change in `rust-api/core` also changes the browser's copy of the core: the running Vite server builds it again and reloads the page (watch its log for "Rust core changed"), so restart the Rust server and wait for that reload before you check the change.
 
 ## Login
 

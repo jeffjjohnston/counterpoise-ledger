@@ -108,6 +108,16 @@ export default defineConfig({
     hookTimeout: 30_000,
     setupFiles: ["./tests/setup.ts"],
     globalSetup: ["./tests/global-setup.ts"],
+    // In watch mode a change to the Rust core runs every test again, and the
+    // global setup builds the browser core before that run. The core is not
+    // in the module graph, so without this the tests keep the last build.
+    forceRerunTriggers: [
+      ...configDefaults.forceRerunTriggers,
+      "**/rust-api/core/src/**",
+      "**/rust-api/core/Cargo.toml",
+      "**/rust-api/Cargo.toml",
+      "**/rust-api/Cargo.lock",
+    ],
     projects: [
       { extends: true, test: {
         name: "node", environment: "node",

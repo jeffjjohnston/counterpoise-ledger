@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/Button";
 import { FormError } from "@/components/ui/FormError";
 import { apiDelete, apiGet, toMessage } from "@/lib/api-client";
 import { describeLimits, type LimitBook } from "@/components/account/CredentialLimitsFields";
+import type { ResponseOf } from "@/types/openapi";
 
 /** One row of `GET /api/oauth/grants`. */
 type ConnectedApp = {
@@ -43,7 +44,7 @@ export function ConnectedApps() {
     // load catches its own errors into `error`; it cannot reject.
     void load();
     // The book names of the limits. Without them a row names the book IDs.
-    apiGet<LimitBook[]>("/api/books")
+    apiGet<ResponseOf<"listBooks">>("/api/books")
       .then((data) => setBooks(data.map(({ id, name }) => ({ id, name }))))
       .catch(() => setBooks([]));
   }, []);

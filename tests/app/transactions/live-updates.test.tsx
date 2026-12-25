@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BookChangesProvider, useBookChanges } from "@/components/BookChangesProvider";
 import { useTransactionsPageData } from "@/app/b/[bookId]/transactions/useTransactionsPageData";
 import { FakeWebSocket } from "@/tests/helpers/web-socket";
+import { apiAccount, apiTransaction, apiTransactionPage } from "@/tests/helpers/api-fixtures";
 
 const notified = vi.fn();
 const scroll = vi.fn(); const toast = { error: vi.fn() }; const router = { replace: vi.fn() };
@@ -87,12 +88,12 @@ beforeEach(() => {
     if (url.pathname.endsWith(holdPath ?? "never-matches")) await new Promise<void>((release) => { releasePanel = release; });
     const captured = version;
     let data: unknown = [];
-    if (url.pathname.endsWith("/accounts")) data = [1, 2].map((id) => ({ id, name: `Account ${id}`, type: "asset", subtype: "bank", isActive: true, children: [] }));
+    if (url.pathname.endsWith("/accounts")) data = [1, 2].map((id) => apiAccount({ id, name: `Account ${id}`, type: "asset", subtype: "bank" }));
     if (url.pathname.endsWith("/transactions")) {
       getCount++;
       const offset = Number(url.searchParams.get("offset"));
       const limit = Number(url.searchParams.get("limit"));
-      data = { transactions: Array.from({ length: limit }, (_, i) => ({ id: i + offset + 1, description: `v${captured}-account${url.searchParams.get("registerAccountId")}`, splits: [], date: "2026-09-20" })), totalCount: 200, startingBalance: 0 };
+      data = apiTransactionPage({ transactions: Array.from({ length: limit }, (_, i) => apiTransaction({ id: i + offset + 1, description: `v${captured}-account${url.searchParams.get("registerAccountId")}`, date: "2026-09-20" })), totalCount: 200 });
       if (hold) await hold;
     }
     if (url.pathname.endsWith("/recurring/projected") || url.pathname.endsWith("/sync/pending-transactions")) data = [{ description: `v${captured}` }];

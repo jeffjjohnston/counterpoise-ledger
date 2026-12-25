@@ -15,13 +15,6 @@ describe("transaction requests", () => {
     });
   });
 
-  it("accepts a Date for updatedAt", async () => {
-    const fetchMock = vi.fn<typeof fetch>(async () => ({ ok: true, json: async () => ({}) }) as Response);
-    vi.stubGlobal("fetch", fetchMock);
-    await putTransaction("1", { id: 7, updatedAt: new Date("2026-01-01T00:00:00.000Z") }, {});
-    expect(JSON.parse(fetchMock.mock.calls[0][1]!.body as string).expectedUpdatedAt).toBe("2026-01-01T00:00:00.000Z");
-  });
-
   it("sends expectedUpdatedAt in the DELETE query", async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => ({ ok: true, json: async () => ({}) }) as Response);
     vi.stubGlobal("fetch", fetchMock);

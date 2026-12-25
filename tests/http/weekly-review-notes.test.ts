@@ -125,7 +125,7 @@ describe("weekly review notes", () => {
   }
 
   it("an editor adds, lists, edits and deletes a note", async () => {
-    expect(await (await client.request(NOTES)).json()).toEqual({ notes: [] });
+    expect(await (await client.request(NOTES)).json()).toEqual({ notes: [], today: day(0) });
     expect((await client.request(NOTES)).headers.get("cache-control")).toBe("no-store");
 
     const before = Date.now() - 1000;

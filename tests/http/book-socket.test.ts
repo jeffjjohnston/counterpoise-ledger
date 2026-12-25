@@ -121,6 +121,16 @@ describe("book socket HTTP parity", () => {
     expect(await socket.closed(SERVER_CLOSE_MS)).toEqual({ code: 4401, reason: "Not authenticated" });
   });
 
+  it("closes the socket of an API key that revokes itself", async () => {
+    const key = generateApiKey();
+    await insert("api_keys", { userId: 1, name: "Mac", keyHash: await hashApiKey(key), keyPrefix: key.slice(0, 8) });
+    const authorization = `Bearer ${key}`;
+    const socket = await listen(1, { authorization });
+    const deleted = await client.anonymous("/api/auth/api-keys/current", { method: "DELETE", headers: { authorization } });
+    expect(await deleted.json()).toEqual({ success: true });
+    expect(await socket.closed(SERVER_CLOSE_MS)).toEqual({ code: 4401, reason: "Not authenticated" });
+  });
+
   it("closes the socket of a session that logs out", async () => {
     const socket = await listen(1);
     const logout = await client.request("/api/auth/logout", { method: "POST" });

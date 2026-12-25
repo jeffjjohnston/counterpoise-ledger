@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { BookRoleProvider, useBookRole } from "@/components/BookRoleProvider";
 import { ToastProvider } from "@/components/ui/ToastProvider";
+import { apiBook, apiBookMember } from "@/tests/helpers/api-fixtures";
+import type { BookMember } from "@/types/openapi";
 
 vi.mock("@/lib/navigation", async () =>
   (await import("@/tests/helpers/navigation")).mockNavigation({
@@ -30,11 +32,11 @@ function renderProvider() {
 
 const failure = () => ({ ok: false, status: 500, json: async () => ({ error: "Internal error" }) }) as Response;
 
-function stub(role: string) {
+function stub(role: BookMember["role"]) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = input.toString();
-    if (url === "/api/books") return { ok: true, json: async () => [{ id: 1, name: "B", upcomingDays: 30, userId: 1, role }] } as Response;
-    if (url === "/api/books/1/members") return { ok: true, json: async () => [{ userId: 1, username: "a", role: "owner", createdAt: "" }, { userId: 2, username: "b", role, createdAt: "" }] } as Response;
+    if (url === "/api/books") return { ok: true, json: async () => [apiBook({ id: 1, name: "B", upcomingDays: 30, userId: 1, role })] } as Response;
+    if (url === "/api/books/1/members") return { ok: true, json: async () => [apiBookMember({ userId: 1, username: "a", role: "owner" }), apiBookMember({ userId: 2, username: "b", role })] } as Response;
     if (url === "/api/auth/me") return { ok: true, json: async () => ({ id: 2, username: "b" }) } as Response;
     throw new Error(`Unexpected fetch url: ${url}`);
   }));
@@ -131,7 +133,7 @@ describe("BookRoleProvider", () => {
   it("shows an error when the members do not load", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = input.toString();
-      if (url === "/api/books") return { ok: true, json: async () => [{ id: 1, name: "B", upcomingDays: 30, userId: 1, role: "owner" }] } as Response;
+      if (url === "/api/books") return { ok: true, json: async () => [apiBook({ id: 1, name: "B", upcomingDays: 30, userId: 1, role: "owner" })] } as Response;
       if (url === "/api/books/1/members") return failure();
       if (url === "/api/auth/me") return { ok: true, json: async () => ({ id: 1, username: "a" }) } as Response;
       throw new Error(`Unexpected fetch url: ${url}`);

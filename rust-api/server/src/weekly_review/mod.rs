@@ -71,6 +71,9 @@ its usual months), other.
 Rules:
 - Use only transaction IDs and recurring rule IDs from the input. A check item must \
 name at least one of them. Use null for recurringRuleId when no rule applies.
+- Never write an ID in the summary, a title, a detail or a reason: the owner does not \
+see IDs, and the card links each item to its transactions. Name a transaction by its \
+payee, date and amount, an account or a rule by its name, and a note by what it says.
 - The title names the payee or the category and the amount in dollars, in less than \
 80 characters. The detail has 1 or 2 plain sentences that say why the item matters.
 - A payment of a rule is due on its expectedDate. A rule whose expectedDate is after \

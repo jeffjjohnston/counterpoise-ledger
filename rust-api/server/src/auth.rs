@@ -4,7 +4,10 @@ use crate::{
     rate_limit::{Keys, Scope},
     state::AppState,
 };
-use axum::http::{HeaderMap, header};
+use axum::{
+    http::{HeaderMap, header},
+    response::{IntoResponse, Response},
+};
 use ledger_db::{
     Sql,
     store::{self, params},
@@ -258,14 +261,7 @@ pub(crate) async fn principal_with(
     let Some(key) = bearer_token(headers) else {
         return Ok(None);
     };
-    let ip = client_ip::from_headers(headers);
-    let limit_id = ip.map(|ip| {
-        format!(
-            "{}|{}",
-            ip.chars().take(64).collect::<String>(),
-            key_bucket(key)
-        )
-    });
+    let limit_id = key_limit_id(headers, key);
     let keys = Keys {
         username: None,
         ip: limit_id.as_deref(),
@@ -291,31 +287,76 @@ pub(crate) async fn principal_with(
         }
         return Ok(user_id);
     }
-    if !valid_key_shape(key) {
-        state
+    Ok(checked_api_key(state, key, &keys)
+        .await?
+        .map(|principal| principal.user_id))
+}
+
+/// The address part of the rate-limit bucket of a bearer value.
+fn key_limit_id(headers: &HeaderMap, key: &str) -> Option<String> {
+    client_ip::from_headers(headers).map(|ip| {
+        format!(
+            "{}|{}",
+            ip.chars().take(64).collect::<String>(),
+            key_bucket(key)
+        )
+    })
+}
+
+/// The API key that a bearer value names, with the result counted in the
+/// rate limiter. The caller checks the lock first.
+async fn checked_api_key(
+    state: &AppState,
+    key: &str,
+    keys: &Keys<'_>,
+) -> Result<Option<ApiKeyPrincipal>, store::Error> {
+    let resolved = if valid_key_shape(key) {
+        let digest: KeyDigest = Sha256::digest(key.as_bytes()).into();
+        let flight = state.api_keys.flight(digest);
+        let resolved = flight
+            .get_or_try_init(|| async { resolve_api_key(state, key, digest).await })
+            .await
+            .copied();
+        state.api_keys.finish_flight(digest, &flight);
+        resolved?
+    } else {
+        None
+    };
+    match resolved {
+        Some(_) => state.rate_limits.clear_ip(Scope::ApiKey, keys),
+        None => state
             .rate_limits
-            .failure(Scope::ApiKey, &keys, platform::timestamp());
+            .failure(Scope::ApiKey, keys, platform::timestamp()),
+    }
+    Ok(resolved)
+}
+
+/// The API key of the bearer header, and never the session cookie or an
+/// OAuth access token. A route that acts on the key itself uses this.
+///
+/// Unlike [`principal`], it reports a lock as an error of its own (429): a
+/// client that gets 401 here may take its key as gone, and a lock does not
+/// say that.
+pub(crate) async fn bearer_api_key(
+    state: &AppState,
+    headers: &HeaderMap,
+    failure: &'static str,
+) -> Result<Option<ApiKeyPrincipal>, Response> {
+    let Some(key) = bearer_token(headers) else {
         return Ok(None);
-    }
-    let digest: KeyDigest = Sha256::digest(key.as_bytes()).into();
-    let flight = state.api_keys.flight(digest);
-    let resolved = flight
-        .get_or_try_init(|| async { resolve_api_key(state, key, digest).await })
+    };
+    let limit_id = key_limit_id(headers, key);
+    let keys = Keys {
+        username: None,
+        ip: limit_id.as_deref(),
+    };
+    state
+        .rate_limits
+        .enforce(Scope::ApiKey, &keys, platform::timestamp())
+        .map_err(IntoResponse::into_response)?;
+    checked_api_key(state, key, &keys)
         .await
-        .copied();
-    state.api_keys.finish_flight(digest, &flight);
-    match resolved? {
-        Some(principal) => {
-            state.rate_limits.clear_ip(Scope::ApiKey, &keys);
-            Ok(Some(principal.user_id))
-        }
-        None => {
-            state
-                .rate_limits
-                .failure(Scope::ApiKey, &keys, platform::timestamp());
-            Ok(None)
-        }
-    }
+        .map_err(|cause| crate::error::internal_error(cause, failure).into_response())
 }
 
 pub(crate) async fn session_user(

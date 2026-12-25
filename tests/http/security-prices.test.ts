@@ -163,7 +163,7 @@ describe("security price HTTP parity", () => {
 
     await expectError(client, "/api/b/1/securities/abc/prices", {}, 400, "Invalid security id");
     await expectError(client, "/api/b/1/securities/999999/prices", {}, 404, "Security not found");
-    await expectError(client, "/api/b/1/securities/3000000000/prices", {}, 500, "Failed to fetch security price history");
+    await expectError(client, "/api/b/1/securities/3000000000/prices", {}, 404, "Security not found");
   });
 
   it("filters the price history to an inclusive date range", async () => {
@@ -295,12 +295,13 @@ describe("security price HTTP parity", () => {
     }
     expect(await pricesOf(acme.id)).toEqual([{ priceDate: "2025-01-10", priceMicros: 5_000_000, source: null }]);
 
-    // The ID is checked before the body is read, and the body before the
-    // security is looked up.
+    // The ID is checked before the body is read (400 when it is not a
+    // number, 404 when it is outside the int4 range), and the body before
+    // the security is looked up.
     await expectError(client, "/api/b/1/securities/abc/prices/2025-01-10", { method: "PUT", body: "{" }, 400, "Invalid security id");
-    await expectError(client, path, { method: "PUT", body: "{" }, 500, "Failed to update security price");
-    await expectError(client, "/api/b/1/securities/3000000000/prices/2025-01-10", json("PUT", {}), 400, "missing field `priceDate`");
-    await expectError(client, "/api/b/1/securities/3000000000/prices/2025-01-10", json("PUT", valid), 500, "Failed to update security price");
+    await expectError(client, path, { method: "PUT", body: "{" }, 400, "Invalid JSON body");
+    await expectError(client, "/api/b/1/securities/3000000000/prices/2025-01-10", json("PUT", {}), 404, "Security not found");
+    await expectError(client, "/api/b/1/securities/3000000000/prices/2025-01-10", json("PUT", valid), 404, "Security not found");
     await expectError(client, "/api/b/1/securities/999999/prices/2025-01-10", json("PUT", valid), 404, "Security not found");
     await expectError(client, `/api/b/1/securities/${foreign.id}/prices/2025-01-10`, json("PUT", valid), 404, "Security not found");
     expect(await pricesOf(foreign.id)).toEqual([{ priceDate: "2025-01-10", priceMicros: 1, source: null }]);
@@ -317,8 +318,8 @@ describe("security price HTTP parity", () => {
     await expectError(client, path, { method: "DELETE" }, 404, "Price entry not found");
     await expectError(client, "/api/b/1/securities/abc/prices/2025-01-11", { method: "DELETE" }, 400, "Invalid security id");
     await expectError(client, "/api/b/1/securities/999999/prices/2025-01-11", { method: "DELETE" }, 404, "Security not found");
-    await expectError(client, "/api/b/1/securities/3000000000/prices/2025-01-11", { method: "DELETE" }, 500,
-      "Failed to delete security price");
+    await expectError(client, "/api/b/1/securities/3000000000/prices/2025-01-11", { method: "DELETE" }, 404,
+      "Security not found");
   });
 
   it("writes bulk prices, keeps the source of an updated row, and drops malformed items", async () => {
@@ -369,7 +370,7 @@ describe("security price HTTP parity", () => {
     }
     await expectError(client, path, json("POST", { priceUpdates: [item(acme.id), item(3_000_000_000)] }), 500,
       "Failed to update security prices");
-    await expectError(client, path, { method: "POST", body: "{" }, 500, "Failed to update security prices");
+    await expectError(client, path, { method: "POST", body: "{" }, 400, "Invalid JSON body");
     expect(await pricesOf(acme.id)).toEqual([]);
   });
 
@@ -400,6 +401,12 @@ describe("security price HTTP parity", () => {
       name: "Money Market", symbol: "MMF", securityType: "mutual_fund", fetchPrices: false, fixedPriceMicros: 1_000_000,
     });
     await trade(brokerage.id, fixed.id, "buy", 5_000_000, "2026-06-01");
+    // A fund priced on a quarterly statement: its price is old, and no one asks.
+    const statement = await createSecurity({
+      name: "Plan Trust 2035", symbol: "TRUST", securityType: "mutual_fund", fetchPrices: false, promptPrices: false,
+    });
+    await trade(brokerage.id, statement.id, "buy", 1_000_000, "2026-03-31");
+    await createSecurityPrice({ securityId: statement.id, priceDate: "2026-03-31", priceMicros: 50_000_000 });
 
     expect(pricesDueSchema.parse(await ok(client, "/api/b/1/securities/prices-due"))).toEqual({
       dueDate: "2026-07-02",
@@ -557,7 +564,7 @@ describe("security price HTTP parity", () => {
     }
     const many = Array.from({ length: 51 }, (_, index) => `S${index}`);
     await expectError(client, path, json("POST", { symbols: many }), 400, "symbols must have at most 50 entries");
-    await expectError(client, path, { method: "POST", body: "{" }, 500, "Failed to fetch prices from Tiingo");
+    await expectError(client, path, { method: "POST", body: "{" }, 400, "Invalid JSON body");
     expect(tiingo.requests).toEqual([]);
   });
 

@@ -80,7 +80,6 @@ describe("SearchPage", () => {
                   isFavorite: true,
                   subtype: "bank",
                   isInvestmentCash: false,
-                  icon: null,
                 },
               ],
             },
@@ -220,6 +219,48 @@ describe("SearchPage", () => {
     expect(screen.getByText("Payees (2)")).toBeInTheDocument();
   });
 
+  it("says the search failed, not \"No results found\", when the first search fails", async () => {
+    vi.mocked(global.fetch).mockResolvedValue(
+      new Response(JSON.stringify({ error: "boom" }), { status: 500 })
+    );
+    render(<SearchPage />);
+    await search("starbucks");
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Search failed. Try again.");
+    expect(screen.queryByText(/No results found/)).not.toBeInTheDocument();
+  });
+
+  it("removes the last query's results when the next search fails, and retries", async () => {
+    const found = () =>
+      new Response(
+        JSON.stringify({
+          transactions: [],
+          accounts: { items: [], total: 0, truncated: false },
+          payees: { items: [{ id: 10, name: "Starbucks" }], total: 1, truncated: false },
+          recurringRules: { items: [], total: 0, truncated: false },
+        })
+      );
+    vi.mocked(global.fetch).mockResolvedValueOnce(found());
+    render(<SearchPage />);
+    await search("star");
+    expect(screen.getByText("Starbucks")).toBeInTheDocument();
+
+    vi.mocked(global.fetch).mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "boom" }), { status: 500 })
+    );
+    await search("kroger");
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Search failed. Try again.");
+    expect(screen.queryByText("Starbucks")).not.toBeInTheDocument();
+
+    vi.mocked(global.fetch).mockResolvedValueOnce(found());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    });
+    expect(screen.getByText("Starbucks")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("does not call fetch when query is empty", async () => {
     render(<SearchPage />);
     // No input change. Let the debounce window pass: fetch must not be called.
@@ -318,6 +359,21 @@ describe("SearchPage live updates", () => {
 
     await act(async () => { hold![0](); });
     expect(await screen.findByText("Starbucks Reserve")).toBeInTheDocument();
+  });
+
+  it("keeps the results on the screen when a live reload fails", async () => {
+    renderLive();
+    type("star");
+    await screen.findByText("Starbucks");
+
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error: "boom" }), { status: 500 }));
+    const before = searches().length;
+    hint(["payees"]);
+    await waitFor(() => expect(searches()).toHaveLength(before + 1));
+    await settle();
+
+    expect(screen.getByText("Starbucks")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("does not search for a table that it does not read", async () => {

@@ -1,25 +1,56 @@
-import react from "eslint-plugin-react";
+import eslintReact from "@eslint-react/eslint-plugin";
 import reactHooks from "eslint-plugin-react-hooks";
-import jsxA11y from "eslint-plugin-jsx-a11y";
+import jsxA11y from "eslint-plugin-jsx-a11y-x";
 import globals from "globals";
 import tseslint from "typescript-eslint";
 
-// The rules of the eslint-config-next presets that this project used before
-// the client left Next ("core-web-vitals" and "typescript"), without the rules
-// of the Next and import plugins.
+const sourceFiles = ["**/*.{js,jsx,mjs,ts,tsx,mts,cts}"];
+
 const reactRules = {
-  ...react.configs.recommended.rules,
   ...reactHooks.configs.recommended.rules,
-  "react/no-unknown-property": "off",
-  "react/react-in-jsx-scope": "off",
-  "react/prop-types": "off",
-  "react/jsx-no-target-blank": "off",
-  "jsx-a11y/alt-text": ["warn", { elements: ["img"] }],
-  "jsx-a11y/aria-props": "warn",
-  "jsx-a11y/aria-proptypes": "warn",
-  "jsx-a11y/aria-unsupported-elements": "warn",
-  "jsx-a11y/role-has-required-aria-props": "warn",
-  "jsx-a11y/role-supports-aria-props": "warn",
+  "jsx-a11y-x/alt-text": ["warn", { elements: ["img"] }],
+  "jsx-a11y-x/aria-props": "warn",
+  "jsx-a11y-x/aria-proptypes": "warn",
+  "jsx-a11y-x/aria-unsupported-elements": "warn",
+  "jsx-a11y-x/role-has-required-aria-props": "warn",
+  "jsx-a11y-x/role-supports-aria-props": "warn",
+};
+
+// Changes to the recommended preset of @eslint-react.
+const eslintReactRules = {
+  // eslint-plugin-react-hooks, the plugin of the React team, has these rules.
+  // One of the two plugins must report them, not both.
+  "@eslint-react/error-boundaries": "off",
+  "@eslint-react/exhaustive-deps": "off",
+  "@eslint-react/purity": "off",
+  "@eslint-react/rules-of-hooks": "off",
+  "@eslint-react/set-state-in-effect": "off",
+  "@eslint-react/set-state-in-render": "off",
+  "@eslint-react/static-components": "off",
+  "@eslint-react/unsupported-syntax": "off",
+  "@eslint-react/use-memo": "off",
+  // React 19 still supports useContext, Context.Provider and forwardRef.
+  "@eslint-react/no-context-provider": "off",
+  "@eslint-react/no-forward-ref": "off",
+  "@eslint-react/no-use-context": "off",
+  // Each report in this code was a false alarm: a cleanup function with a
+  // name, a socket that close() ends, unobserve() on the one element that an
+  // observer has, and a short timer that does no harm after an unmount.
+  "@eslint-react/web-api-no-leaked-event-listener": "off",
+  "@eslint-react/web-api-no-leaked-intersection-observer": "off",
+  "@eslint-react/web-api-no-leaked-timeout": "off",
+  // Most lists that use an index have a fixed order, or rows with no id.
+  "@eslint-react/no-array-index-key": "off",
+  // Names are a matter of style. A setter that a hook wraps has another name
+  // on purpose, such as setRawInvestmentPrice.
+  "@eslint-react/naming-convention-id-name": "off",
+  "@eslint-react/naming-convention-ref-name": "off",
+  "@eslint-react/use-state": [
+    "warn",
+    { enforceLazyInitialization: false, enforceSetterName: false },
+  ],
+  // Not in the preset. It replaces react/display-name.
+  "@eslint-react/no-missing-component-display-name": "warn",
 };
 
 const config = [
@@ -35,11 +66,17 @@ const config = [
       "output",
     ],
   },
+  { files: sourceFiles, ...eslintReact.configs["recommended-typescript"] },
+  { files: sourceFiles, rules: eslintReactRules },
   {
-    files: ["**/*.{js,jsx,mjs,ts,tsx,mts,cts}"],
-    plugins: { react, "react-hooks": reactHooks, "jsx-a11y": jsxA11y },
+    // A mock of a hook keeps the name of the hook.
+    files: ["tests/**"],
+    rules: { "@eslint-react/no-unnecessary-use-prefix": "off" },
+  },
+  {
+    files: sourceFiles,
+    plugins: { "react-hooks": reactHooks, "jsx-a11y-x": jsxA11y },
     languageOptions: { globals: { ...globals.browser, ...globals.node } },
-    settings: { react: { version: "detect" } },
     rules: reactRules,
   },
   ...tseslint.configs.recommended,

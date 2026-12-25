@@ -5,6 +5,7 @@ import ReportsPage from "@/app/b/[bookId]/reports/page";
 import { BookChangesProvider } from "@/components/BookChangesProvider";
 import type { ReportConfig } from "@/components/reports/ReportConfigPanel";
 import { FakeWebSocket } from "@/tests/helpers/web-socket";
+import { apiAccount } from "@/tests/helpers/api-fixtures";
 
 // The page keeps its config in the URL, so the mock keeps one location.
 const location = vi.hoisted(() => ({ reset: (() => {}) as (href: string) => void }));
@@ -57,17 +58,7 @@ describe("ReportsPage", () => {
       if (url.includes("/accounts")) {
         return Promise.resolve(
           new Response(
-            JSON.stringify([
-              {
-                id: 1,
-                name: "Income",
-                type: "income",
-                parentId: null,
-                isActive: true,
-                balance: 0,
-                children: [],
-              },
-            ])
+            JSON.stringify([apiAccount({ id: 1, name: "Income", type: "income" })])
           )
         );
       }

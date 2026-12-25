@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/Input";
 import { AccountForm } from "@/components/accounts/AccountForm";
 import { CategoryIcon } from "@/components/ui/CategoryIcon";
 import { formatCurrency, getAccountShortName } from "@/lib/wasm-client";
+import { groupBySubtype, groupByType } from "@/lib/account-groups";
 import {
   ACCOUNT_TYPE_LABELS,
   ACCOUNT_TYPE_ORDER,
@@ -29,6 +30,8 @@ import type { AccountMarketValue } from "@/lib/investments";
 import type { AccountWithBalance } from "@/types";
 import { useConfirm } from "@/components/ui/ConfirmProvider";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { LoadingRegion } from "@/components/ui/LoadingRegion";
 
 // The tables whose rows the page shows: the accounts, their balances (the
 // splits) and the market values of investment accounts.
@@ -185,6 +188,7 @@ export default function AccountsPage() {
     subtype?: string | null;
     parentId?: number | null;
     icon?: string | null;
+    owner?: string | null;
   }) => {
     try {
       await apiPost(`/api/b/${bookId}/accounts`, data);
@@ -202,6 +206,7 @@ export default function AccountsPage() {
     parentId?: number | null;
     isActive?: boolean;
     icon?: string | null;
+    owner?: string | null;
   }) => {
     if (!editingAccount) return;
     try {
@@ -213,16 +218,24 @@ export default function AccountsPage() {
     }
   };
 
-  const handleDelete = async (id: number) => {
-    if (!(await confirm({ title: "Delete account?", body: "The account is deleted.", confirmLabel: "Delete" }))) return;
+  /** Asks first. True when the account was deleted. */
+  const handleDelete = async (id: number): Promise<boolean> => {
+    if (!(await confirm({ title: "Delete account?", body: "The account is deleted.", confirmLabel: "Delete" }))) return false;
     try {
       await apiDelete(`/api/b/${bookId}/accounts/${id}`);
       toast.success("Account deleted");
       void fetchAccounts();
+      return true;
     } catch (e) {
       toast.error(toMessage(e, "Failed to delete account"));
+      return false;
     }
   };
+
+  // The row's Delete button shows from lg up. Below that, the Edit Account
+  // form has it, under the same condition.
+  const canDelete = (account: AccountWithBalance) =>
+    !account.hasTransactions && (!account.children || account.children.length === 0);
 
   const handleToggleActive = async (account: AccountWithBalance) => {
     try {
@@ -248,16 +261,7 @@ export default function AccountsPage() {
     ? filterAccountsByName(visibleAccounts, normalizedSearchTerm)
     : visibleAccounts;
 
-  const groupedAccounts = filteredAccounts.reduce(
-    (acc, account) => {
-      if (!acc[account.type]) {
-        acc[account.type] = [];
-      }
-      acc[account.type].push(account);
-      return acc;
-    },
-    {} as Record<string, AccountWithBalance[]>
-  );
+  const groupedAccounts = groupByType(filteredAccounts);
 
   const sortedTypes = ACCOUNT_TYPE_ORDER.filter((t) => groupedAccounts[t]);
 
@@ -289,26 +293,27 @@ export default function AccountsPage() {
   if (loading) {
     return (
       <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="animate-pulse space-y-4">
+        <LoadingRegion label="Loading accounts" className="space-y-4">
           {[1, 2, 3].map((i) => (
-            <div key={i} className="h-24 bg-surface-tertiary rounded-lg" />
+            <Skeleton key={i} className="h-24 rounded-lg" />
           ))}
-        </div>
+        </LoadingRegion>
       </div>
     );
   }
 
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-      <div className="flex items-center justify-between mb-6 gap-3">
+      <div className="flex flex-wrap items-center justify-between mb-6 gap-3">
         <h1 className="text-xl lg:text-2xl font-bold text-fg">Chart of Accounts</h1>
         <div className="flex items-center gap-2 lg:gap-4">
-          <label className="hidden sm:flex items-center gap-2 text-sm text-fg-secondary">
+          {/* At every width: on a phone it is the only way to reach an
+              inactive account and make it active again. */}
+          <label className="flex items-center gap-2 text-sm text-fg-secondary">
             <input
               type="checkbox"
               checked={showInactive}
               onChange={(e) => setShowInactive(e.target.checked)}
-              className="rounded text-fg-accent focus:ring-border-focus"
             />
             Show Inactive
           </label>
@@ -433,7 +438,6 @@ export default function AccountsPage() {
                               type="checkbox"
                               checked={!account.isActive}
                               onChange={() => handleToggleActive(account)}
-                              className="rounded text-fg-secondary focus:ring-border-focus"
                             />
                             <span className="text-xs text-fg-secondary">Inactive</span>
                           </label>
@@ -464,8 +468,7 @@ export default function AccountsPage() {
                                 >
                                   Edit
                                 </Button>
-                                {!account.hasTransactions &&
-                                  (!account.children || account.children.length === 0) && (
+                                {canDelete(account) && (
                                     <Button
                                       variant="ghost"
                                       size="sm"
@@ -504,19 +507,9 @@ export default function AccountsPage() {
                   }
 
                   // Group accounts by subtype
-                  const accountsBySubtype = visibleRows.reduce(
-                    (acc, row) => {
-                      const subtype = row.account.subtype || "other";
-                      if (!acc[subtype]) {
-                        acc[subtype] = [];
-                      }
-                      acc[subtype].push(row);
-                      return acc;
-                    },
-                    {} as Record<string, typeof visibleRows>
-                  );
+                  const accountsBySubtype = groupBySubtype(visibleRows);
 
-                  return Object.entries(accountsBySubtype).map(([subtype, rows]) => {
+                  return accountsBySubtype.map(([subtype, rows]) => {
                     // A search shows all groups, so that no match stays hidden.
                     const isExpanded =
                       normalizedSearchTerm !== "" || expandedSubtypes.has(subtype);
@@ -605,6 +598,13 @@ export default function AccountsPage() {
             accounts={accounts}
             onSubmit={handleUpdate}
             onCancel={() => setEditingAccount(null)}
+            onDelete={
+              canDelete(editingAccount)
+                ? async () => {
+                    if (await handleDelete(editingAccount.id)) setEditingAccount(null);
+                  }
+                : undefined
+            }
           />
         )}
       </Modal>

@@ -247,7 +247,7 @@ function renderTransferTransaction(ctx: RegisterRowContext, transaction: Transac
 }
 
 function renderMultiSplitTransaction(ctx: RegisterRowContext, transaction: TransactionWithSplits) {
-  const sortedSplits = [...transaction.splits].sort(
+  const sortedSplits = transaction.splits.toSorted(
     (a, b) => Math.abs(b.amount) - Math.abs(a.amount)
   );
 
@@ -510,14 +510,15 @@ const renderActivityLines = (lines: ActivityLine[], note: string | null) => (
   </ul>
 );
 
-function renderInvestmentRegisterCells(
-  ctx: RegisterRowContext,
-  transaction: DisplayTransaction,
-  state: { isProjected: boolean; isPlaidPending: boolean; isFuture: boolean }
-) {
-  const { isProjected, isPlaidPending, isFuture } = state;
+/**
+ * What a row of the investment register says: one activity line for each
+ * investment split (or the counterparty accounts of a cash row), and the
+ * payee as a trailing note. The desktop Activity cell and the mobile card
+ * both show it.
+ */
+function investmentActivity(ctx: RegisterRowContext, transaction: DisplayTransaction) {
+  const isPlaidPending = !!transaction.isPlaidPending;
   const rows = isPlaidPending ? [] : buildActivityRows(transaction);
-  const muted = isProjected || isPlaidPending;
   // Investment splits describe the row when present; otherwise it is cash
   // movement and the counterparty accounts do. A pending Plaid row is neither:
   // the sync route puts the merchant in `payee` and only a generic bucket in
@@ -543,6 +544,17 @@ function renderInvestmentRegisterCells(
   const note = isPlaidPending
     ? transaction.plaidCategory ?? null
     : transaction.payee?.name ?? null;
+  return { rows, lines, note };
+}
+
+function renderInvestmentRegisterCells(
+  ctx: RegisterRowContext,
+  transaction: DisplayTransaction,
+  state: { isProjected: boolean; isPlaidPending: boolean; isFuture: boolean }
+) {
+  const { isProjected, isPlaidPending, isFuture } = state;
+  const muted = isProjected || isPlaidPending;
+  const { rows, lines, note } = investmentActivity(ctx, transaction);
 
   return (
     <>
@@ -743,19 +755,56 @@ function renderAccounts(ctx: RegisterRowContext, transaction: TransactionWithSpl
   );
 }
 
+/**
+ * The name of a row's ⋯ trigger. It has the row in it, so that a screen
+ * reader moving from trigger to trigger, or a voice command, can tell the
+ * rows apart: "Actions for Corner Store, January 5, 2026, -$12.00".
+ */
+export function rowActionsLabel(transaction: DisplayTransaction, amount: number): string {
+  return `Actions for ${rowDescription(transaction, amount)}`;
+}
+
+/**
+ * The row in words, for the name of a control in it: the payee (or, on a
+ * trade with no payee, its first action), the date and the amount.
+ */
+function rowDescription(transaction: DisplayTransaction, amount: number): string {
+  const activity = transaction.payee?.name ? null : buildActivityRows(transaction)[0];
+  const subject =
+    transaction.payee?.name || (activity ? `${activity.tag} ${activity.subject}` : "Unassigned");
+  return `${subject}, ${formatDate(getEffectiveDate(transaction))}, ${formatCurrency(amount)}`;
+}
+
+/** The name of the button that opens a mobile card: what it opens, and the row. */
+function rowOpenLabel(transaction: DisplayTransaction, amount: number): string {
+  const action = transaction.isProjected
+    ? "Open recurring rule"
+    : transaction.isPlaidPending
+      ? "Review bank transaction"
+      : "Edit transaction";
+  return `${action}, ${rowDescription(transaction, amount)}`;
+}
+
 // Visible per-row trigger for the actions menu — the affordance the right-click
 // menu lacked, and the only way to reach these actions on touch (finding #6).
-function renderOverflowButton(ctx: RegisterRowContext, transaction: DisplayTransaction) {
+// RowMenu sets aria-expanded while the menu it opened is open: the row does not
+// render again when the menu opens (see TransactionList).
+function renderOverflowButton(
+  ctx: RegisterRowContext,
+  transaction: DisplayTransaction,
+  amount: number
+) {
   return (
     <button
       type="button"
-      aria-label="Transaction actions"
+      aria-label={rowActionsLabel(transaction, amount)}
       aria-haspopup="menu"
+      aria-expanded="false"
       onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => {
         e.preventDefault();
         e.stopPropagation();
-        ctx.openMenuAt(e.currentTarget.getBoundingClientRect(), transaction);
+        ctx.openMenuAt(e.currentTarget.getBoundingClientRect(), transaction, e.currentTarget);
       }}
       className={cn(
         "inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-tertiary",
@@ -790,6 +839,7 @@ function renderOverflowButton(ctx: RegisterRowContext, transaction: DisplayTrans
 function renderReconciledIndicator(
   ctx: RegisterRowContext,
   transaction: DisplayTransaction,
+  amount: number,
   isPlaceholder: boolean
 ) {
   const { onToggleReconciled } = ctx;
@@ -830,9 +880,9 @@ function renderReconciledIndicator(
     <button
       type="button"
       data-testid={testId}
-      aria-label={
-        reconciled ? "Reconciled. Mark as unreconciled" : "Mark as reconciled"
-      }
+      // The row is in the name, so that a screen reader or a voice command
+      // can tell the rows apart. aria-pressed says whether it is reconciled.
+      aria-label={`Reconciled, ${rowDescription(transaction, amount)}`}
       aria-pressed={reconciled}
       title={
         reconciled ? "Reconciled — click to unreconcile" : "Click to mark reconciled"
@@ -1097,7 +1147,7 @@ export const RegisterRow = memo(function RegisterRow({
             actions trigger keeps the last column, so reaching for the
             ⋯ menu cannot land on a toggle that writes on one click. */}
         <td className="pl-0 pr-3 py-3">
-          {renderReconciledIndicator(ctx, transaction, isProjected || isPlaidPending)}
+          {renderReconciledIndicator(ctx, transaction, amount, isProjected || isPlaidPending)}
         </td>
         {/* py-2, not py-3: the trigger is h-7 (28px) while every text
             cell beside it is a 20px line box, so at py-3 the button set
@@ -1105,7 +1155,7 @@ export const RegisterRow = memo(function RegisterRow({
             on every row. */}
         {ctx.hasRowActions && (
           <td className="px-2 py-2 text-right">
-            {showMenuTrigger && renderOverflowButton(ctx, transaction)}
+            {showMenuTrigger && renderOverflowButton(ctx, transaction, amount)}
           </td>
         )}
       </tr>
@@ -1125,13 +1175,23 @@ export const RegisterCard = memo(function RegisterCard({
   const { selectedAccountId } = ctx;
   const { isProjected, isPlaidPending, amount, isPositive, isFuture, showMenuTrigger } =
     rowFigures(ctx, transaction, today);
+  // In an investment register a trade almost never has a payee: the card
+  // shows what the desktop Activity cell shows (BUY VTI, DIV VXUS), not
+  // "Unassigned" on every row.
+  const activity = ctx.isInvestmentRegister ? investmentActivity(ctx, transaction) : null;
+  // One trade: its shares and price, which the desktop gives their own columns.
+  const quantity =
+    activity && activity.rows.length === 1 && activity.rows[0].sharesText
+      ? `${activity.rows[0].sharesText} sh${activity.rows[0].priceText ? ` @ ${activity.rows[0].priceText}` : ""}`
+      : null;
+  const muted = isProjected || isPlaidPending;
 
   return (
     <div
       ref={isHighlight ? (ctx.highlightRef as RefObject<HTMLDivElement | null>) : undefined}
       onClick={() => ctx.onRowClick(transaction)}
       className={cn(
-        "px-3 py-3 cursor-pointer transition-colors",
+        "relative px-3 py-3 cursor-pointer transition-colors",
         isProjected
           ? "bg-future"
           : isPlaidPending
@@ -1144,24 +1204,69 @@ export const RegisterCard = memo(function RegisterCard({
       )}
       onAnimationEnd={(e) => ctx.onRowAnimationEnd(e.animationName, isNew, isHighlight)}
     >
+      {/* The card opens from the keyboard and names itself to a screen
+          reader through this button. It covers the card, so a tap anywhere
+          opens it too; the controls in the card sit above it (z-10). */}
+      <button
+        type="button"
+        aria-label={rowOpenLabel(transaction, amount)}
+        onClick={(e) => {
+          e.stopPropagation();
+          ctx.onRowClick(transaction);
+        }}
+        className="absolute inset-0 w-full cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-border-focus"
+      />
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             {renderDateStatePills(transaction, isFuture)}
-            <span className={cn(
-              "text-sm font-medium truncate",
-              isProjected ? "text-fg-tertiary italic" : "text-fg"
-            )}>
-              {transaction.payee?.name || <span className="text-fg-tertiary">Unassigned</span>}
-            </span>
+            {activity ? (
+              <div
+                className={cn(
+                  "min-w-0 flex-1 text-sm",
+                  muted ? "text-fg-tertiary italic" : "text-fg-secondary"
+                )}
+              >
+                {activity.lines.length > 0
+                  ? renderActivityLines(activity.lines, activity.note)
+                  : renderAccounts(ctx, transaction)}
+              </div>
+            ) : (
+              <span className={cn(
+                "text-sm font-medium truncate",
+                isProjected ? "text-fg-tertiary italic" : "text-fg"
+              )}>
+                {transaction.payee?.name || <span className="text-fg-tertiary">Unassigned</span>}
+              </span>
+            )}
             {transaction.checkNumber && renderCheckNumberPill(transaction.checkNumber)}
-            {transaction.notes && <NoteIndicator notes={transaction.notes} />}
+            {transaction.notes && (
+              <span className="relative z-10 inline-flex">
+                <NoteIndicator notes={transaction.notes} />
+              </span>
+            )}
           </div>
+          {!activity && (
+            // The category (the other side of the transaction), as the
+            // desktop's Category column shows it.
+            <div
+              data-testid={`transaction-card-category-${transaction.id}`}
+              className={cn(
+                "text-xs mt-0.5 min-w-0 overflow-hidden",
+                muted ? "text-fg-tertiary italic" : "text-fg-secondary"
+              )}
+            >
+              {isPlaidPending
+                ? transaction.plaidCategory ?? "Unmatched bank transaction"
+                : renderAccounts(ctx, transaction)}
+            </div>
+          )}
           <div className={cn(
             "text-xs mt-0.5",
             isProjected ? "text-fg-tertiary italic" : "text-fg-tertiary"
           )}>
             {formatDate(getEffectiveDate(transaction))}
+            {quantity && <span className="tabular-nums"> · {quantity}</span>}
           </div>
         </div>
         <div className="flex items-start gap-1 shrink-0">
@@ -1174,7 +1279,9 @@ export const RegisterCard = memo(function RegisterCard({
                 {signOf(selectedAccountId, amount, isPositive)}
                 {formatCurrency(Math.abs(amount))}
               </span>
-              {renderReconciledIndicator(ctx, transaction, isProjected || isPlaidPending)}
+              <span className="relative z-10">
+                {renderReconciledIndicator(ctx, transaction, amount, isProjected || isPlaidPending)}
+              </span>
             </div>
             {selectedAccountId && (
               <div className={cn(
@@ -1185,7 +1292,9 @@ export const RegisterCard = memo(function RegisterCard({
               </div>
             )}
           </div>
-          {showMenuTrigger && renderOverflowButton(ctx, transaction)}
+          {showMenuTrigger && (
+            <span className="relative z-10">{renderOverflowButton(ctx, transaction, amount)}</span>
+          )}
         </div>
       </div>
     </div>

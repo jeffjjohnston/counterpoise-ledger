@@ -71,7 +71,7 @@ const key = (splits: SplitInput[]) => {
     .join(",");
 };
 const amounts = (splits: SplitInput[]) =>
-  [...splits].sort((a, b) => a.accountId - b.accountId || a.amount - b.amount).map((split) => `${split.accountId}:${split.amount}`).join(",");
+  splits.toSorted((a, b) => a.accountId - b.accountId || a.amount - b.amount).map((split) => `${split.accountId}:${split.amount}`).join(",");
 
 /** What the user did with the fill, from the splits that were saved. */
 export function outcomeOf(

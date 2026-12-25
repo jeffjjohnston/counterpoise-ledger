@@ -1,3 +1,4 @@
+use crate::validation::{path_row_id, path_row_id_number};
 use crate::{
     body::{NonBlank, typed_body},
     book_auth::{AccessLevel, authenticate_book},
@@ -52,6 +53,8 @@ fn parse_limit(input: Option<&str>) -> Option<i64> {
 /// payee's transactions. ?1 is the book, ?2 the folded search text, ?3 today
 /// and ?4 the limit. The join reads only the covering index of migration
 /// 0017: a transaction row is not read.
+const PAYEE_NOT_FOUND: &str = "Payee not found";
+
 const LIST_PAYEES_SQL: &str = "SELECT p.id, p.name,
                 MAX(CASE WHEN t.is_floating THEN ?3 ELSE t.date END) AS last_transaction_date,
                 CAST(COUNT(t.id) AS integer) AS transaction_count
@@ -109,10 +112,7 @@ pub(crate) async fn get_payee(
         "Failed to fetch payee",
     )
     .await?;
-    let id = payee_path_id(
-        &raw_id,
-        error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to fetch payee"),
-    )?;
+    let id = payee_path_id(&raw_id)?;
     let row: Option<PayeeSummaryRow> = state
         .database
         .query_optional(
@@ -123,7 +123,7 @@ pub(crate) async fn get_payee(
             &params![book.book_id(), id],
         )
         .map_err(|cause| internal_error(cause, "Failed to fetch payee"))?;
-    let row = row.ok_or_else(|| error(StatusCode::NOT_FOUND, "Payee not found"))?;
+    let row = row.ok_or_else(|| error(StatusCode::NOT_FOUND, PAYEE_NOT_FOUND))?;
     Ok(Json(json!({
         "id": row.id,
         "name": row.name,
@@ -149,12 +149,13 @@ fn payee_json(row: PayeeRow) -> Value {
     })
 }
 
-/// GET and DELETE retain their legacy 500 on overflow. PATCH treats it as a bad ID.
-fn payee_path_id(raw: &str, overflow: ApiError) -> Result<i32, ApiError> {
-    if raw.is_empty() || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(error(StatusCode::BAD_REQUEST, "Invalid payee id"));
-    }
-    raw.parse::<i32>().map_err(|_| overflow)
+/// The payee `[id]` path: only ASCII digits, else 400. A number outside the
+/// int4 range names no payee, so it is 404.
+fn payee_path_id(raw: &str) -> Result<i32, ApiError> {
+    let digits = !raw.is_empty() && raw.bytes().all(|byte| byte.is_ascii_digit());
+    // Digits that do not fit an i64 are still a number, and out of range.
+    let parsed = digits.then(|| raw.parse::<i64>().unwrap_or(i64::MAX));
+    path_row_id(parsed, "Invalid payee id", PAYEE_NOT_FOUND)
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -174,7 +175,7 @@ pub(crate) async fn create_payee(
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
     let access = book.write()?;
-    let body: PayeeNameBody = typed_body(&parse_json_body(&body, FAILURE)?)?;
+    let body: PayeeNameBody = typed_body(&parse_json_body(&body)?)?;
     let name = normalize_name(&body.name.into_string());
 
     // The form's "new payee" field treats a case variant as the same payee
@@ -251,8 +252,8 @@ pub(crate) async fn update_payee(
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
     let access = book.write()?;
-    let id = payee_path_id(&raw_id, error(StatusCode::BAD_REQUEST, "Invalid payee id"))?;
-    let body: PayeeNameBody = typed_body(&parse_json_body(&body, FAILURE)?)?;
+    let id = payee_path_id(&raw_id)?;
+    let body: PayeeNameBody = typed_body(&parse_json_body(&body)?)?;
     let name = normalize_name(&body.name.into_string());
     let failed = |cause| internal_error(cause, FAILURE);
 
@@ -263,7 +264,7 @@ pub(crate) async fn update_payee(
                 &params![access.book_id(), id],
             )
             .map_err(failed)?
-            .ok_or_else(|| error(StatusCode::NOT_FOUND, "Payee not found"))?;
+            .ok_or_else(|| error(StatusCode::NOT_FOUND, PAYEE_NOT_FOUND))?;
         if payee.name == name {
             return Ok(Json(payee_json(payee)));
         }
@@ -302,7 +303,7 @@ pub(crate) async fn delete_payee(
     const FAILURE: &str = "Failed to delete payee";
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
-    let payee_id = payee_path_id(&raw_id, error(StatusCode::INTERNAL_SERVER_ERROR, FAILURE))?;
+    let payee_id = payee_path_id(&raw_id)?;
     let exists: bool = state
         .database
         .query_row(
@@ -311,7 +312,7 @@ pub(crate) async fn delete_payee(
         )
         .map_err(|cause| internal_error(cause, FAILURE))?;
     if !exists {
-        return Err(error(StatusCode::NOT_FOUND, "Payee not found"));
+        return Err(error(StatusCode::NOT_FOUND, PAYEE_NOT_FOUND));
     }
     let used: bool = state
         .database
@@ -349,17 +350,12 @@ pub(crate) async fn last_account(
         "Failed to fetch last account",
     )
     .await?;
-    // Node refuses only a value that is not finite. A finite value outside
-    // the int4 range fails in PostgreSQL, and the route returns its 500.
+    // `parseInt(id, 10)`: a value that is not a finite number is 400. A
+    // number outside the int4 range names no payee: 404.
     let id = parse_int_prefix_number(&raw_id)
         .filter(|id| id.is_finite())
         .ok_or_else(|| error(StatusCode::BAD_REQUEST, "Invalid payee id"))?;
-    let id = i32::try_from(id as i64).map_err(|_| {
-        error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Failed to fetch last account",
-        )
-    })?;
+    let id = path_row_id_number(id, PAYEE_NOT_FOUND)?;
     let today = local_today();
     let account_id: Option<i32> = state.database.query_optional("WITH latest AS (
            SELECT id FROM transactions

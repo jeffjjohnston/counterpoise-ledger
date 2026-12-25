@@ -60,7 +60,7 @@ describe("JSON request bodies as UTF-8 text", () => {
       Buffer.concat([BOM, BOM, BOM, Buffer.from('{"name":"Cafe"}')]),
       Buffer.concat([Buffer.from(" "), BOM, Buffer.from('{"name":"Cafe"}')]),
     ]) {
-      expect(await createPayee(body)).toEqual({ status: 500, body: { error: "Failed to create payee" } });
+      expect(await createPayee(body)).toEqual({ status: 400, body: { error: "Invalid JSON body" } });
     }
     expect(await rows("SELECT * FROM payees")).toEqual([]);
   });

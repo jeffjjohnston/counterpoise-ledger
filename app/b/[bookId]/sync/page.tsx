@@ -19,6 +19,7 @@ import { SYNC_QUEUE_CHANGED_EVENT } from "@/lib/events";
 import { onTabReturn } from "@/lib/tab-return";
 import type { AssignedSyncAccount } from "@/types";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { LoadingRegion } from "@/components/ui/LoadingRegion";
 
 function formatLastSynced(value: string | null) {
   if (!value) return "Never";
@@ -159,15 +160,13 @@ export default function SyncPage() {
     };
   }, [fetchAssignedAccounts]);
 
-  const groupedRows = useMemo(() => {
-    return rows.reduce<Record<number, AssignedSyncAccount[]>>((acc, row) => {
-      if (!acc[row.tokenId]) {
-        acc[row.tokenId] = [];
-      }
-      acc[row.tokenId].push(row);
-      return acc;
-    }, {});
-  }, [rows]);
+  // Each key that Object.groupBy makes holds at least one row, so a value
+  // read through Object.entries is never undefined. A lookup by id still
+  // checks for a missing group.
+  const groupedRows = useMemo(
+    () => Object.groupBy(rows, (row) => row.tokenId) as Record<number, AssignedSyncAccount[]>,
+    [rows]
+  );
 
   const summary = useMemo(() => {
     const connectionCount = Object.keys(groupedRows).length;
@@ -345,7 +344,7 @@ export default function SyncPage() {
   if (loading) {
     return (
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="space-y-4">
+        <LoadingRegion label="Loading bank sync" className="space-y-4">
           {[0, 1].map((i) => (
             <div key={i} className="overflow-hidden rounded-lg border border-border bg-surface">
               <div className="flex items-center gap-3 border-b border-border bg-surface-secondary px-4 py-3">
@@ -359,7 +358,7 @@ export default function SyncPage() {
               </div>
             </div>
           ))}
-        </div>
+        </LoadingRegion>
       </div>
     );
   }

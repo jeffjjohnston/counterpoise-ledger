@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { TransactionForm } from "@/components/transactions/TransactionForm";
 import { ToastProvider } from "@/components/ui/ToastProvider";
+import { apiSecurity } from "@/tests/helpers/api-fixtures";
 import type { AccountWithBalance } from "@/types";
 
 vi.mock("@/lib/navigation", async () =>
@@ -32,8 +33,8 @@ const account = (
   isInvestmentCash: false,
   icon: null,
   isFavorite: false,
-  createdAt: new Date(),
-  updatedAt: new Date(),
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
   balance: 0,
   hasTransactions: true,
   ...extra,
@@ -57,10 +58,13 @@ describe("TransactionForm dividend income account", () => {
 
   beforeEach(() => {
     fetchMock.mockReset();
-    fetchMock.mockResolvedValue({
+    fetchMock.mockImplementation(async (url: string) => ({
       ok: true,
-      json: async () => [{ id: 10, name: "Acme Corp", symbol: "ACME", securityType: "stock" }],
-    });
+      // The securities list. The account holds no position.
+      json: async () => (url.includes("/investments/positions") ? [] : [
+        apiSecurity({ id: 10, name: "Acme Corp", symbol: "ACME", securityType: "stock" }),
+      ]),
+    }));
     vi.stubGlobal("fetch", fetchMock);
   });
 

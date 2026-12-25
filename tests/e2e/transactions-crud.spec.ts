@@ -155,7 +155,7 @@ test.describe("transaction CRUD", () => {
     await page.getByRole("table", { name: "Transactions" }).locator("tbody tr").filter({ hasText: payeeName }).first().click();
     await expect(page.getByRole("heading", { name: "Edit Transaction", level: 2 })).toBeVisible();
 
-    await page.getByRole("button", { name: "Delete" }).click();
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
     await page.getByRole("dialog", { name: "Delete transaction?" }).getByRole("button", { name: "Delete" }).click();
 
     await expect(page.getByRole("table", { name: "Transactions" }).locator("tbody tr").filter({ hasText: payeeName })).toHaveCount(0, {

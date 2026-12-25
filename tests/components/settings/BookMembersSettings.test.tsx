@@ -4,6 +4,7 @@ import { BookMembersSettings } from "@/components/settings/BookMembersSettings";
 import { useBookRole, type BookMemberSummary } from "@/components/BookRoleProvider";
 import { ToastProvider } from "@/components/ui/ToastProvider";
 import { UpcomingDaysSaves } from "@/components/settings/UpcomingDaysSettings";
+import { apiBookMember } from "@/tests/helpers/api-fixtures";
 
 const pushMock = vi.fn();
 vi.mock("@/lib/navigation", async () =>
@@ -39,8 +40,15 @@ function setRole(
   return refresh;
 }
 
+/** Answers a role change with the member as the server does, and any other request with success. */
 function stubFetch() {
-  const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ success: true }) }) as Response);
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    const userId = Number(url.match(/\/members\/(\d+)$/)?.[1]);
+    const body = init?.method === "PUT"
+      ? apiBookMember({ userId, username: `user${userId}`, role: JSON.parse(String(init.body)).role })
+      : { success: true };
+    return { ok: true, json: async () => body } as Response;
+  });
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
 }
@@ -65,7 +73,7 @@ describe("BookMembersSettings", () => {
 
   it("posts a new member", async () => {
     setRole("owner");
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ userId: 3, username: "new", role: "editor", createdAt: "" }) } as Response);
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => apiBookMember({ userId: 3, username: "new", role: "editor" }) } as Response);
     vi.stubGlobal("fetch", fetchMock);
     render(<ToastProvider><BookMembersSettings bookId="1" /></ToastProvider>);
     fireEvent.change(screen.getByLabelText("Username"), { target: { value: "new" } });

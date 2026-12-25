@@ -138,3 +138,25 @@ export function assertResponseContract(method: string, pathname: string, status:
       `${found.name} in openapi/openapi.json: ${ajv.errorsText(found.validate.errors)}`,
   );
 }
+
+/**
+ * The difference between `body` and each success schema that the document
+ * gives for the operation at `method` and `pathname`, or null when the body
+ * matches one of them or the document has no such operation. A fetch mock
+ * gives no reliable status, so any 2xx body of the operation is accepted.
+ */
+export function successContractError(method: string, pathname: string, body: unknown): string | null {
+  const found = routeFor(method, pathname);
+  if (!found?.operation) return null;
+  const statuses = Object.keys(found.operation.responses ?? {}).filter((status) => /^2\d\d$/.test(status));
+  const errors: string[] = [];
+  for (const status of statuses) {
+    const validator = responseValidator(method, pathname, Number(status));
+    if (!validator) return null;
+    if (validator.validate(body)) return null;
+    errors.push(ajv.errorsText(validator.validate.errors));
+  }
+  if (errors.length === 0) return null;
+  return `The mocked body of ${method.toUpperCase()} ${pathname} does not match the contract of ` +
+    `${found.method} ${found.template} in openapi/openapi.json: ${errors.join("; ")}`;
+}

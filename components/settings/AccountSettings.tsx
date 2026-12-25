@@ -5,9 +5,11 @@ import { PasswordInput } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
 import { FormError, useFormError } from "@/components/ui/FormError";
 import { ApiKeyManager } from "@/components/account/ApiKeyManager";
+import { PasskeyManager, type Passkeys } from "@/components/account/PasskeyManager";
 import { ConnectedApps } from "@/components/account/ConnectedApps";
 import { ChangeUsernameForm } from "@/components/account/ChangeUsernameForm";
 import { apiGet, apiPut, toMessage } from "@/lib/api-client";
+import type { ResponseOf } from "@/types/openapi";
 
 type User = {
   id: number;
@@ -15,7 +17,7 @@ type User = {
 };
 
 /** The Account group of the settings page. It applies to all the user's books. */
-export function AccountSettings() {
+export function AccountSettings({ passkeys }: { passkeys: Passkeys }) {
   const [user, setUser] = useState<User | null>(null);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -29,7 +31,7 @@ export function AccountSettings() {
   useEffect(() => {
     const loadUser = async () => {
       try {
-        const data = await apiGet<User>("/api/auth/me");
+        const data = await apiGet<ResponseOf<"getMe">>("/api/auth/me");
         setUser(data);
       } catch (err) {
         showError(toMessage(err, "Failed to load account"));
@@ -151,6 +153,18 @@ export function AccountSettings() {
             </Button>
           </form>
       </section>
+
+      {passkeys.status === "on" && (
+        <section id="passkeys" className="scroll-mt-24 pt-6 border-t border-border">
+          <h3 className="text-base font-semibold text-fg">Passkeys</h3>
+          <p className="text-sm text-fg-tertiary mt-1">
+            Passkeys that sign in to the iOS app. Delete the passkey of a device that you lost.
+          </p>
+          <div className="mt-4">
+            <PasskeyManager {...passkeys} />
+          </div>
+        </section>
+      )}
 
       <section id="api-keys" className="scroll-mt-24 pt-6 border-t border-border">
         <h3 className="text-base font-semibold text-fg">API keys</h3>

@@ -308,7 +308,6 @@ export function ReportConfigPanel({
             type="checkbox"
             checked={config.collapseToParent}
             onChange={(e) => onChange({ ...config, collapseToParent: e.target.checked })}
-            className="rounded border-border text-accent focus:ring-border-focus"
           />
           Collapse child accounts to parent
         </label>

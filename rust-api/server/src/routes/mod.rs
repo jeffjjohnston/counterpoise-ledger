@@ -20,6 +20,7 @@ pub(crate) mod search;
 pub(crate) mod securities;
 pub(crate) mod security_prices;
 // The native socket. A Durable Object serves the path with its own API.
+pub(crate) mod passkeys;
 mod record_changes;
 #[cfg(feature = "native")]
 pub(crate) mod socket;
@@ -38,8 +39,8 @@ use self::{
     account_balance::account_balance_history,
     accounts::{create_account, delete_account, get_account, list_accounts, update_account},
     auth::{
-        change_password, change_username, create_key, delete_key, list_keys, login, logout, me,
-        register, registration_status,
+        change_password, change_username, create_key, delete_current_key, delete_key, list_keys,
+        login, logout, me, register, registration_status,
     },
     books::{
         create_book, create_demo_book, delete_book, list_books, list_demo_datasets, update_book,
@@ -282,7 +283,14 @@ pub(crate) fn table() -> Vec<Route> {
         PUT "/api/auth/username" "auth.username" => change_username,
         GET "/api/auth/api-keys" "auth.keys" => list_keys,
         POST "/api/auth/api-keys" "auth.create" => create_key,
+        DELETE "/api/auth/api-keys/current" "auth.deletecurrent" => delete_current_key,
         DELETE "/api/auth/api-keys/[id]" "auth.delete" => delete_key,
+        POST "/api/auth/passkeys/registration/options" "passkeys.createoptions" => passkeys::registration_options,
+        POST "/api/auth/passkeys/registration" "passkeys.create" => passkeys::register,
+        GET "/api/auth/passkeys" "passkeys.list" => passkeys::list,
+        DELETE "/api/auth/passkeys/[id]" "passkeys.delete" => passkeys::delete,
+        POST "/api/auth/passkeys/login/options" "passkeys.loginoptions" => passkeys::login_options,
+        POST "/api/auth/passkeys/login" "passkeys.login" => passkeys::login,
     ]
 }
 

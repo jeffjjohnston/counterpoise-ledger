@@ -82,6 +82,9 @@ describe("record changes HTTP contract", () => {
     expect(delta.cursor).toBeGreaterThan(cursor);
     expect(ids(delta.accounts)).not.toContain(checking.id);
 
+    await exec("UPDATE securities SET prompt_prices = 0 WHERE id = $1", [vti.id]);
+    expect((await read(`?since=${delta.cursor}`)).securities).toMatchObject([{ id: vti.id, promptPrices: false }]);
+
     // The transaction feed shares the cursor and does not show these rows.
     const transactions = await client.request(`/api/b/1/transactions/changes?since=${cursor}`);
     expect(await transactions.json()).toMatchObject({ transactions: [], deletedIds: [] });

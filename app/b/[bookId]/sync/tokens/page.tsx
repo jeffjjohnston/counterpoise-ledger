@@ -25,6 +25,8 @@ import type {
   PlaidTokenListItem,
 } from "@/types";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import type { ResponseOf } from "@/types/openapi";
+import { LoadingRegion } from "@/components/ui/LoadingRegion";
 
 type NewTokenForm = {
   financialInstitution: string;
@@ -102,8 +104,8 @@ export default function SyncTokensPage() {
   const formOpen = showAddModal || showEditModal || showAssignModal;
 
   const loadAccounts = useCallback(async () => {
-    const data = await apiGet<AccountWithBalance[]>(`/api/b/${bookId}/accounts`);
-    return [...flattenAccounts(Array.isArray(data) ? data : [])].sort((a, b) => a.name.localeCompare(b.name));
+    const data = await apiGet<ResponseOf<"listAccounts">>(`/api/b/${bookId}/accounts`);
+    return flattenAccounts(Array.isArray(data) ? data : []).toSorted((a, b) => a.name.localeCompare(b.name));
   }, [bookId]);
   // The account list only fills the assignment dropdown, so a failure must
   // not stop the token list (fetchTokens, below), and the page does not show
@@ -363,11 +365,11 @@ export default function SyncTokensPage() {
   if (loading || !isOwner) {
     return (
       <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="space-y-4">
+        <LoadingRegion label="Loading bank connections" className="space-y-4">
           {[1, 2, 3].map((i) => (
             <Skeleton key={i} className="h-16 rounded-lg" />
           ))}
-        </div>
+        </LoadingRegion>
       </div>
     );
   }

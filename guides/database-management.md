@@ -357,13 +357,14 @@ The server makes the backups itself (`rust-api/server/src/scheduler/mod.rs`):
   and checked.
 - The first backup of each UTC day also writes a portable dump,
   `counterpoise-YYYYMMDD-HHMMSS.json` (see [Dump and load](#dump-and-load)).
-  A failed dump does not fail the backup; the job status names it in
-  `detail`.
+  A failed dump does not fail the backup. The job status says
+  `verified: false` (state `unverified`, which opens a job alert when issue
+  sync is set up) and names the failure in `detail`.
 - Daily at 04:00, it deletes the files named exactly
   `counterpoise-YYYYMMDD-HHMMSS.db`, `counterpoise-YYYYMMDD-HHMMSS.json` or
   `counterpoise-YYYYMMDD-HHMMSS.dump` (the hourly dumps of the PostgreSQL
   releases) that are older than 30 days,
-  then runs `PRAGMA optimize`. It does not delete a `.partial` or `.bad`
+  then runs `PRAGMA optimize=0x10002` (see [Planner statistics](#planner-statistics)). It does not delete a `.partial` or `.bad`
   file, or the safety dump of the upgrade
   (`counterpoise-pre-sqlite-<time>.dump`). Delete those by hand.
 - On the 1st of each month at 03:00, it runs `VACUUM`.
@@ -399,7 +400,9 @@ every table, `sqlite_sequence` included. It holds no DDL.
   not added twice. It inserts the tables in foreign-key order, each in
   chunks of one JSON parameter (`json_rows`), checks
   `PRAGMA foreign_key_check`, and adds a floor marker to the change log, as a
-  snapshot does, so a native client downloads its book again.
+  snapshot does, so a native client downloads its book again. Last it runs
+  `PRAGMA optimize=0x10002`, because a dump holds no `sqlite_stat1` (see
+  [Planner statistics](#planner-statistics)).
 - A value is a JSON integer, number, string or null. The dump refuses a
   blob or a non-finite number: no table outside `schema_migrations` holds
   one.
@@ -424,6 +427,26 @@ at the current time in microseconds, so a restored snapshot from before that
 migration also gets a marker above the old cursors. Restore only from a
 snapshot. A copy of the database file made in another way has no marker.
 
+### Planner statistics
+
+SQLite's query planner reads its statistics from `sqlite_stat1`. A dump
+leaves out every `sqlite_*` table, so a file made by `ledger-cli load` or an
+object loaded through the admin import starts with none, and the planner
+guesses. Some guesses are slow: on a large book, the auto-match check of a
+pending bank row is about a hundred times slower without them.
+
+`ledger_db::statistics::refresh()` runs `PRAGMA optimize=0x10002`: `ANALYZE`
+on each table that needs it (never analyzed, or a row count that changed
+about 25 times), with every table checked and not only those that the
+connection has queried. On a database whose statistics are current it reads
+only the row counts. It runs after each load and import, and in the daily
+`prune` job on both targets. The job record's detail gives the
+`sqlite_stat1` rows before and after, so `0 rows before` on the status page
+means that the run was the first one with statistics.
+
+A Durable Object allows `optimize` and the reads of `sqlite_schema` and
+`sqlite_stat1`. `tests/http/worker-alarm.test.ts` proves it on workerd.
+
 ### Backups on the Worker
 
 A Durable Object has no file to copy, so its `backup` job exports the day's
@@ -442,7 +465,8 @@ dump instead (`backup` and `export` in `rust-api/server/src/scheduler/mod.rs`):
 - The bucket keeps 30 days through a lifecycle rule, set once per bucket:
   `scripts/wrangler.sh r2 bucket lifecycle add <bucket> expire-dumps --expire-days 30`.
 - The object has no prune of backup files and no reindex. Its `prune` job
-  still prunes the rate limits.
+  still prunes the rate limits and refreshes the planner statistics (see
+  [Planner statistics](#planner-statistics)).
 
 #### A dump on demand
 
@@ -645,6 +669,9 @@ the object. The handler is in `rust-api/server/src/hosted/import.rs`, and
   fails, such as a Plaid token sealed with a key that the Worker lacks, the
   route removes every imported row again (`dump::clear()`) and answers 500
   with the cause, so the object is empty and takes the corrected dump.
+- After a successful import the route refreshes the planner statistics (see
+  [Planner statistics](#planner-statistics)). A failure there is only
+  logged: the rows are in, and the next prune job tries again.
 - After a successful import the Worker sets the alarm again from the
   imported job tables, which can hold work that is due now.
 - The loader reads each row as the text of the dump and parses only one row

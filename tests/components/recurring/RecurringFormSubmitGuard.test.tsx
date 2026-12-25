@@ -13,7 +13,7 @@ vi.mock("@/lib/navigation", async () =>
 const account = (id: number, name: string, type: string, subtype: string | null) =>
   ({
     id, bookId: 1, name, type, subtype, parentId: null, isActive: true, isInvestmentCash: false, icon: null,
-    isFavorite: false, createdAt: new Date(), updatedAt: new Date(), balance: 0, hasTransactions: true,
+    isFavorite: false, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", balance: 0, hasTransactions: true,
   }) as AccountWithBalance;
 
 const accounts = [account(3, "Checking", "asset", "bank"), account(4, "Rent", "expense", null)];

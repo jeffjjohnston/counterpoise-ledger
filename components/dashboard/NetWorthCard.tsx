@@ -173,7 +173,7 @@ function NetWorthChart({ bookId, range, view }: { bookId: string; range: ChartRa
 
   if (error) return <p className="text-sm text-fg-danger">{error}</p>;
   if (loaded === null) {
-    return <ChartPlaceholder testId="net-worth-placeholder" height={height} />;
+    return <ChartPlaceholder testId="net-worth-placeholder" label="Loading net worth" height={height} />;
   }
   const notEnough = <p className="text-sm text-fg-tertiary">Not enough history to chart yet.</p>;
   if (loaded.view === "total") {

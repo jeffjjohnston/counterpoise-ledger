@@ -1,8 +1,11 @@
 /**
- * The rows of the database tables, as the client and the tests read them:
- * camelCase keys, `Date` for a timestamp, `boolean` for a flag, `number` for
- * every integer. The Rust code owns the schema; keep these types in step
- * with the tables.
+ * The rows of the database tables, as the tests and the SQL helpers read
+ * them: camelCase keys, `Date` for a timestamp, `boolean` for a flag,
+ * `number` for every integer. The Rust code owns the schema; keep these
+ * types in step with the tables.
+ *
+ * These are not the API's types: a response sends a timestamp as an ISO
+ * string. Type a response from `types/openapi.ts`.
  */
 import type { MatchSnapshot, TypeSafeAnswers } from "@/lib/typesafe/types";
 
@@ -117,6 +120,8 @@ export interface Account {
   isInvestmentCash: boolean;
   /** One emoji grapheme. `null` means "inherit from the parent", not "no icon". */
   icon: string | null;
+  /** Whose account this is, a label only. `null` means none: a sub-account then shows its parent's. */
+  owner: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -154,6 +159,8 @@ export interface Security {
   fetchPrices: boolean;
   /** A price that never moves. `null` means the price comes from the price rows. */
   fixedPriceMicros: number | null;
+  /** `false` keeps the security out of the prices-due list. */
+  promptPrices: boolean;
   createdAt: Date;
 }
 

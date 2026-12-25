@@ -24,6 +24,7 @@ import {
   type InvestmentFields,
   type InvestmentFormAction,
 } from "./transaction-form-fields";
+import type { ResponseOf } from "@/types/openapi";
 
 interface Security {
   id: number;
@@ -199,7 +200,7 @@ export function useInvestmentEntry(args: {
   useEffect(() => {
     const loadSecurities = async () => {
       try {
-        const data = await apiGet<Security[]>(`/api/b/${bookId}/securities`);
+        const data = await apiGet<ResponseOf<"listSecurities">>(`/api/b/${bookId}/securities`);
         setSecurities(Array.isArray(data) ? data : []);
       } catch {
         // Securities feed the investment-mode autocomplete only; a failed

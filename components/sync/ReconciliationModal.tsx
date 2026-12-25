@@ -12,7 +12,8 @@ import { PayeeAutocomplete } from "@/components/ui/PayeeAutocomplete";
 import { flattenAccounts } from "@/lib/wasm-client";
 import { formatCurrency, formatDate, formatDateShort } from "@/lib/wasm-client";
 import { SYNC_QUEUE_CHANGED_EVENT } from "@/lib/events";
-import { apiGet, apiPost, apiPut, toMessage } from "@/lib/api-client";
+import { ApiError, apiGet, apiPost, apiPut, toMessage } from "@/lib/api-client";
+import { useToast } from "@/components/ui/ToastProvider";
 import { useTypeSafeSuggestion } from "@/hooks/useTypeSafeSuggestion";
 import { TypeSafeSuggestion } from "@/components/sync/TypeSafeSuggestion";
 import { DisclosureChevron, ReconciliationCandidates, candidateAction, linkedAction, markCandidateLinked, type MatchAction } from "./ReconciliationCandidates";
@@ -27,6 +28,7 @@ import type {
 } from "@/types";
 import { usePayeeSuggestions } from "@/hooks/usePayeeSuggestions";
 import { useBookAccounts } from "@/components/BookAccountsProvider";
+import type { ResponseOf } from "@/types/openapi";
 
 type ReconciliationResponse = {
   items: SyncReconciliationItem[];
@@ -121,6 +123,20 @@ function KeyCap({ children }: { children: React.ReactNode }) {
   );
 }
 
+/**
+ * The server refused a decision because the row is not in the state that
+ * the queue shows: another tab or a sync resolved it, or it is gone. The
+ * refusals of the transition table (`refusal()` in
+ * rust-api/server/src/routes/reconcile.rs) are 400s that start with these
+ * words; another 400 is a check of the form, and a reload would lose what
+ * the user typed.
+ */
+function rowChangedElsewhere(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  if (error.status === 404) return true;
+  return error.status === 400 && /^(This bank transaction|Keep local)/.test(error.message);
+}
+
 export function ReconciliationModal({
   isOpen,
   links,
@@ -155,7 +171,11 @@ export function ReconciliationModal({
   const [items, setItems] = useState<SyncReconciliationItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  // Only a failed first (reset) load of the queue. It replaces the queue:
+  // there is no queue to show. A failed "Load more" or a failed decision is
+  // a toast, and the queue stays.
   const [error, setError] = useState<string | null>(null);
+  const toast = useToast();
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [offset, setOffset] = useState(0);
   const [hasMore, setHasMore] = useState(false);
@@ -254,7 +274,7 @@ export function ReconciliationModal({
   useEffect(() => {
     if (linkedTransactionId === null) return;
     const controller = new AbortController();
-    apiGet<TransactionWithSplits>(`/api/b/${bookId}/transactions/${linkedTransactionId}`, {
+    apiGet<ResponseOf<"getTransaction">>(`/api/b/${bookId}/transactions/${linkedTransactionId}`, {
       signal: controller.signal,
     })
       .then((transaction) => setLinkedState({ id: linkedTransactionId, transaction }))
@@ -298,7 +318,11 @@ export function ReconciliationModal({
         }
       } catch (queueError) {
         if (request !== queueRequest.current) return;
-        setError(toMessage(queueError, "Failed to load reconciliation queue"));
+        if (reset) {
+          setError(toMessage(queueError, "Failed to load reconciliation queue"));
+        } else {
+          toast.error(toMessage(queueError, "Failed to load more reconciliation items"));
+        }
       } finally {
         if (request === queueRequest.current) {
           setLoading(false);
@@ -306,7 +330,7 @@ export function ReconciliationModal({
         }
       }
     },
-    [bookId, filterLinkId, setSelectedId]
+    [bookId, filterLinkId, setSelectedId, toast]
   );
 
 
@@ -370,7 +394,6 @@ export function ReconciliationModal({
       if (body.action === "match" || body.action === "match_update_amount") {
         setMatchingAction({ transactionId: body.transactionId, action: body.action });
       }
-      setError(null);
 
       try {
         const observation = typesafeObservation();
@@ -414,13 +437,17 @@ export function ReconciliationModal({
         window.dispatchEvent(new CustomEvent(SYNC_QUEUE_CHANGED_EVENT));
         await onQueueChanged?.();
       } catch (resolveError) {
-        setError(toMessage(resolveError, "Failed to resolve reconciliation"));
+        toast.error(toMessage(resolveError, "Failed to resolve reconciliation"));
+        // A refusal ("already linked", "already resolved") means that this
+        // row changed elsewhere: a sync or another tab. Load the queue again
+        // so the row shows its state now.
+        if (rowChangedElsewhere(resolveError)) void fetchQueue(0, true);
       } finally {
         setSubmitting(false);
         setMatchingAction(null);
       }
     },
-    [selectedItem, bookId, items, hasMore, fetchQueue, onQueueChanged, typesafeObservation, setSelectedId]
+    [selectedItem, bookId, items, hasMore, fetchQueue, onQueueChanged, typesafeObservation, setSelectedId, toast]
   );
 
   const moveSelection = useCallback(

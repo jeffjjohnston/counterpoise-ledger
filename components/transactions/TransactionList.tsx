@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import type { TransactionWithSplits, DisplayTransaction, AccountWithBalance } from "@/types";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { LoadingRegion } from "@/components/ui/LoadingRegion";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { useTopVisibleYear } from "./top-visible-year";
 import { registerDisplayOrder, runningBalances as computeRunningBalances } from "@/lib/register-order";
@@ -292,87 +293,89 @@ export const TransactionList = memo(function TransactionList({
 
   if (isLoading) {
     return (
-      <table aria-label="Transactions" className="w-full table-fixed">
-        <colgroup>
-          {isInvestmentRegister ? (
-            <>
-              <col className={INVESTMENT_TABLE_COLUMN_WIDTHS.date} />
-              <col className={INVESTMENT_TABLE_COLUMN_WIDTHS.activity} />
-              <col className={INVESTMENT_TABLE_COLUMN_WIDTHS.shares} />
-              <col className={INVESTMENT_TABLE_COLUMN_WIDTHS.price} />
-              <col className={INVESTMENT_TABLE_COLUMN_WIDTHS.amount} />
-              {selectedAccountId && <col className={INVESTMENT_TABLE_COLUMN_WIDTHS.balance} />}
-              <col className={INVESTMENT_TABLE_COLUMN_WIDTHS.status} />
-            </>
-          ) : (
-            <>
-              <col className={TRANSACTION_TABLE_COLUMN_WIDTHS.date} />
-              <col className={TRANSACTION_TABLE_COLUMN_WIDTHS.payee} />
-              <col className={TRANSACTION_TABLE_COLUMN_WIDTHS.accounts} />
-              <col className={TRANSACTION_TABLE_COLUMN_WIDTHS.amount} />
-              {selectedAccountId && <col className={TRANSACTION_TABLE_COLUMN_WIDTHS.balance} />}
-              <col className={TRANSACTION_TABLE_COLUMN_WIDTHS.status} />
-            </>
-          )}
-        </colgroup>
-        <thead>
-          <tr className="text-left text-xs font-medium text-fg-tertiary uppercase tracking-wider">
-            <th className={cn(STICKY_HEADER_CELL, "px-4 py-3 whitespace-nowrap")}>Date</th>
+      <LoadingRegion label="Loading transactions">
+        <table aria-label="Transactions" className="w-full table-fixed">
+          <colgroup>
             {isInvestmentRegister ? (
               <>
-                <th className={cn(STICKY_HEADER_CELL, "px-4 py-3")}>Activity</th>
-                <th className={cn(STICKY_HEADER_CELL, "px-4 py-3 text-right")}>Shares</th>
-                <th className={cn(STICKY_HEADER_CELL, "px-4 py-3 text-right")}>Price</th>
+                <col className={INVESTMENT_TABLE_COLUMN_WIDTHS.date} />
+                <col className={INVESTMENT_TABLE_COLUMN_WIDTHS.activity} />
+                <col className={INVESTMENT_TABLE_COLUMN_WIDTHS.shares} />
+                <col className={INVESTMENT_TABLE_COLUMN_WIDTHS.price} />
+                <col className={INVESTMENT_TABLE_COLUMN_WIDTHS.amount} />
+                {selectedAccountId && <col className={INVESTMENT_TABLE_COLUMN_WIDTHS.balance} />}
+                <col className={INVESTMENT_TABLE_COLUMN_WIDTHS.status} />
               </>
             ) : (
               <>
-                <th className={cn(STICKY_HEADER_CELL, "px-4 py-3")}>Payee</th>
-                <th className={cn(STICKY_HEADER_CELL, "px-4 py-3")}>Accounts</th>
+                <col className={TRANSACTION_TABLE_COLUMN_WIDTHS.date} />
+                <col className={TRANSACTION_TABLE_COLUMN_WIDTHS.payee} />
+                <col className={TRANSACTION_TABLE_COLUMN_WIDTHS.accounts} />
+                <col className={TRANSACTION_TABLE_COLUMN_WIDTHS.amount} />
+                {selectedAccountId && <col className={TRANSACTION_TABLE_COLUMN_WIDTHS.balance} />}
+                <col className={TRANSACTION_TABLE_COLUMN_WIDTHS.status} />
               </>
             )}
-            <th className={cn(STICKY_HEADER_CELL, "px-4 py-3 text-right")}>Amount</th>
-            {selectedAccountId && <th className={cn(STICKY_HEADER_CELL, "px-4 py-3 text-right")}>Balance</th>}
-            <th className={cn(STICKY_HEADER_CELL, "pl-0 pr-3 py-3")} aria-label="Reconciled" />
-            {hasRowActions && <th className={cn(STICKY_HEADER_CELL, "px-2 py-2")} aria-label="Actions" />}
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-border-secondary">
-          {Array.from({ length: 8 }).map((_, i) => (
-            <tr key={i} data-testid="transaction-skeleton-row">
-              <td className="px-4 py-3">
-                <Skeleton className="h-4 w-16" />
-              </td>
-              <td className="px-4 py-3">
-                <Skeleton className="h-4 w-28" />
-              </td>
-              <td className="px-4 py-3">
-                <Skeleton className={cn("h-4", isInvestmentRegister ? "w-12 ml-auto" : "w-36")} />
-              </td>
-              {isInvestmentRegister && (
-                <td className="px-4 py-3">
-                  <Skeleton className="h-4 w-14 ml-auto" />
-                </td>
+          </colgroup>
+          <thead>
+            <tr className="text-left text-xs font-medium text-fg-tertiary uppercase tracking-wider">
+              <th className={cn(STICKY_HEADER_CELL, "px-4 py-3 whitespace-nowrap")}>Date</th>
+              {isInvestmentRegister ? (
+                <>
+                  <th className={cn(STICKY_HEADER_CELL, "px-4 py-3")}>Activity</th>
+                  <th className={cn(STICKY_HEADER_CELL, "px-4 py-3 text-right")}>Shares</th>
+                  <th className={cn(STICKY_HEADER_CELL, "px-4 py-3 text-right")}>Price</th>
+                </>
+              ) : (
+                <>
+                  <th className={cn(STICKY_HEADER_CELL, "px-4 py-3")}>Payee</th>
+                  <th className={cn(STICKY_HEADER_CELL, "px-4 py-3")}>Accounts</th>
+                </>
               )}
-              <td className="px-4 py-3">
-                <Skeleton className="h-4 w-16 ml-auto" />
-              </td>
-              {selectedAccountId && (
+              <th className={cn(STICKY_HEADER_CELL, "px-4 py-3 text-right")}>Amount</th>
+              {selectedAccountId && <th className={cn(STICKY_HEADER_CELL, "px-4 py-3 text-right")}>Balance</th>}
+              <th className={cn(STICKY_HEADER_CELL, "pl-0 pr-3 py-3")} aria-label="Reconciled" />
+              {hasRowActions && <th className={cn(STICKY_HEADER_CELL, "px-2 py-2")} aria-label="Actions" />}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border-secondary">
+            {Array.from({ length: 8 }).map((_, i) => (
+              <tr key={i} data-testid="transaction-skeleton-row">
+                <td className="px-4 py-3">
+                  <Skeleton className="h-4 w-16" />
+                </td>
+                <td className="px-4 py-3">
+                  <Skeleton className="h-4 w-28" />
+                </td>
+                <td className="px-4 py-3">
+                  <Skeleton className={cn("h-4", isInvestmentRegister ? "w-12 ml-auto" : "w-36")} />
+                </td>
+                {isInvestmentRegister && (
+                  <td className="px-4 py-3">
+                    <Skeleton className="h-4 w-14 ml-auto" />
+                  </td>
+                )}
                 <td className="px-4 py-3">
                   <Skeleton className="h-4 w-16 ml-auto" />
                 </td>
-              )}
-              <td className="pl-0 pr-3 py-3">
-                <Skeleton className="h-3.5 w-3.5 rounded-full" />
-              </td>
-              {hasRowActions && (
-                <td className="px-2 py-2">
-                  <Skeleton className="h-4 w-4 ml-auto" />
+                {selectedAccountId && (
+                  <td className="px-4 py-3">
+                    <Skeleton className="h-4 w-16 ml-auto" />
+                  </td>
+                )}
+                <td className="pl-0 pr-3 py-3">
+                  <Skeleton className="h-3.5 w-3.5 rounded-full" />
                 </td>
-              )}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+                {hasRowActions && (
+                  <td className="px-2 py-2">
+                    <Skeleton className="h-4 w-4 ml-auto" />
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </LoadingRegion>
     );
   }
 

@@ -223,7 +223,10 @@ describe("Plaid read HTTP parity", () => {
       expect(response.status).toBe(200);
       expect(await response.text()).toBe("null");
     }
-    await expectError(client, "/api/b/1/transactions/3000000000/plaid", {}, 500, "Failed to fetch Plaid link");
+    // An ID outside the int4 range names no transaction, so it has no link.
+    const outOfRange = await client.request("/api/b/1/transactions/3000000000/plaid");
+    expect(outOfRange.status).toBe(200);
+    expect(await outOfRange.json()).toBeNull();
     const viewer = await viewerBook();
     expect(await ok(client, `/api/b/${viewer.id}/transactions/${txn.id}/plaid`)).toBeNull();
   });
@@ -257,7 +260,7 @@ describe("Plaid read HTTP parity", () => {
     const path = `/api/b/1/transactions/${transfer.id}/plaid/unlink`;
     await expectError(client, path, { method: "POST" }, 404, "No Plaid link found");
     await expectError(client, "/api/b/1/transactions/abc/plaid/unlink", { method: "POST" }, 400, "Invalid transaction ID");
-    await expectError(client, "/api/b/1/transactions/3000000000/plaid/unlink", { method: "POST" }, 500, "Failed to unlink from Plaid");
+    await expectError(client, "/api/b/1/transactions/3000000000/plaid/unlink", { method: "POST" }, 404, "No Plaid link found");
     const viewer = await viewerBook();
     await expectError(client, `/api/b/${viewer.id}/transactions/${transfer.id}/plaid/unlink`, { method: "POST" }, 403, "You have read-only access to this book");
   });

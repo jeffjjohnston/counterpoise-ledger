@@ -18,7 +18,7 @@ use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
 use bech32::Hrp;
 use chacha20poly1305::{
     ChaCha20Poly1305, KeyInit, Nonce,
-    aead::{Aead, Payload},
+    aead::{Aead, AeadInOut, Payload},
 };
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -28,6 +28,26 @@ const VERSION_LINE: &str = "age-encryption.org/v1";
 const X25519_INFO: &[u8] = b"age-encryption.org/v1/X25519";
 /// The plaintext of each STREAM chunk but the last.
 const CHUNK: usize = 64 * 1024;
+/// The Poly1305 tag at the end of each sealed chunk.
+const TAG: usize = 16;
+/// The header of a file to one X25519 recipient: the version line (22), the
+/// stanza line (10 + 43 + 1), the wrapped file key (43, one line), and the
+/// MAC line (4 + 1 + 43 + 1). Every value in it has a fixed size.
+const HEADER: usize = 168;
+/// The payload nonce, between the header and the chunks.
+const PAYLOAD_NONCE: usize = 16;
+
+/// The size of the age file of a plaintext of `length` bytes, for
+/// [`encrypt_in_place`]: a buffer with this capacity never moves.
+pub(crate) fn sealed_len(length: usize) -> usize {
+    HEADER + PAYLOAD_NONCE + length + TAG * chunk_count(length)
+}
+
+/// The STREAM chunks of a plaintext of `length` bytes. An empty plaintext
+/// is one empty chunk.
+fn chunk_count(length: usize) -> usize {
+    length.div_ceil(CHUNK).max(1)
+}
 
 /// An `age1...` X25519 public key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,9 +117,25 @@ fn wrapped(bytes: &[u8]) -> String {
 
 /// The age file of `plaintext` for `recipient`. `random` fills each buffer
 /// with random bytes: the file key, the ephemeral key and the payload nonce.
+#[cfg(test)]
 pub(crate) fn encrypt(
     recipient: Recipient,
     plaintext: &[u8],
+    random: impl FnMut(&mut [u8]),
+) -> Result<Vec<u8>, String> {
+    let mut buffer = Vec::with_capacity(sealed_len(plaintext.len()));
+    buffer.extend_from_slice(plaintext);
+    encrypt_in_place(recipient, buffer, random)
+}
+
+/// The age file of the plaintext in `buffer` for `recipient`, in the same
+/// buffer: the dump is large for the 128 MB of a Durable Object, and the
+/// plaintext and a sealed copy would be two of it. Give the buffer a capacity
+/// of [`sealed_len`] and it never moves; with less, it grows once to that
+/// size. `random` is as for [`encrypt`].
+pub(crate) fn encrypt_in_place(
+    recipient: Recipient,
+    mut buffer: Vec<u8>,
     mut random: impl FnMut(&mut [u8]),
 ) -> Result<Vec<u8>, String> {
     let mut file_key = [0u8; 16];
@@ -136,21 +172,40 @@ pub(crate) fn encrypt(
     let mut nonce = [0u8; 16];
     random(&mut nonce);
     let payload_key = hkdf(&nonce, &file_key, b"payload", 32);
-    let mut out = header.into_bytes();
-    out.extend_from_slice(&nonce);
-    let chunks: Vec<&[u8]> = if plaintext.is_empty() {
-        vec![&[]]
-    } else {
-        plaintext.chunks(CHUNK).collect()
-    };
-    let last = chunks.len() - 1;
-    for (index, chunk) in chunks.into_iter().enumerate() {
+    debug_assert_eq!(header.len(), HEADER);
+    let prefix = header.len() + nonce.len();
+    let length = buffer.len();
+    let chunks = chunk_count(length);
+    let total = prefix + length + TAG * chunks;
+    buffer.reserve_exact(total - length);
+    buffer.resize(total, 0);
+    // Each chunk moves right, to make room for the header and the tags
+    // before it, and is sealed where it lands. The last chunk goes first, so
+    // a move never writes over plaintext that has not moved yet: chunk `i`
+    // lands at or after where it was, and the chunks before it end before
+    // that.
+    let cipher = ChaCha20Poly1305::new_from_slice(&payload_key).expect("a 32-byte key");
+    for index in (0..chunks).rev() {
+        let start = index * CHUNK;
+        let end = (start + CHUNK).min(length);
+        let size = end - start;
+        let to = prefix + index * (CHUNK + TAG);
+        buffer.copy_within(start..end, to);
         let mut chunk_nonce = [0u8; 12];
         chunk_nonce[..11].copy_from_slice(&(index as u128).to_be_bytes()[5..]);
-        chunk_nonce[11] = u8::from(index == last);
-        out.extend_from_slice(&aead(&payload_key, &chunk_nonce, chunk));
+        chunk_nonce[11] = u8::from(index == chunks - 1);
+        let tag = cipher
+            .encrypt_inout_detached(
+                &Nonce::from(chunk_nonce),
+                &[],
+                (&mut buffer[to..to + size]).into(),
+            )
+            .expect("ChaCha20-Poly1305 encryption does not fail");
+        buffer[to + size..to + size + TAG].copy_from_slice(&tag);
     }
-    Ok(out)
+    buffer[..header.len()].copy_from_slice(header.as_bytes());
+    buffer[header.len()..prefix].copy_from_slice(&nonce);
+    Ok(buffer)
 }
 
 #[cfg(test)]
@@ -275,7 +330,29 @@ mod tests {
             let file = encrypt(recipient, &plaintext, counter()).unwrap();
             assert!(file.starts_with(b"age-encryption.org/v1\n-> X25519 "));
             assert_eq!(decrypt(&file, secret()), plaintext, "length {length}");
+            // One allocation of the exact size: the buffer never grew.
+            assert_eq!(file.capacity(), file.len(), "length {length}");
         }
+    }
+
+    #[test]
+    fn a_buffer_of_the_sealed_size_never_moves() {
+        let recipient = Recipient::parse(PUBLIC).unwrap();
+        for length in [0, 5, CHUNK, 2 * CHUNK + 9] {
+            let mut buffer = Vec::with_capacity(sealed_len(length));
+            buffer.extend((0..length).map(|i| (i % 241) as u8));
+            let plaintext = buffer.clone();
+            let before = buffer.as_ptr();
+            let file = encrypt_in_place(recipient, buffer, counter()).unwrap();
+            assert_eq!(file.as_ptr(), before, "length {length}");
+            assert_eq!(file.len(), sealed_len(length), "length {length}");
+            assert_eq!(decrypt(&file, secret()), plaintext, "length {length}");
+        }
+        // A buffer with no room still gives the file, at the exact size.
+        let plaintext: Vec<u8> = (0..CHUNK + 3).map(|i| i as u8).collect();
+        let file = encrypt_in_place(recipient, plaintext.clone(), counter()).unwrap();
+        assert_eq!(decrypt(&file, secret()), plaintext);
+        assert_eq!(file.capacity(), file.len());
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! run between the statements, never inside a transaction.
 
 use crate::platform;
-use crate::validation::{parse_pg_int4, pg_float8_to_int4};
+use crate::validation::pg_float8_to_int4;
 use crate::{
     book_auth::{AccessLevel, authenticate_book},
     book_scope::{BookAccess, Write},
@@ -18,8 +18,9 @@ use crate::{
         transactions::now_millis,
     },
     state::AppState,
-    validation::{js_number, js_number_string, js_round, js_string, js_stringify},
+    validation::{js_number, js_round, js_string, js_stringify},
 };
+use crate::{routes::sync::TOKEN_NOT_FOUND, validation::path_row_id_number};
 use axum::{
     Json,
     extract::{Path, State},
@@ -1142,18 +1143,10 @@ pub(crate) async fn sync_now(
     )
     .await?;
     let access = book.write()?;
-    let token_id = finite_path_id(&raw_id, "Invalid token id")?;
-    // The PostgreSQL release refused an ID outside the int4 range. The route
-    // keeps that refusal and its message.
-    let token_id = match i32::try_from(token_id as i64) {
-        Ok(id) if f64::from(id) == token_id => id,
-        _ => {
-            let refused = parse_pg_int4(&js_number_string(token_id))
-                .err()
-                .unwrap_or_else(|| "Failed to sync token".to_owned());
-            return Err(error_owned(StatusCode::BAD_GATEWAY, refused));
-        }
-    };
+    let token_id = path_row_id_number(
+        finite_path_id(&raw_id, "Invalid token id")?,
+        TOKEN_NOT_FOUND,
+    )?;
     match sync_token(&state, &access, token_id).await {
         Ok(result) => Ok(Json(result.to_json())),
         Err(SyncError::Refused(status, message)) => Err(error(status, message)),

@@ -3,7 +3,7 @@
   "info": {
     "title": "Counterpoise API",
     "description": "The routes a native client uses. Money is integer cents. Shares and prices are integer micros, except that fetchTiingoPrices returns prices as decimal dollars. Dates are YYYY-MM-DD strings.",
-    "version": "1.72.1",
+    "version": "1.77.1",
     "x-api-contract": 1
   },
   "servers": [
@@ -248,6 +248,63 @@
         ]
       }
     },
+    "/api/auth/api-keys/current": {
+      "delete": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Revoke the API key that signs this request. A client calls it at sign-out. A cookie does not select a key.",
+        "operationId": "deleteCurrentApiKey",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer value is not a live API key: it was revoked, it expired, or it is not a key. There is nothing left to revoke.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed keys from this address. The key was not checked and can still be live. Retry-After gives the seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. The body carries a message.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/api/auth/api-keys/{id}": {
       "delete": {
         "tags": [
@@ -292,6 +349,379 @@
             "cookieAuth": []
           }
         ]
+      }
+    },
+    "/api/auth/passkeys/registration/options": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Start the registration of a passkey for the signed-in user. Send the options to the authenticator, then send its credential to registerPasskey within 5 minutes.",
+        "operationId": "startPasskeyRegistration",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeyRegistrationOptionsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyCreationOptions"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Passkeys are off on this server: COUNTERPOISE_PASSKEY_RP_ID is not set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. The body carries a message.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/api/auth/passkeys/registration": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Store a passkey: the credential that the authenticator made from the options of startPasskeyRegistration.",
+        "operationId": "registerPasskey",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeyRegistrationCredential"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Passkey"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The credential is not valid, or its challenge is not one of this user's, was used, or is more than 5 minutes old.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Passkeys are off on this server: COUNTERPOISE_PASSKEY_RP_ID is not set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The passkey is already registered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. The body carries a message.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/api/auth/passkeys": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "List the user's passkeys.",
+        "operationId": "listPasskeys",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyList"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Passkeys are off on this server: COUNTERPOISE_PASSKEY_RP_ID is not set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. The body carries a message.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/api/auth/passkeys/{id}": {
+      "delete": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Delete a passkey. The sessions that it started stay.",
+        "operationId": "deletePasskey",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No passkey of the user has this ID, or passkeys are off on this server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. The body carries a message.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/api/auth/passkeys/login/options": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Start a passkey sign-in. Send the options to the authenticator, then send its assertion to signInWithPasskey within 5 minutes.",
+        "operationId": "startPasskeySignIn",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyRequestOptions"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Passkeys are off on this server: COUNTERPOISE_PASSKEY_RP_ID is not set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed sign-ins from this address, or too many passkey sign-ins wait: 10 from one client, or 1000 in all. Retry-After gives the seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. The body carries a message.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/api/auth/passkeys/login": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Start a cookie session with a passkey assertion, as login does with a password.",
+        "operationId": "signInWithPasskey",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeyAssertionCredential"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not a passkey assertion.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The assertion, its challenge or its passkey is not valid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Passkeys are off on this server: COUNTERPOISE_PASSKEY_RP_ID is not set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed sign-ins from this address. Retry-After gives the seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error. The body carries a message.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": []
       }
     },
     "/api/books": {
@@ -3149,7 +3579,7 @@
         "tags": [
           "investments"
         ],
-        "summary": "Manually priced securities with an open position and no price on the last market day.",
+        "summary": "Manually priced securities with an open position and no price on the last market day, less those with promptPrices false.",
         "operationId": "listPricesDue",
         "parameters": [
           {
@@ -3608,6 +4038,13 @@
             ],
             "description": "A single emoji, or null to inherit the parent's icon."
           },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Whose account this is, such as a name or Joint; a label only. Null for none: a sub-account then shows its parent's owner. An older server omits it."
+          },
           "createdAt": {
             "$ref": "#/components/schemas/Timestamp"
           },
@@ -3717,6 +4154,13 @@
             ],
             "description": "A single emoji, or null to inherit the parent's icon."
           },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Whose account this is, such as a name or Joint; a label only. Null for none: a sub-account then shows its parent's owner. An older server omits it."
+          },
           "createdAt": {
             "$ref": "#/components/schemas/Timestamp"
           },
@@ -3807,6 +4251,13 @@
               "null"
             ],
             "description": "A single emoji, or null to inherit the parent's icon."
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Whose account this is, such as a name or Joint; a label only. Null for none: a sub-account then shows its parent's owner. An older server omits it."
           },
           "createdAt": {
             "$ref": "#/components/schemas/Timestamp"
@@ -3902,6 +4353,13 @@
               "null"
             ],
             "description": "A single emoji, or null to inherit the parent's icon."
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Whose account this is, such as a name or Joint; a label only. Null for none: a sub-account then shows its parent's owner. An older server omits it."
           },
           "createdAt": {
             "$ref": "#/components/schemas/Timestamp"
@@ -4087,6 +4545,10 @@
             "description": "When the key stops signing in; null for never."
           }
         }
+      },
+      "Base64Url": {
+        "type": "string",
+        "description": "Bytes as base64url text without padding."
       },
       "Book": {
         "type": "object",
@@ -4296,6 +4758,13 @@
               "null"
             ],
             "description": "A single emoji to show for this account. Only income and expense accounts show an icon. Send null to inherit the icon from the parent account instead of setting one directly."
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Whose account this is, such as a person's name or Joint, up to 40 characters. It is a label only and changes no one's access. Send null or blank text for no owner; a sub-account with no owner shows its parent's owner."
           }
         }
       },
@@ -4430,6 +4899,10 @@
               }
             ],
             "description": "A fixed price per share, in micros, for a security that has no price feed, such as a money market fund. It must be at most 9007199254740991. When set, the server stores fetchPrices as false."
+          },
+          "promptPrices": {
+            "type": "boolean",
+            "description": "False to keep this security out of the prices-due list, for a security whose price comes only on a statement. The default is true."
           }
         }
       },
@@ -4797,6 +5270,390 @@
       "Micros": {
         "type": "integer",
         "description": "Shares or a price in micros. 1,000,000 micros is one share or one dollar."
+      },
+      "Passkey": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "createdAt",
+          "lastUsedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "lastUsedAt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last sign-in with the passkey; null for none."
+          }
+        }
+      },
+      "PasskeyAssertionCredential": {
+        "type": "object",
+        "required": [
+          "id",
+          "rawId",
+          "type",
+          "response"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Base64Url",
+            "description": "The credential ID."
+          },
+          "rawId": {
+            "$ref": "#/components/schemas/Base64Url",
+            "description": "The credential ID."
+          },
+          "type": {
+            "type": "string",
+            "description": "public-key"
+          },
+          "response": {
+            "type": "object",
+            "required": [
+              "authenticatorData",
+              "clientDataJSON",
+              "signature"
+            ],
+            "properties": {
+              "authenticatorData": {
+                "$ref": "#/components/schemas/Base64Url"
+              },
+              "clientDataJSON": {
+                "$ref": "#/components/schemas/Base64Url"
+              },
+              "signature": {
+                "$ref": "#/components/schemas/Base64Url"
+              },
+              "userHandle": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Base64Url"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The user handle. A discoverable sign-in needs it."
+              }
+            }
+          },
+          "extensions": {
+            "type": "object",
+            "description": "The client extension results. Also accepted as clientExtensionResults."
+          }
+        }
+      },
+      "PasskeyCreationOptions": {
+        "type": "object",
+        "required": [
+          "publicKey"
+        ],
+        "properties": {
+          "publicKey": {
+            "type": "object",
+            "description": "The options for navigator.credentials.create or ASAuthorizationPlatformPublicKeyCredentialProvider, in the WebAuthn JSON form.",
+            "required": [
+              "rp",
+              "user",
+              "challenge",
+              "pubKeyCredParams"
+            ],
+            "properties": {
+              "rp": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "id"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string",
+                    "description": "The relying party ID: COUNTERPOISE_PASSKEY_RP_ID."
+                  }
+                }
+              },
+              "user": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "name",
+                  "displayName"
+                ],
+                "properties": {
+                  "id": {
+                    "$ref": "#/components/schemas/Base64Url",
+                    "description": "The WebAuthn user handle. All the passkeys of a user share it."
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "displayName": {
+                    "type": "string"
+                  }
+                }
+              },
+              "challenge": {
+                "$ref": "#/components/schemas/Base64Url"
+              },
+              "pubKeyCredParams": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "alg",
+                    "type"
+                  ],
+                  "properties": {
+                    "alg": {
+                      "type": "integer",
+                      "description": "A COSE algorithm, such as -7 for ES256."
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "timeout": {
+                "type": "integer",
+                "description": "Milliseconds. The challenge is good for 5 minutes."
+              },
+              "excludeCredentials": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PasskeyCredentialDescriptor"
+                },
+                "description": "The passkeys that the user has already. The authenticator does not make a second one."
+              },
+              "authenticatorSelection": {
+                "type": "object",
+                "required": [
+                  "requireResidentKey",
+                  "userVerification"
+                ],
+                "properties": {
+                  "authenticatorAttachment": {
+                    "type": "string"
+                  },
+                  "residentKey": {
+                    "type": "string",
+                    "description": "Always required: sign-in is discoverable."
+                  },
+                  "requireResidentKey": {
+                    "type": "boolean"
+                  },
+                  "userVerification": {
+                    "type": "string",
+                    "description": "Always required."
+                  }
+                }
+              },
+              "hints": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "attestation": {
+                "type": "string"
+              },
+              "attestationFormats": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "extensions": {
+                "type": "object",
+                "properties": {
+                  "credentialProtectionPolicy": {
+                    "type": "string"
+                  },
+                  "enforceCredentialProtectionPolicy": {
+                    "type": "boolean"
+                  },
+                  "uvm": {
+                    "type": "boolean"
+                  },
+                  "credProps": {
+                    "type": "boolean"
+                  },
+                  "minPinLength": {
+                    "type": "boolean"
+                  },
+                  "hmacCreateSecret": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "PasskeyCredentialDescriptor": {
+        "type": "object",
+        "required": [
+          "type",
+          "id"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always public-key."
+          },
+          "id": {
+            "$ref": "#/components/schemas/Base64Url",
+            "description": "The credential ID."
+          },
+          "transports": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "PasskeyList": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/Passkey"
+        },
+        "description": "The passkeys of the user, newest first."
+      },
+      "PasskeyRegistrationCredential": {
+        "type": "object",
+        "required": [
+          "id",
+          "rawId",
+          "type",
+          "response"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Base64Url",
+            "description": "The credential ID."
+          },
+          "rawId": {
+            "$ref": "#/components/schemas/Base64Url",
+            "description": "The credential ID."
+          },
+          "type": {
+            "type": "string",
+            "description": "public-key"
+          },
+          "response": {
+            "type": "object",
+            "required": [
+              "attestationObject",
+              "clientDataJSON"
+            ],
+            "properties": {
+              "attestationObject": {
+                "$ref": "#/components/schemas/Base64Url"
+              },
+              "clientDataJSON": {
+                "$ref": "#/components/schemas/Base64Url"
+              },
+              "transports": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "extensions": {
+            "type": "object",
+            "description": "The client extension results. Also accepted as clientExtensionResults."
+          }
+        }
+      },
+      "PasskeyRegistrationOptionsBody": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "A name for the passkey, 1 to 100 characters after trimming, such as the device. Omit for \"Passkey\". The body may also be empty."
+          }
+        }
+      },
+      "PasskeyRequestOptions": {
+        "type": "object",
+        "required": [
+          "publicKey"
+        ],
+        "properties": {
+          "publicKey": {
+            "type": "object",
+            "description": "The options for navigator.credentials.get or ASAuthorizationPlatformPublicKeyCredentialProvider, in the WebAuthn JSON form.",
+            "required": [
+              "challenge",
+              "rpId",
+              "allowCredentials",
+              "userVerification"
+            ],
+            "properties": {
+              "challenge": {
+                "$ref": "#/components/schemas/Base64Url"
+              },
+              "timeout": {
+                "type": "integer",
+                "description": "Milliseconds. The challenge is good for 5 minutes."
+              },
+              "rpId": {
+                "type": "string",
+                "description": "The relying party ID: COUNTERPOISE_PASSKEY_RP_ID."
+              },
+              "allowCredentials": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PasskeyCredentialDescriptor"
+                },
+                "description": "Always empty: the authenticator offers the passkeys that it has for the relying party."
+              },
+              "userVerification": {
+                "type": "string",
+                "description": "Always required."
+              },
+              "hints": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "extensions": {
+                "type": "object",
+                "properties": {
+                  "appid": {
+                    "type": "string"
+                  },
+                  "uvm": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        }
       },
       "PayeeList": {
         "type": "array",
@@ -5236,6 +6093,17 @@
               }
             ]
           },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whose account this is; a label only. An older server does not send it: read a missing value as null."
+          },
           "createdAt": {
             "$ref": "#/components/schemas/Timestamp"
           },
@@ -5363,6 +6231,10 @@
                 "type": "null"
               }
             ]
+          },
+          "promptPrices": {
+            "type": "boolean",
+            "description": "False when the prices-due list leaves this security out. An older server does not send it: read a missing value as true."
           },
           "createdAt": {
             "$ref": "#/components/schemas/Timestamp"
@@ -5729,6 +6601,10 @@
               }
             ]
           },
+          "promptPrices": {
+            "type": "boolean",
+            "description": "False when the prices-due list leaves this security out. An older server does not send it: read a missing value as true."
+          },
           "createdAt": {
             "$ref": "#/components/schemas/Timestamp"
           },
@@ -5810,6 +6686,10 @@
               }
             ],
             "description": "Fixed price per share. Null when the security has none."
+          },
+          "promptPrices": {
+            "type": "boolean",
+            "description": "False when the prices-due list leaves this security out. An older server does not send it: read a missing value as true."
           },
           "sharesMicros": {
             "$ref": "#/components/schemas/Micros",
@@ -5998,6 +6878,10 @@
                 "type": "null"
               }
             ]
+          },
+          "promptPrices": {
+            "type": "boolean",
+            "description": "False when the prices-due list leaves this security out. An older server does not send it: read a missing value as true."
           },
           "createdAt": {
             "$ref": "#/components/schemas/Timestamp"
@@ -6456,6 +7340,13 @@
               "null"
             ],
             "description": "A single emoji to show for this account. Only income and expense accounts show an icon. Send null to inherit the icon from the parent account instead of setting one directly."
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Whose account this is, such as a person's name or Joint, up to 40 characters. It is a label only and changes no one's access. Send null or blank text for no owner; a sub-account with no owner shows its parent's owner."
           }
         }
       },
@@ -6541,6 +7432,10 @@
               }
             ],
             "description": "A new fixed price per share, in micros. It must be at most 9007199254740991. Setting it turns fetchPrices off. Send null to remove the fixed price; fetchPrices stays as it is."
+          },
+          "promptPrices": {
+            "type": "boolean",
+            "description": "False to keep this security out of the prices-due list. True to put it back."
           }
         }
       },

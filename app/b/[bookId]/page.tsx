@@ -8,7 +8,7 @@ import { AccountCard } from "@/components/accounts/AccountCard";
 import { NetWorthCard } from "@/components/dashboard/NetWorthCard";
 import { WeeklyReviewCard } from "@/components/dashboard/WeeklyReviewCard";
 import { Card, CardHeader } from "@/components/ui/Card";
-import { formatCurrency, formatDate, getAccountShortName, toDateString } from "@/lib/wasm-client";
+import { formatCurrency, formatDate, getAccountShortName, getEffectiveDate, toDateString } from "@/lib/wasm-client";
 import { cn } from "@/lib/utils";
 import { flattenAccounts } from "@/lib/wasm-client";
 import { computeNetWorth, effectiveBalance } from "@/lib/net-worth";
@@ -16,6 +16,8 @@ import { apiGet } from "@/lib/api-client";
 import type { AccountWithBalance, TransactionWithSplits } from "@/types";
 import type { AccountMarketValue } from "@/lib/investments";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { LoadingRegion } from "@/components/ui/LoadingRegion";
 
 // The tables whose rows the dashboard shows: the accounts and their balances
 // (the splits), the recent transactions with their payees, and the market
@@ -65,7 +67,7 @@ export default function HomePage() {
         `/api/b/${bookId}/accounts?includeInactive=true&asOfDate=${today}`
       ),
       apiGet<TransactionWithSplits[]>(
-        `/api/b/${bookId}/transactions?limit=10&endDate=${today}`
+        `/api/b/${bookId}/transactions?limit=5&endDate=${today}`
       ),
       apiGet<AccountMarketValue[]>(
         `/api/b/${bookId}/investments/account-values?asOfDate=${today}`
@@ -136,14 +138,14 @@ export default function HomePage() {
   if (loading) {
     return (
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="animate-pulse space-y-8">
-          <div className="h-32 bg-surface-tertiary rounded-lg" />
+        <LoadingRegion label="Loading the dashboard" className="space-y-8">
+          <Skeleton className="h-32 rounded-lg" />
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {[1, 2, 3].map((i) => (
-              <div key={i} className="h-48 bg-surface-tertiary rounded-lg" />
+              <Skeleton key={i} className="h-48 rounded-lg" />
             ))}
           </div>
-        </div>
+        </LoadingRegion>
       </div>
     );
   }
@@ -255,11 +257,14 @@ export default function HomePage() {
               </Link>
             </div>
           ) : (
-            transactions.slice(0, 5).map((transaction) => {
+            transactions.map((transaction) => {
               const amount =
                 transaction.splits.length > 0
                   ? Math.max(...transaction.splits.map((s) => Math.abs(s.amount)))
                   : 0;
+              // A floating transaction is dated today until it clears: the
+              // server sorts it by that date, so show the same date.
+              const date = formatDate(getEffectiveDate(transaction));
 
               return (
                 <Link
@@ -269,7 +274,7 @@ export default function HomePage() {
                 >
                   <div className="flex items-center gap-3 md:gap-4 min-w-0">
                     <div className="hidden sm:block text-sm text-fg-tertiary w-20 tabular-nums shrink-0">
-                      {formatDate(transaction.date)}
+                      {date}
                     </div>
                     <div className="min-w-0">
                       <p className={cn(
@@ -279,7 +284,7 @@ export default function HomePage() {
                         {transaction.payee?.name || transaction.description || "No description"}
                       </p>
                       <p className="text-13 text-fg-tertiary truncate">
-                        <span className="sm:hidden">{formatDate(transaction.date)} &middot; </span>
+                        <span className="sm:hidden">{date} &middot; </span>
                         {transaction.splits
                           .map((s) => getAccountShortName(s.account.name))
                           .join(" / ")}

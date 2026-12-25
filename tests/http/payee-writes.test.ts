@@ -75,7 +75,8 @@ describe("payee write HTTP parity", () => {
     ] as const) {
       await expectError("/api/b/1/payees", json("POST", body), 400, error);
     }
-    await expectError("/api/b/1/payees", { method: "POST", body: "{" }, 500, "Failed to create payee");
+    await expectError("/api/b/1/payees", { method: "POST", body: "{" }, 400, "Invalid JSON body");
+    await expectError("/api/b/1/payees", { method: "POST" }, 400, "Invalid JSON body");
   });
 
   it("renames a used payee in place, including a case-only change, and publishes its new name", async () => {
@@ -121,9 +122,12 @@ describe("payee write HTTP parity", () => {
     expect(await marks()).toEqual(before);
   });
 
-  it("rejects malformed or out-of-range rename IDs as bad requests", async () => {
-    for (const id of ["12x", "-1", "2147483648", "99999999999"]) {
+  it("rejects a malformed rename ID with 400 and an out-of-range one with 404", async () => {
+    for (const id of ["12x", "-1"]) {
       await expectError(`/api/b/1/payees/${id}`, json("PATCH", { name: "Shop" }), 400, "Invalid payee id");
+    }
+    for (const id of ["2147483648", "99999999999", "9".repeat(40)]) {
+      await expectError(`/api/b/1/payees/${id}`, json("PATCH", { name: "Shop" }), 404, "Payee not found");
     }
   });
 
@@ -159,7 +163,7 @@ describe("payee write HTTP parity", () => {
       [foreign.id, 404, "Payee not found"],
       ["12a", 400, "Invalid payee id"],
       ["-1", 400, "Invalid payee id"],
-      ["3000000000", 500, "Failed to delete payee"],
+      ["3000000000", 404, "Payee not found"],
     ] as const) {
       await expectError(`/api/b/1/payees/${id}`, { method: "DELETE" }, status, error);
     }

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Link } from "@/lib/navigation";
 import { formatCurrency, getAccountShortName } from "@/lib/wasm-client";
+import { groupBySubtype, groupByType } from "@/lib/account-groups";
 import {
   ACCOUNT_TYPE_LABELS,
   ACCOUNT_SUBTYPE_LABELS,
@@ -14,6 +15,7 @@ import {
   flattenAccounts,
 } from "@/lib/wasm-client";
 import { cn } from "@/lib/utils";
+import { bookOwnerNames, ownerColorClass, resolveAccountOwner } from "@/lib/account-owners";
 import type { AccountWithBalance } from "@/types";
 
 interface AccountListProps {
@@ -65,6 +67,33 @@ export function AccountList({
   const expandedSubtypes = externalExpandedSubtypes ?? internalExpandedSubtypes;
 
   const flatAccounts = flattenAccounts(accounts);
+  // The names and the lookup take every account, inactive ones too, so an
+  // owner keeps its color whatever the filter shows.
+  const accountsById = new Map(flatAccounts.map((account) => [account.id, account]));
+  const ownerNames = bookOwnerNames(flatAccounts);
+
+  // The account's name, and under it the owner it shows (its own or its
+  // parent's), in that owner's color.
+  const renderName = (account: AccountWithBalance) => {
+    const name = account.parentId ? getAccountShortName(account.name) : account.name;
+    const owner = resolveAccountOwner(account, accountsById);
+    if (!owner) return <span className="truncate">{name}</span>;
+    return (
+      <span className="flex min-w-0 flex-col">
+        <span className="truncate">{name}</span>
+        {/* Read as one phrase: the two lines would run together in the
+            link's accessible name. */}
+        <span className="sr-only">{`, owner ${owner}`}</span>
+        <span
+          aria-hidden="true"
+          className={cn("truncate text-11 font-medium", ownerColorClass(owner, ownerNames))}
+          data-testid="account-owner"
+        >
+          {owner}
+        </span>
+      </span>
+    );
+  };
 
   const filteredAccounts = flatAccounts.filter((a) => {
     if (!showInactive && !a.isActive) return false;
@@ -75,16 +104,7 @@ export function AccountList({
     .filter((account) => account.isFavorite && !account.isInvestmentCash)
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  const groupedAccounts = filteredAccounts.reduce(
-    (acc, account) => {
-      if (!acc[account.type]) {
-        acc[account.type] = [];
-      }
-      acc[account.type].push(account);
-      return acc;
-    },
-    {} as Record<string, AccountWithBalance[]>
-  );
+  const groupedAccounts = groupByType(filteredAccounts);
 
   const sortedTypes = ACCOUNT_TYPE_ORDER.filter((t) => groupedAccounts[t]);
 
@@ -183,9 +203,7 @@ export function AccountList({
                   >
                     <path d="M10 1.75 12.47 6.76l5.53.81-4 3.9.94 5.51L10 14.38 5.06 16.98 6 11.47l-4-3.9 5.53-.81L10 1.75Z" />
                   </svg>
-                  <span className="truncate">
-                    {account.parentId ? getAccountShortName(account.name) : account.name}
-                  </span>
+                  {renderName(account)}
                 </span>
                 <span className="ml-2 shrink-0 text-right">
                   <span
@@ -307,9 +325,7 @@ export function AccountList({
                     )}
                     style={{ paddingLeft: `${12 + depth * 16}px` }}
                   >
-                    <span className="truncate">
-                      {account.parentId ? getAccountShortName(account.name) : account.name}
-                    </span>
+                    {renderName(account)}
                     <span className="ml-2 shrink-0 text-right">
                       <span
                         className={cn(
@@ -338,21 +354,11 @@ export function AccountList({
               }
 
               // Group accounts by subtype
-              const accountsBySubtype = visibleRows.reduce(
-                (acc, row) => {
-                  const subtype = row.account.subtype || "other";
-                  if (!acc[subtype]) {
-                    acc[subtype] = [];
-                  }
-                  acc[subtype].push(row);
-                  return acc;
-                },
-                {} as Record<string, typeof visibleRows>
-              );
+              const accountsBySubtype = groupBySubtype(visibleRows);
 
               return (
                 <div className="ml-2 space-y-0.5">
-                  {Object.entries(accountsBySubtype).map(([subtype, rows]) => {
+                  {accountsBySubtype.map(([subtype, rows]) => {
                     const isSubtypeExpanded = expandedSubtypes.has(subtype);
                     return (
                       <div key={subtype}>

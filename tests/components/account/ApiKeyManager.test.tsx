@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { ApiKeyManager } from "@/components/account/ApiKeyManager";
+import { apiBook, apiKeyCreated } from "@/tests/helpers/api-fixtures";
 
 const mockKeys = [
   {
@@ -26,8 +27,8 @@ const mockKeys = [
 ];
 
 const BOOKS = [
-  { id: 1, name: "Household", role: "owner" },
-  { id: 2, name: "LLC", role: "owner" },
+  apiBook({ id: 1, name: "Household", role: "owner" }),
+  apiBook({ id: 2, name: "LLC", role: "owner" }),
 ];
 
 describe("ApiKeyManager", () => {
@@ -141,7 +142,7 @@ describe("ApiKeyManager", () => {
     // POST: create key
     fetchMock.mockResolvedValueOnce({
       ok: true,
-      json: async () => ({ key: "cpk_newkeyvalue1234567890abcdef" }),
+      json: async () => apiKeyCreated({ id: 3, name: "New Key", key: "cpk_newkeyvalue1234567890abcdef", keyPrefix: "cpk_newk" }),
     });
     // Second GET: refresh keys after creation
     fetchMock.mockResolvedValueOnce({
@@ -200,7 +201,7 @@ describe("ApiKeyManager", () => {
 
   it("sends the chosen books, read-only and expiry, and lists the limits", async () => {
     fetchMock.mockResolvedValueOnce({ ok: true, json: async () => [] });
-    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ key: "cpk_limited" }) });
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => apiKeyCreated({ id: 3, name: "iPhone", key: "cpk_limited", keyPrefix: "cpk_limi" }) });
     fetchMock.mockResolvedValueOnce({
       ok: true,
       json: async () => [
@@ -304,7 +305,7 @@ describe("ApiKeyManager", () => {
     });
     fetchMock.mockResolvedValueOnce({
       ok: true,
-      json: async () => ({}),
+      json: async () => ({ success: true }),
     });
 
     render(<ApiKeyManager />);
@@ -363,7 +364,7 @@ describe("ApiKeyManager", () => {
     });
     fetchMock.mockResolvedValueOnce({
       ok: true,
-      json: async () => ({ key: "cpk_testkey" }),
+      json: async () => apiKeyCreated({ key: "cpk_testkey" }),
     });
     fetchMock.mockResolvedValueOnce({
       ok: true,

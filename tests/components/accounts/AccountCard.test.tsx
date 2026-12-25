@@ -23,8 +23,8 @@ describe("AccountCard", () => {
       isFavorite: false,
         balance: 10000,
     hasTransactions: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
       },
       {
         id: 2,
@@ -39,8 +39,8 @@ describe("AccountCard", () => {
       isFavorite: false,
         balance: 2500,
     hasTransactions: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
       },
     ];
 
@@ -75,8 +75,8 @@ describe("AccountCard", () => {
       isFavorite: false,
         balance: 10000,
     hasTransactions: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
       },
     ];
 
@@ -110,8 +110,8 @@ describe("AccountCard", () => {
         isFavorite: false,
         balance: 32000,
         hasTransactions: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
       },
     ];
 
@@ -149,8 +149,8 @@ describe("AccountCard", () => {
         isFavorite: false,
         balance: 12000,
         hasTransactions: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
       },
     ];
 
@@ -185,8 +185,8 @@ describe("AccountCard", () => {
       isFavorite: false,
         balance: -450000,
     hasTransactions: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
       },
     ];
 

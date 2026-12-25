@@ -225,6 +225,11 @@ the note explains.
   send the stored past date again: the edit form sends the date with the
   text, and the text of an expired note must stay editable. Only a changed
   date must be today or later.
+- `GET /weekly-review` and `GET .../notes` give `today`, the date in the
+  app's zone. The note form takes its first allowed date from it, because
+  the browser's zone can be on another day. An expired note's form permits
+  its stored date only while that date is unchanged; a changed date must
+  be `today` or later, as on the server.
 - `POST` with an `itemId` dismisses that item in the same transaction, and
   copies `{kind, category, title, payees, recurringRuleId, periodStart}` of the
   item into `source`. A copy is needed because the prune deletes old items.
@@ -248,9 +253,13 @@ the note explains.
 - `components/dashboard/WeeklyReviewCard.tsx`: the card, above the net worth
   chart. It loads on mount and on window focus, and asks every 5 seconds while
   a review runs. Each item of the GET route has `transactions: [{id,
-  accountId}]`, the register account of each transaction (its first asset or
-  liability account). The link adds `accountId`, because the register without
-  it opens the favorite account and loses `highlight`. A viewer can hide it (local storage). The invitation to turn
+  accountId, date, payee}]`: the register account of each transaction (its
+  first asset or liability account), its effective date and its payee. The link
+  adds `accountId`, because the register without it opens the favorite account
+  and loses `highlight`. The link reads "Costco, Oct 5" (`transactionLabel()`),
+  never the ID: an ID means nothing to the user. A deleted transaction has a
+  null date and shows as text, not a link. For the same reason, the prompt
+  tells the model not to write an ID in its text. A viewer can hide it (local storage). The invitation to turn
   it on opens the book settings with the window event
   `counterpoise:open-book-settings`.
 - On the card, an editor or an owner has "Add note" on each item. The form is

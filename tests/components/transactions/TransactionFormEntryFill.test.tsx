@@ -6,6 +6,7 @@ import { SUGGESTION_DELAY_MS } from "@/hooks/useEntrySuggestion";
 import { ToastProvider } from "@/components/ui/ToastProvider";
 import type { EntryPattern } from "@/lib/typesafe/types";
 import type { AccountWithBalance } from "@/types";
+import { apiAccount, apiPayee } from "@/tests/helpers/api-fixtures";
 
 vi.mock("@/lib/navigation", async () =>
   (await import("@/tests/helpers/navigation")).mockNavigation({
@@ -17,7 +18,7 @@ vi.mock("@/lib/navigation", async () =>
 
 const account = (id: number, name: string, type: string, subtype: string | null): AccountWithBalance => ({
   id, bookId: 1, name, type, subtype, parentId: null, isActive: true, isInvestmentCash: false, icon: null,
-  isFavorite: false, createdAt: new Date(), updatedAt: new Date(), balance: 0, hasTransactions: true,
+  isFavorite: false, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", balance: 0, hasTransactions: true,
 } as AccountWithBalance);
 
 const CHECKING = 3;
@@ -63,11 +64,14 @@ function mockFetch({ patterns, entry = false }: Setup) {
       return reply({ patterns: payeeId === 7 ? patterns : [] });
     }
     if (url.includes("/last-account")) return reply({ accountId: 99 });
-    if (url === "/api/b/1/accounts" && init?.method === "POST") return reply({ id: 50 });
+    if (url === "/api/b/1/accounts" && init?.method === "POST") {
+      const { name, type, parentId = null } = JSON.parse(String(init.body));
+      return reply(apiAccount({ id: 50, name, type, parentId }));
+    }
     if (url.includes("/settings/typesafe")) {
       return reply({ enabled: false, entrySuggestionsEnabled: entry, configured: true, revision: settings.revision });
     }
-    if (url.startsWith("/api/b/1/payees")) return reply([{ id: 7, name: "Costco" }, { id: 8, name: "Corner Shop" }]);
+    if (url.startsWith("/api/b/1/payees")) return reply([apiPayee({ id: 7, name: "Costco" }), apiPayee({ id: 8, name: "Corner Shop" })]);
     return reply([]);
   });
   vi.stubGlobal("fetch", fetchMock);

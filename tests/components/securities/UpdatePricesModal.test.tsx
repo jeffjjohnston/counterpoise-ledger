@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { UpdatePricesModal } from "@/components/securities/UpdatePricesModal";
 import { ToastProvider } from "@/components/ui/ToastProvider";
+import { apiSecurityRow } from "@/tests/helpers/api-fixtures";
+import { takeContractErrors } from "@/tests/helpers/mock-contract";
 
 vi.mock("@/lib/navigation", async () =>
   (await import("@/tests/helpers/navigation")).mockNavigation({
@@ -13,6 +15,15 @@ vi.mock("@/lib/navigation", async () =>
 
 const renderWithToast = (ui: React.ReactElement) =>
   render(<ToastProvider>{ui}</ToastProvider>);
+
+/** The success body of each route that the modal calls, as the server gives it. */
+function okBody(url: string): unknown {
+  if (url.includes("/security-prices/tiingo")) return { prices: [], errors: [] };
+  if (url.includes("/security-prices/bulk")) return { message: "Successfully updated 0 price(s)", count: 0 };
+  const id = /\/securities\/(\d+)$/.exec(url)?.[1];
+  if (id) return apiSecurityRow({ id: Number(id) });
+  throw new Error(`No mocked answer for ${url}`);
+}
 
 const securities = [
   {
@@ -56,10 +67,7 @@ describe("UpdatePricesModal", () => {
 
   beforeEach(() => {
     originalFetch = global.fetch;
-    fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({}),
-    });
+    fetchMock = vi.fn().mockImplementation(async (url: string) => ({ ok: true, json: async () => okBody(url) }));
     global.fetch = fetchMock as typeof global.fetch;
   });
 
@@ -424,6 +432,9 @@ describe("UpdatePricesModal", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Retrieve Latest Prices/i }));
 
     expect(await screen.findByText("Failed to fetch prices", { exact: false })).toBeInTheDocument();
+    // The body is outside the contract on purpose. Take the error of the
+    // fetch-mock check, so that it does not fail the test.
+    expect(takeContractErrors()).toEqual([expect.stringContaining("POST /api/b/{bookId}/security-prices/tiingo")]);
   });
   describe("state while the modal is open", () => {
     const modal = (list: typeof securities, onClose = vi.fn(), isOpen = true) => (
@@ -440,7 +451,7 @@ describe("UpdatePricesModal", () => {
           ? new Promise<unknown>((resolve) => {
               held.push({ resolve });
             })
-          : Promise.resolve({ ok: true, json: async () => ({}) })
+          : Promise.resolve({ ok: true, json: async () => okBody(String(input)) })
       );
       global.fetch = holding as typeof global.fetch;
       return held;
@@ -513,7 +524,7 @@ describe("UpdatePricesModal", () => {
       expect(onClose).not.toHaveBeenCalled();
 
       // The modal closes itself when the save is done.
-      held[0].resolve({ ok: true, json: async () => ({}) });
+      held[0].resolve({ ok: true, json: async () => okBody("/api/b/1/security-prices/bulk") });
       await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     });
 

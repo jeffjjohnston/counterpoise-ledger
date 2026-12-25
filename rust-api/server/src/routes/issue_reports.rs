@@ -109,7 +109,7 @@ pub(crate) async fn create_report(
     let user_id = session_user(&state, &headers, "Failed to create issue report").await?;
     crate::credential_limits::refuse_read_only(&state, &headers, "Failed to create issue report")
         .await?;
-    let body = parse_json_body(&body, "Failed to create issue report")?;
+    let body = parse_json_body(&body)?;
     let description = required_text(&body, "description", "Description is required", true)?;
     let page = required_text(&body, "page", "Page is required", false)?;
     let report_type = report_type(body.get("type"), true)?.expect("create type");
@@ -151,7 +151,7 @@ pub(crate) async fn update_report(
     crate::credential_limits::refuse_read_only(&state, &headers, "Failed to update issue report")
         .await?;
     let id = report_id(&raw_id)?;
-    let body = parse_json_body(&body, "Failed to update issue report")?;
+    let body = parse_json_body(&body)?;
     let description = if body.get("description").is_some() {
         Some(required_text(
             &body,

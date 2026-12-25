@@ -1,5 +1,5 @@
 use crate::{
-    auth::{cookie_token, principal, run_scrypt, token_hash},
+    auth::{bearer_api_key, cookie_token, principal, run_scrypt, token_hash},
     body::{IntRange, NonBlank, NonEmpty, typed_body},
     client_ip,
     error::{ApiError, error, internal_error},
@@ -27,15 +27,15 @@ use utoipa::ToSchema;
 
 const SESSION_SECONDS: i64 = 30 * 24 * 60 * 60;
 
-fn json_response(body: Value) -> Response {
+pub(crate) fn json_response(body: Value) -> Response {
     Json(body).into_response()
 }
 
-fn fail(status: StatusCode, message: &'static str) -> Response {
+pub(crate) fn fail(status: StatusCode, message: &'static str) -> Response {
     error(status, message).into_response()
 }
 
-fn db_error(cause: impl std::fmt::Display, message: &'static str) -> ApiError {
+pub(crate) fn db_error(cause: impl std::fmt::Display, message: &'static str) -> ApiError {
     internal_error(cause, message)
 }
 
@@ -200,18 +200,26 @@ pub(crate) async fn registration_status(State(state): State<AppState>) -> Respon
     }
 }
 
+/// What a sign-in proved, and what must still be true when its session is
+/// stored.
+pub(crate) enum Proof<'a> {
+    /// The password matched this stored hash. Scrypt is slow, so a password
+    /// change can commit between the verification and the insert. The
+    /// insert thus has the hash as a condition: a login with the old
+    /// password gets no session after the change.
+    Password(&'a str),
+    /// The passkey with this ID signed the challenge. A delete of the
+    /// passkey that commits first stops the sign-in in the same way.
+    Passkey(i64),
+}
+
 /// Stores a session for a user and gives its cookie, or `None` when the
-/// user's stored hash is no longer `password_hash`.
-///
-/// `password_hash` is the hash that the caller verified. Scrypt is slow, so
-/// a password change can commit between the verification and this insert.
-/// The insert thus has the hash as a condition: a login with the old
-/// password gets no session after the change.
-async fn create_session(
+/// proof no longer holds (see `Proof`).
+pub(crate) async fn create_session(
     state: &AppState,
     headers: &HeaderMap,
     user_id: i32,
-    password_hash: &str,
+    proof: Proof<'_>,
     failure: &'static str,
 ) -> Result<Option<HeaderValue>, ApiError> {
     let token = random_hex(32).map_err(|cause| {
@@ -226,9 +234,8 @@ async fn create_session(
         )
         .map_err(|cause| db_error(cause, failure))?;
     let expires_at = platform::timestamp() + Duration::seconds(SESSION_SECONDS);
-    let stored = state
-        .database
-        .execute(
+    let stored = match proof {
+        Proof::Password(password_hash) => state.database.execute(
             "INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
              SELECT ?1, ?2, ?3, ?4
              WHERE EXISTS (SELECT 1 FROM users WHERE id = ?2 AND password_hash = ?5)",
@@ -239,8 +246,21 @@ async fn create_session(
                 platform::timestamp(),
                 password_hash
             ],
-        )
-        .map_err(|cause| db_error(cause, failure))?;
+        ),
+        Proof::Passkey(passkey_id) => state.database.execute(
+            "INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
+             SELECT ?1, ?2, ?3, ?4
+             WHERE EXISTS (SELECT 1 FROM passkeys WHERE id = ?5 AND user_id = ?2)",
+            &params![
+                token_hash(&token),
+                user_id,
+                expires_at,
+                platform::timestamp(),
+                passkey_id
+            ],
+        ),
+    }
+    .map_err(|cause| db_error(cause, failure))?;
     if stored != 1 {
         return Ok(None);
     }
@@ -292,7 +312,7 @@ async fn login_inner(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let body: LoginBody = typed_body(&parse_json_body(&body, "Failed to log in")?)?;
+    let body: LoginBody = typed_body(&parse_json_body(&body)?)?;
     let (username, password) = (body.username.into_string(), body.password.into_string());
     let keys = Keys {
         username: Some(&username),
@@ -330,7 +350,14 @@ async fn login_inner(
     // `None` also when the password changed after the verification: the
     // password of this request is then the old one.
     let cookie = if verify_password(&state, password, stored.clone()).await {
-        create_session(&state, &headers, id, &stored, "Failed to log in").await?
+        create_session(
+            &state,
+            &headers,
+            id,
+            Proof::Password(&stored),
+            "Failed to log in",
+        )
+        .await?
     } else {
         None
     };
@@ -374,7 +401,7 @@ async fn register_inner(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let body = parse_json_body(&body, "Failed to register")?;
+    let body = parse_json_body(&body)?;
     let (username, password) = registration(&body)?;
     if !registration_open(&state.database).map_err(|cause| db_error(cause, "Failed to register"))? {
         return Ok(fail(StatusCode::FORBIDDEN, "Registration is closed"));
@@ -428,8 +455,14 @@ async fn register_inner(
     };
     // `None` when the new user changed the password or was deleted before
     // this insert. The account exists, and the user can log in.
-    let Some(cookie) =
-        create_session(&state, &headers, id, &password_hash, "Failed to register").await?
+    let Some(cookie) = create_session(
+        &state,
+        &headers,
+        id,
+        Proof::Password(&password_hash),
+        "Failed to register",
+    )
+    .await?
     else {
         return Err(error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -538,7 +571,7 @@ async fn change_password_inner(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let body = parse_json_body(&body, "Failed to update password")?;
+    let body = parse_json_body(&body)?;
     let (current, new) = password_payload(&body)?;
     let Some((user_id, session_id)) = cookie_session(&state, &headers)
         .await
@@ -668,7 +701,7 @@ async fn change_username_inner(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let body = parse_json_body(&body, "Failed to update username")?;
+    let body = parse_json_body(&body)?;
     let (username, current) = username_payload(&body)?;
     let Some((user_id, _)) = cookie_session(&state, &headers)
         .await
@@ -742,7 +775,7 @@ async fn change_username_inner(
     ))
 }
 
-fn iso_timestamp(value: NaiveDateTime) -> String {
+pub(crate) fn iso_timestamp(value: NaiveDateTime) -> String {
     value.and_utc().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
@@ -799,7 +832,7 @@ async fn create_key_inner(
     else {
         return Ok(fail(StatusCode::UNAUTHORIZED, "Not authenticated"));
     };
-    let body = parse_json_body(&body, "Failed to create API key")?;
+    let body = parse_json_body(&body)?;
     let body = typed_body::<CreateApiKeyBody>(&body)?;
     let name = body.name.into_string();
     let name = name.as_str();
@@ -853,6 +886,34 @@ async fn create_key_inner(
     })))
 }
 
+/// Revokes the API key that signs the request, so that a native client can
+/// sign out without a cookie session. Only the bearer header selects the
+/// key: a key can end itself, and still cannot see or end another one. A
+/// read-only key can do this too, because it changes no book.
+pub(crate) async fn delete_current_key(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    const FAILURE: &str = "Failed to delete API key";
+    let key = match bearer_api_key(&state, &headers, FAILURE).await {
+        Ok(Some(key)) => key,
+        Ok(None) => return fail(StatusCode::UNAUTHORIZED, "Not authenticated"),
+        Err(response) => return response,
+    };
+    // No row when another request revoked the key after the check above. The
+    // key is gone, which is what the caller asked for.
+    match state
+        .database
+        .execute("DELETE FROM api_keys WHERE id = ?1", &params![key.key_id])
+    {
+        Ok(_) => {
+            state.revocations.notify();
+            json_response(json!({ "success": true }))
+        }
+        Err(cause) => db_error(cause, FAILURE).into_response(),
+    }
+}
+
 pub(crate) async fn delete_key(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -878,11 +939,9 @@ pub(crate) async fn delete_key(
     if digits_len == 0 {
         return fail(StatusCode::BAD_REQUEST, "Invalid key ID");
     }
+    // A number outside the int4 range names no key.
     let Ok(id) = parsed.parse::<i32>() else {
-        return fail(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Failed to delete API key",
-        );
+        return fail(StatusCode::NOT_FOUND, "API key not found");
     };
     match state.database.query_optional::<i32>(
         "DELETE FROM api_keys WHERE id = ?1 AND user_id = ?2 RETURNING id",

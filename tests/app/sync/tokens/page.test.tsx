@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import SyncTokensPage from "@/app/b/[bookId]/sync/tokens/page";
 import { BookChangesProvider } from "@/components/BookChangesProvider";
 import { FakeWebSocket } from "@/tests/helpers/web-socket";
+import { apiAccount } from "@/tests/helpers/api-fixtures";
 
 vi.mock("@/lib/navigation", async () =>
   (await import("@/tests/helpers/navigation")).mockNavigation({
@@ -20,21 +21,7 @@ vi.mock("@/components/BookRoleProvider", () => ({
   useBookRole: () => bookRoleValue,
 }));
 
-const accountsPayload = [
-  {
-    id: 1,
-    name: "Checking",
-    type: "asset",
-    subtype: "bank",
-    parentId: null,
-    isActive: true,
-    isInvestmentCash: false,
-    icon: null,
-    balance: 0,
-    hasTransactions: false,
-    children: [],
-  },
-];
+const accountsPayload = [apiAccount({ id: 1, name: "Checking", subtype: "bank" })];
 
 describe("SyncTokensPage", () => {
   afterEach(() => {

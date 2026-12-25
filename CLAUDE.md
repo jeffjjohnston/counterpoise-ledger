@@ -72,7 +72,7 @@ checks that the scripts alone do not enforce.
 
 ### Essential Commands
 ```bash
-cargo run --manifest-path rust-api/Cargo.toml -p counterpoise-rust-api  # The API server (127.0.0.1:4000). Every /api route runs here. It creates and migrates data/counterpoise.db on first start
+npm run dev:api           # The API server (127.0.0.1:4000), with the settings of .env.local (scripts/dev-api.sh; the shell wins). Every /api route runs here. It creates and migrates data/counterpoise.db on first start
 npm run dev               # Start the Vite dev server (http://localhost:3000); it sends /api to the Rust server
 npm run build             # Build the client into build/ (the Rust server serves it with COUNTERPOISE_STATIC_DIR)
 npm run lint              # Run ESLint
@@ -101,7 +101,7 @@ npm run db:list-books    # List the books and their IDs
 sqlite3 data/counterpoise.db  # Open the dev database. The app registers no SQL function, so the shell runs the same SQL: see guides/database-management.md
 
 # MCP (the Rust server; needs COUNTERPOISE_API_KEY)
-npm run mcp:dev          # Start the MCP server over stdio (cargo run ... -- mcp)
+npm run mcp:dev          # Start the MCP server over stdio (scripts/dev-api.sh mcp, with .env.local)
 npm run test:mcp:http    # Run the MCP tool suites over HTTP (needs the Rust server binary)
 npm run test:mcp:stdio   # Run the MCP tool suites over stdio
 
@@ -147,8 +147,8 @@ that contradict `tsconfig.json`, the incremental cache is stale: see
 A pipeline reports the exit status of its **last** command. `some-check | tail -5`
 therefore reports `tail`'s status, and `tail` almost always succeeds. The check
 can fail and the shell still says 0. Redirect to a file and read the file, or
-`set -o pipefail` for that one command. Two agents lost a cycle to this on the
-same day: see [guides/testing.md](guides/testing.md).
+`set -o pipefail` for that one command. See
+[guides/testing.md](guides/testing.md).
 
 ### Browser support
 

@@ -47,6 +47,31 @@ returns `commit`, because commits between releases share a version.
   version bump.
 - `npm run openapi:check` — fail when the file is stale. CI runs this in the
   Rust job, and `cargo test` checks it too.
+- `npm run openapi:types` — write `types/openapi.ts` from `openapi.json`
+  (`scripts/openapi-types.ts`, no npm package). Run it after
+  `openapi:generate` when a schema or an operation changes; the version alone
+  does not change the file. `tests/scripts/openapi-types.test.ts` fails when the
+  file is stale. The script supports only the JSON Schema keywords that the
+  document uses, and fails on any other keyword that would change a type:
+  give it a case when the document needs one.
+
+## Types and mocks in the client
+
+- A page or component that calls an operation of the document gives the call
+  the generated type: `apiGet<ResponseOf<"listPayees">>(...)` from
+  `@/types/openapi`. TypeScript then checks each field that the code reads,
+  and checks the value against any hand-written type that it goes into. Do
+  not cast an answer to a hand-written type.
+- `types/db.ts` holds the database rows as the tests and the SQL helpers read
+  them, with a `Date` for a timestamp. It is not an API type: the server
+  sends a timestamp as an ISO string. A client type of a response, such as
+  `AccountWithBalance` or `TransactionWithSplits` in `types/index.ts`, comes
+  from `types/openapi.ts`.
+- A DOM test that mocks a success response of an operation of the document
+  must send a body that matches its schema, with the strict check of rule 5.
+  `tests/setup-dom.ts` wraps the functions of `lib/api-client.ts` and fails
+  the test when a mocked body does not match. Build the body with
+  `tests/helpers/api-fixtures.ts`, which gives complete typed defaults.
 
 ## Rules
 
@@ -191,10 +216,25 @@ flow.
 ## Auth in the contract
 
 Data routes accept a cookie session or `Authorization: Bearer cpk_...`.
-Credential routes (password change, API key list, mint, and revoke) accept
-the cookie only, through `cookie_session()` in
-`rust-api/server/src/routes/auth.rs`. A device that holds one key must not be
-able to mint another.
+Credential routes (password change, API key list, mint, and revoke, and the
+passkey registration, list and delete) accept the cookie only, through
+`cookie_session()` in `rust-api/server/src/routes/auth.rs`. A device that
+holds one key must not be able to mint another, or add a way to sign in.
+
+**Sign-out of a native client.** `deleteCurrentApiKey`
+(`DELETE /api/auth/api-keys/current`) is the one credential route that takes
+a bearer key, and it takes nothing else: a cookie or an OAuth access token
+gets 401. It revokes the key in the `Authorization` header, whatever limits
+the key has. The user's other keys and sessions stay, and an open book socket
+of the key closes. A client reads the answer in this way:
+
+| Answer | Meaning | What the client does |
+| --- | --- | --- |
+| 200 | The key is revoked. | Clear the local state. |
+| 401 | The key is not live: it was revoked before, or it expired. | Clear the local state. |
+| 429, 5xx, or no answer | The key can still be live. | Send it again, or tell the person that the key stays in the list at `/settings#api-keys` until they revoke it there. |
+
+A second request after a lost answer gets 401, so it is safe to send again.
 
 A key can carry limits (`CreateApiKeyBody`): `bookIds` (the books it may
 reach), `readOnly`, and `expiresInDays`. Give a native app a key with the
@@ -224,6 +264,65 @@ the client uses. It does not limit what a key can reach.
 A native client must not send `Origin` or `Sec-Fetch-Site`. The server's
 cross-origin check (`rust-api/server/src/security.rs`) rejects a write whose
 `Origin` host differs from `Host`.
+
+### Passkey sign-in
+
+A passkey (WebAuthn) takes the place of the password step for the iOS app.
+After a passkey sign-in the app has the same cookie session as after
+`login`, and mints its API key as before. The routes are
+`rust-api/server/src/routes/passkeys.rs`, with the `webauthn-rs` crate.
+
+| Operation | Route | Credential |
+| --- | --- | --- |
+| `startPasskeyRegistration` | `POST /api/auth/passkeys/registration/options` | Cookie |
+| `registerPasskey` | `POST /api/auth/passkeys/registration` | Cookie |
+| `listPasskeys` | `GET /api/auth/passkeys` | Cookie |
+| `deletePasskey` | `DELETE /api/auth/passkeys/{id}` | Cookie |
+| `startPasskeySignIn` | `POST /api/auth/passkeys/login/options` | None |
+| `signInWithPasskey` | `POST /api/auth/passkeys/login` | None |
+
+- **Turn it on** with `COUNTERPOISE_PASSKEY_RP_ID`, the relying party ID: a
+  bare domain, such as `books.example.com`. The expected origin is
+  `https://<rp-id>`. It need not be the server's host. Without the setting,
+  each route answers `404` (`{"error": "Passkeys are off"}`), so a client
+  that gets `404` from `startPasskeySignIn` shows no passkey button. A value
+  that is not a domain stops the start, on both targets.
+- **The domain** must serve `/.well-known/apple-app-site-association` with
+  the app under `webcredentials`, and the app must have the
+  `webcredentials:<rp-id>` Associated Domain. When the RP ID is the server's
+  own host, `APPLE_APP_IDS` (below) gives that file.
+- **Bodies are the standard WebAuthn JSON**, with base64url fields and no
+  padding: the options go to `ASAuthorizationPlatformPublicKeyCredentialProvider`
+  (or `navigator.credentials`) as they are, and the credential or assertion
+  comes back as the platform gives it. The server finds the ceremony by the
+  challenge in `clientDataJSON`, so the finish request needs no other field.
+  A challenge is good for 5 minutes and is used once.
+- **Registration** needs a resident key and user verification: sign-in is
+  discoverable (`allowCredentials` is empty). The options exclude the user's
+  passkeys, and all the passkeys of a user share one user handle.
+  `startPasskeyRegistration` takes an optional `name` (1 to 100 characters;
+  default `Passkey`). A credential ID that is registered already gets `409`.
+- **Sign-in** counts each failure in the `Login` rate-limit scope against the
+  client address; a lock is `429` with `Retry-After`. At most 10 sign-in
+  challenges from one client, and 1000 in all, wait at one time; past that,
+  `startPasskeySignIn` answers `429` with `Retry-After: 300`. Each failure is
+  `401` `Passkey sign-in failed`, whatever the cause. The server stores the
+  sign counter after each use, and refuses one that does not go up. It
+  stores the use only over the credential that it checked, so two sign-ins
+  at the same time with one passkey cannot both pass on the old counter: the
+  second gets `401`.
+- **A deleted passkey** signs in no more. The sessions that it started stay,
+  and so does the device's API key. For a lost device, change the password
+  (this ends the other sessions), then revoke the API key.
+- **The web client** lists the passkeys at `/settings#passkeys`, each with a
+  delete button (`components/account/PasskeyManager.tsx`). It hides the
+  section when `listPasskeys` answers `404`. It has no passkey sign-in and no
+  registration.
+- **On the Worker**, `webauthn-rs-core` 0.6.3 trapped at registration
+  (`SystemTime::now()` on wasm32). The workspace builds a patched copy,
+  `rust-api/vendor/webauthn-rs-core` (see its `VENDORED.md`), until a release
+  has the fix. The passkey HTTP suite runs on both servers, so
+  `npm run test:http:worker` fails if the trap comes back.
 
 ### Signing in through Cloudflare Access
 

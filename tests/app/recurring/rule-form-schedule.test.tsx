@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { apiAccount, apiTransactionPage } from "@/tests/helpers/api-fixtures";
 import RecurringRuleDetailPage from "@/app/b/[bookId]/recurring/[id]/page";
 
 vi.mock("@/lib/navigation", async () =>
@@ -19,26 +20,8 @@ vi.mock("@/components/ui/Modal", () => ({
 }));
 
 const accountPayload = [
-  {
-    id: 1,
-    name: "Rewards Credit Card",
-    type: "liability",
-    subtype: "credit_card",
-    parentId: null,
-    isActive: true,
-    isInvestmentCash: false,
-    icon: null,
-  },
-  {
-    id: 2,
-    name: "Subscription Fees",
-    type: "expense",
-    subtype: "other",
-    parentId: null,
-    isActive: true,
-    isInvestmentCash: false,
-    icon: null,
-  },
+  apiAccount({ id: 1, name: "Rewards Credit Card", type: "liability", subtype: "credit_card" }),
+  apiAccount({ id: 2, name: "Subscription Fees", type: "expense", subtype: "other" }),
 ];
 
 // Weekly, every 4 weeks, with no explicit days of week — the shape whose
@@ -89,7 +72,7 @@ function mockFetch() {
     if (url.startsWith("/api/b/1/transactions")) {
       return {
         ok: true,
-        json: async () => ({ transactions: [], totalCount: 0 }),
+        json: async () => apiTransactionPage(),
       } as Response;
     }
     return { ok: true, json: async () => [] } as Response;

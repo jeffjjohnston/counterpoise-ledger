@@ -66,7 +66,7 @@ function PayeeSpendingBars({ bookId, payeeId, refreshKey }: { bookId: string; pa
   // A failed refresh keeps the bars that the chart shows.
   if (failed && loaded === null) return <p className="text-sm text-fg-danger">Could not load spending by month.</p>;
   if (loaded === null) {
-    return <ChartPlaceholder testId="payee-spending-placeholder" height={height} />;
+    return <ChartPlaceholder testId="payee-spending-placeholder" label="Loading spending" height={height} />;
   }
   if (!data) return <p className="text-sm text-fg-tertiary">No income or expense in the last 12 months.</p>;
   return (

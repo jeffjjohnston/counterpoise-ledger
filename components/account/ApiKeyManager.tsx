@@ -14,6 +14,7 @@ import {
   type CredentialLimits,
   type LimitBook,
 } from "@/components/account/CredentialLimitsFields";
+import type { ResponseOf } from "@/types/openapi";
 
 type ApiKey = {
   id: number;
@@ -49,7 +50,7 @@ export function ApiKeyManager() {
 
   const fetchKeys = useCallback(async () => {
     try {
-      const data = await apiGet<ApiKey[]>("/api/auth/api-keys");
+      const data = await apiGet<ResponseOf<"listApiKeys">>("/api/auth/api-keys");
       setKeys(data);
     } catch (err) {
       showError(toMessage(err, "Failed to load API keys"));
@@ -63,7 +64,7 @@ export function ApiKeyManager() {
     // try/finally; it cannot reject.
     void fetchKeys();
     // The books to limit a key to. Without them the form offers all books.
-    apiGet<LimitBook[]>("/api/books")
+    apiGet<ResponseOf<"listBooks">>("/api/books")
       .then((data) => setBooks(data.map(({ id, name }) => ({ id, name }))))
       .catch(() => setBooks([]));
   }, [fetchKeys]);
@@ -84,7 +85,7 @@ export function ApiKeyManager() {
 
     setIsCreating(true);
     try {
-      const data = await apiPost<{ key: string }>("/api/auth/api-keys", {
+      const data = await apiPost<ResponseOf<"createApiKey">>("/api/auth/api-keys", {
         name: newKeyName.trim(),
         bookIds: limits.bookIds,
         readOnly: limits.readOnly,

@@ -254,7 +254,6 @@ export function TransactionFilters({
                 type="checkbox"
                 checked={showUpcoming}
                 onChange={(event) => onShowUpcomingChange(event.target.checked)}
-                className="rounded text-purple-600 focus:ring-purple-500"
               />
               Show upcoming recurring transactions
             </label>

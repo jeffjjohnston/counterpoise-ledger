@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReconciliationModal } from "@/components/sync/ReconciliationModal";
 import { KeyboardShortcutProvider } from "@/components/KeyboardShortcutProvider";
+import { ToastProvider } from "@/components/ui/ToastProvider";
+import { apiAccount, apiSplit, apiTransaction } from "@/tests/helpers/api-fixtures";
 import type {
   AssignedSyncAccount,
   SyncMatchCandidate,
@@ -254,34 +256,8 @@ describe("ReconciliationModal", () => {
         return {
           ok: true,
           json: async () => [
-            {
-              id: 1,
-              name: "Checking",
-              type: "asset",
-              subtype: "bank",
-              parentId: null,
-              isActive: true,
-              isFavorite: false,
-              isInvestmentCash: false,
-              icon: null,
-              balance: 0,
-              hasTransactions: false,
-              children: [],
-            },
-            {
-              id: 2,
-              name: "Groceries",
-              type: "expense",
-              subtype: null,
-              parentId: null,
-              isActive: true,
-              isFavorite: false,
-              isInvestmentCash: false,
-              icon: null,
-              balance: 0,
-              hasTransactions: false,
-              children: [],
-            },
+            apiAccount({ id: 1, name: "Checking", subtype: "bank" }),
+            apiAccount({ id: 2, name: "Groceries", type: "expense" }),
           ],
         } as Response;
       }
@@ -924,6 +900,108 @@ describe("ReconciliationModal", () => {
     expect(queueGets).toBe(2);
   });
 
+  // One failed decision or "Load more" must not take the queue away: the
+  // user would have to close the modal and open it again to go on.
+  describe("a failure after the queue has loaded", () => {
+    const queueResponse = (items: SyncReconciliationItem[], offset: number, hasMore: boolean) =>
+      ({
+        ok: true,
+        json: async () => ({ items, totalCount: 3, offset, limit: 25, hasMore }),
+      }) as Response;
+    const failure = (status: number, message: string) =>
+      ({ ok: false, status, json: async () => ({ error: message }) }) as Response;
+
+    function stub(onPost: (body: { reconciliationId: number }) => Response, onMore?: () => Response) {
+      const queueUrls: string[] = [];
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "/api/b/1/accounts?includeInactive=true") {
+          return { ok: true, json: async () => [] } as Response;
+        }
+        if (url.startsWith("/api/b/1/sync/reconcile?") && (!init || init.method === "GET")) {
+          queueUrls.push(url);
+          if (url.includes("offset=0")) {
+            return queueResponse([makeItem({ id: 1, name: "FIRST" }), makeItem({ id: 2, name: "SECOND" })], 0, !!onMore);
+          }
+          return onMore!();
+        }
+        if (url === "/api/b/1/sync/accounts/11/reconcile" && init?.method === "POST") {
+          return onPost(JSON.parse(String(init.body)));
+        }
+        throw new Error(`Unexpected fetch url: ${url}`);
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      return { fetchMock, queueUrls };
+    }
+
+    function renderModal() {
+      return render(
+        <ToastProvider>
+          <ReconciliationModal isOpen links={[baseRow]} initialLinkId={11} onClose={vi.fn()} />
+        </ToastProvider>
+      );
+    }
+
+    const ignore = () =>
+      fireEvent.click(within(screen.getByTestId("resolve-footer")).getByRole("button", { name: "Ignore" }));
+
+    it("keeps the queue when a decision fails, and another row can still be resolved", async () => {
+      const { fetchMock } = stub((body) =>
+        body.reconciliationId === 1
+          ? failure(500, "Database is busy")
+          : ({ ok: true, json: async () => ({ ...makeItem({ id: 2 }), resolutionStatus: "ignored" }) } as Response)
+      );
+      renderModal();
+      await screen.findByTestId("queue-item-1");
+      await flushEffects();
+
+      ignore();
+
+      expect(await screen.findByText("Database is busy")).toBeInTheDocument();
+      expect(screen.getByTestId("queue-item-1")).toBeInTheDocument();
+      expect(screen.getByTestId("queue-item-2")).toBeInTheDocument();
+      // The error screen of a failed first load, with its Close button, is not shown.
+      expect(screen.queryByRole("button", { name: "Close" })).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId("queue-item-2"));
+      await flushEffects();
+      ignore();
+
+      await waitFor(() => expect(screen.queryByTestId("queue-item-2")).not.toBeInTheDocument());
+      expect(screen.getByTestId("queue-item-1")).toBeInTheDocument();
+      expect(reconcilePosts(fetchMock).map((post) => post.reconciliationId)).toEqual([1, 2]);
+    });
+
+    it("loads the queue again when the server says the row was resolved elsewhere", async () => {
+      const { queueUrls } = stub(() => failure(400, "This bank transaction is already resolved — unlink it first"));
+      renderModal();
+      await screen.findByTestId("queue-item-1");
+      await flushEffects();
+
+      ignore();
+
+      expect(await screen.findByText("This bank transaction is already resolved — unlink it first")).toBeInTheDocument();
+      await waitFor(() => expect(queueUrls).toHaveLength(2));
+      expect(await screen.findByTestId("queue-item-1")).toBeInTheDocument();
+    });
+
+    it("keeps the loaded rows when Load more fails", async () => {
+      stub(
+        () => failure(500, "unused"),
+        () => failure(500, "Queue is not available")
+      );
+      renderModal();
+      await screen.findByTestId("queue-item-1");
+
+      fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+
+      expect(await screen.findByText("Queue is not available")).toBeInTheDocument();
+      expect(screen.getByTestId("queue-item-1")).toBeInTheDocument();
+      expect(screen.getByTestId("queue-item-2")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Load more" })).toBeEnabled();
+    });
+  });
+
   // A row the bank changed can still be linked to a transaction. Create then
   // adds a second transaction, so Keep local is the main action and Create
   // asks first.
@@ -938,17 +1016,16 @@ describe("ReconciliationModal", () => {
       candidates: [],
     });
     const transactions = {
-      701: {
+      701: apiTransaction({
         id: 701,
         date: "2026-02-08",
         description: "D J*WSJ",
         payee: { id: 4, name: "Wall Street Journal" },
         splits: [
-          { id: 1, transactionId: 701, accountId: 1, amount: -880, account: { id: 1, name: "Checking" } },
-          { id: 2, transactionId: 701, accountId: 2, amount: 880, account: { id: 2, name: "News" } },
+          apiSplit({ id: 1, transactionId: 701, accountId: 1, amount: -880, account: { name: "Checking" } }),
+          apiSplit({ id: 2, transactionId: 701, accountId: 2, amount: 880, account: { name: "News", type: "expense" } }),
         ],
-        investmentSplits: [],
-      },
+      }),
     };
 
     it("shows the linked transaction and makes Keep local the main action", async () => {
@@ -1639,22 +1716,8 @@ describe("ReconciliationModal", () => {
           if (url === "/api/b/1/accounts?includeInactive=true")
             return new Response(
               JSON.stringify([
-                {
-                  id: 2,
-                  name: "Food:Dining",
-                  type: "expense",
-                  isActive: true,
-                  balance: 0,
-                  children: [],
-                },
-                {
-                  id: 3,
-                  name: "Food:Coffee",
-                  type: "expense",
-                  isActive: true,
-                  balance: 0,
-                  children: [],
-                },
+                apiAccount({ id: 2, name: "Food:Dining", type: "expense" }),
+                apiAccount({ id: 3, name: "Food:Coffee", type: "expense" }),
               ]),
             );
           if (url.startsWith("/api/b/1/sync/reconcile?"))

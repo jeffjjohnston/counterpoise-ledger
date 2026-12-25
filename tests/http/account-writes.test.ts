@@ -3,7 +3,7 @@ import {
   addBookMember, createAccount, createBook, createInvestmentSplit, createSecurity, createTransactionWithSplits,
   createUser, resetTestDatabase, setupTestDatabase,
 } from "../helpers/db-utils";
-import { row, rows } from "../helpers/sql";
+import { count, row, rows } from "../helpers/sql";
 import type { Account } from "../../types/db";
 import { onWorker, sessionHttpClient, startHttpTestServer } from "../helpers/http-parity";
 import { contract, type Contract } from "../helpers/contract";
@@ -123,13 +123,16 @@ describe("account write HTTP parity", () => {
       [{ name: "A", type: "asset", parentId: 0 }, 400, "parentId: must be a positive integer"],
       [{ name: "A", type: "asset", icon: 5 }, 400, "icon: must be a string or null"],
       [{ name: "A", type: "asset", icon: "🚗🚙" }, 400, "icon: must be a single character"],
+      [{ name: "A", type: "asset", owner: 5 }, 400, "owner: must be a string or null"],
+      [{ name: "A", type: "asset", owner: "x".repeat(41) }, 400, "owner: must be at most 40 characters"],
       [{ name: "A", type: "asset", parentId: foreign.id }, 400, "Invalid parentId"],
       [{ name: "A", type: "asset", parentId: 3_000_000_000 }, 500, "Failed to create account"],
       [{ name: "Taken", type: "asset" }, 500, "Failed to create account"],
     ] as const) {
       await expectError("/api/b/1/accounts", json("POST", body), status, error);
     }
-    await expectError("/api/b/1/accounts", { method: "POST", body: "{" }, 500, "Failed to create account");
+    await expectError("/api/b/1/accounts", { method: "POST", body: "{" }, 400, "Invalid JSON body");
+    await expectError("/api/b/1/accounts", { method: "POST" }, 400, "Invalid JSON body");
     expect(await rows("SELECT * FROM accounts WHERE book_id = $1", [1])).toHaveLength(1);
   });
 
@@ -151,6 +154,43 @@ describe("account write HTTP parity", () => {
     expect(Date.parse(body.updatedAt)).toBeGreaterThan(account.updatedAt.getTime());
     expect(body.createdAt).toBe(account.createdAt.toISOString());
     await expectAccountsHint();
+  });
+
+  it("stores the owner label: trimmed, kept when not sent, cleared by null or blank text", async () => {
+    const created = await client.request("/api/b/1/accounts", json("POST", {
+      name: "Rollover IRA", type: "asset", subtype: "investment", owner: "  Sarah ",
+    }));
+    expect(created.status).toBe(200);
+    const body = await created.json();
+    expectShape(accountNodeSchema, body);
+    expect(body.owner).toBe("Sarah");
+    // The paired cash sub-account has no owner of its own: it shows its parent's.
+    expect(await rows("SELECT name, owner FROM accounts WHERE parent_id = $1", [body.id]))
+      .toEqual([{ name: "Rollover IRA Cash", owner: null }]);
+
+    const put = async (update: Record<string, unknown>) => {
+      const response = await client.request(`/api/b/1/accounts/${body.id}`, json("PUT", update));
+      expect(response.status).toBe(200);
+      const updated = await response.json();
+      expectShape(accountWithChildrenSchema, updated);
+      return updated.owner;
+    };
+    const changes = () =>
+      count("transaction_changes", "kind = 'account' AND transaction_id = $1", [body.id]);
+
+    const before = await changes();
+    expect(await put({ owner: "Joint" })).toBe("Joint");
+    // An owner change goes in the change log, so a native client sees it.
+    expect(await changes()).toBe(before + 1);
+    expect(await put({ name: "Rollover IRA (old)" })).toBe("Joint");
+    expect(await put({ owner: "   " })).toBeNull();
+    expect(await put({ owner: "Michael" })).toBe("Michael");
+    expect(await put({ owner: null })).toBeNull();
+
+    await put({ owner: "Michael" });
+    const list = await client.request("/api/b/1/accounts");
+    const accounts = await list.json();
+    expect(accounts.find((account: { id: number }) => account.id === body.id).owner).toBe("Michael");
   });
 
   it("keeps the investment cash sub-account in step on rename and deactivation", async () => {
@@ -202,6 +242,7 @@ describe("account write HTTP parity", () => {
       [{ isActive: "yes" }, 400, "isActive: invalid type: string \"yes\", expected a boolean"],
       [{ isFavorite: 1 }, 400, "isFavorite: invalid type: number, expected a boolean"],
       [{ icon: [] }, 400, "icon: must be a string or null"],
+      [{ owner: false }, 400, "owner: must be a string or null"],
       [{ icon: "🚗🚙" }, 400, "icon: must be a single character"],
       [{ parentId: foreign.id }, 400, "Invalid parentId"],
       [{ parentId: 3_000_000_000 }, 500, "Failed to update account"],
@@ -209,11 +250,17 @@ describe("account write HTTP parity", () => {
     ] as const) {
       await expectError(path, json("PUT", body), status, error);
     }
-    await expectError(path, { method: "PUT", body: "not json" }, 500, "Failed to update account");
+    await expectError(path, { method: "PUT", body: "not json" }, 400, "Invalid JSON body");
+    await expectError(path, { method: "PUT" }, 400, "Invalid JSON body");
     await expectError("/api/b/1/accounts/999999", json("PUT", { name: "X" }), 404, "Account not found");
     await expectError(`/api/b/1/accounts/${foreign.id}`, json("PUT", { name: "X" }), 404, "Account not found");
-    await expectError("/api/b/1/accounts/abc", json("PUT", { name: "X" }), 500, "Failed to update account");
-    await expectError("/api/b/1/accounts/abc", json("PUT", { name: 5 }), 400, "name: invalid type: number, expected a string");
+    await expectError("/api/b/1/accounts/abc", json("PUT", { name: "X" }), 400, "Invalid account id");
+    // The ID is read before the body; the row is looked up after it.
+    await expectError("/api/b/1/accounts/abc", { method: "PUT" }, 400, "Invalid account id");
+    await expectError("/api/b/1/accounts/99999999999", { method: "PUT" }, 404, "Account not found");
+    await expectError("/api/b/1/accounts/999999", { method: "PUT" }, 400, "Invalid JSON body");
+    await expectError("/api/b/1/accounts/999999", json("PUT", { name: "X" }), 404, "Account not found");
+    await expectError("/api/b/1/accounts/abc", json("PUT", { name: 5 }), 400, "Invalid account id");
     const unchanged = await row<Account>("SELECT * FROM accounts WHERE id = $1", [account.id]);
     expect(unchanged).toMatchObject({ name: "Checking", parentId: null });
   });
@@ -249,8 +296,8 @@ describe("account write HTTP parity", () => {
     await createAccount({ name: "Sub", type: "asset", parentId: parentOnly.id });
     await expectError(`/api/b/1/accounts/${parentOnly.id}`, { method: "DELETE" }, 400, "Cannot delete account with sub-accounts");
     await expectError(`/api/b/1/accounts/${foreign.id}`, { method: "DELETE" }, 404, "Account not found");
-    await expectError("/api/b/1/accounts/abc", { method: "DELETE" }, 500, "Failed to delete account");
-    await expectError("/api/b/1/accounts/3000000000", { method: "DELETE" }, 500, "Failed to delete account");
+    await expectError("/api/b/1/accounts/abc", { method: "DELETE" }, 400, "Invalid account id");
+    await expectError("/api/b/1/accounts/3000000000", { method: "DELETE" }, 404, "Account not found");
     await quiet();
 
     const response = await client.request(`/api/b/1/accounts/${unused.id}`, { method: "DELETE" });
@@ -273,15 +320,16 @@ describe("account write HTTP parity", () => {
     expect(read.status).toBe(200);
     expect((await read.json()).id).toBe(account.id);
     expect((await client.request(`/api/b/1/accounts/${bom}`)).status).toBe(200);
-    await expectError(`/api/b/1/accounts/${nel}`, {}, 500, "Failed to fetch account");
+    await expectError(`/api/b/1/accounts/${nel}`, {}, 400, "Invalid account id");
+    await expectError("/api/b/1/accounts/99999999999", {}, 404, "Account not found");
 
     const renamed = await client.request(`/api/b/1/accounts/${hex}`, json("PUT", { name: "Hex" }));
     expect(renamed.status).toBe(200);
     expect((await renamed.json()).name).toBe("Hex");
     expect((await client.request(`/api/b/1/accounts/${bom}`, json("PUT", { name: "Bom" }))).status).toBe(200);
-    await expectError(`/api/b/1/accounts/${nel}`, json("PUT", { name: "Nel" }), 500, "Failed to update account");
-    await expectError("/api/b/1/accounts/0x", json("PUT", { name: "Nel" }), 500, "Failed to update account");
-    await expectError(`/api/b/1/accounts/${nel}`, { method: "DELETE" }, 500, "Failed to delete account");
+    await expectError(`/api/b/1/accounts/${nel}`, json("PUT", { name: "Nel" }), 400, "Invalid account id");
+    await expectError("/api/b/1/accounts/0x", json("PUT", { name: "Nel" }), 400, "Invalid account id");
+    await expectError(`/api/b/1/accounts/${nel}`, { method: "DELETE" }, 400, "Invalid account id");
     const stored = await row<Account>("SELECT * FROM accounts WHERE id = $1", [account.id]);
     expect(stored.name).toBe("Bom");
 

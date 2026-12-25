@@ -7,6 +7,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { TransactionForm } from "@/components/transactions/TransactionForm";
 import { ToastProvider } from "@/components/ui/ToastProvider";
 import type { AccountWithBalance, TransactionWithSplits } from "@/types";
+import { apiInvestmentSplit } from "@/tests/helpers/api-fixtures";
 
 vi.mock("@/lib/navigation", async () =>
   (await import("@/tests/helpers/navigation")).mockNavigation({
@@ -31,8 +32,8 @@ const account = (
   isInvestmentCash: false,
   icon: null,
   isFavorite: false,
-  createdAt: new Date(),
-  updatedAt: new Date(),
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
   balance: 0,
   hasTransactions: true,
   ...overrides,
@@ -54,7 +55,8 @@ const investmentSplit = (
   sharesMicros: number,
   priceMicros: number,
   feesCents = 0
-) => ({
+) =>
+  apiInvestmentSplit({
   id,
   bookId: 1,
   transactionId: 9,
@@ -85,8 +87,8 @@ const reinvested: TransactionWithSplits = {
   recurringRuleId: null,
   createdBy: null,
   updatedBy: null,
-  createdAt: new Date(),
-  updatedAt: new Date(),
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
   payee: null,
   splits: [
     { id: 1, bookId: 1, transactionId: 9, accountId: 1, amount: 10100, account: brokerage },

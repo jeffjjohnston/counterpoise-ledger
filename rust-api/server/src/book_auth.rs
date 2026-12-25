@@ -52,7 +52,7 @@ use crate::{
     auth::session_user,
     error::{ApiError, error, internal_error},
     state::AppState,
-    validation::{database_integer, parse_int_prefix},
+    validation::{parse_int_prefix, path_row_id},
 };
 use axum::http::{HeaderMap, StatusCode};
 use ledger_db::{
@@ -165,12 +165,11 @@ pub(crate) fn denial(role: Option<BookRole>, level: AccessLevel) -> ApiError {
     }
 }
 
-/// `parseInt(raw, 10)` with the NaN check of `authenticateBookRequest`. A
-/// value outside the int4 range passes this check. The caller converts it
-/// with `database_integer`, because in Node PostgreSQL rejects it and the
-/// route returns its 500 message.
-pub(crate) fn parse_book_id(raw: &str) -> Result<i64, ApiError> {
-    parse_int_prefix(raw).ok_or_else(|| error(StatusCode::BAD_REQUEST, "Invalid book ID"))
+/// The book ID of the path, read with `parseInt(raw, 10)`: 400 when it is
+/// not a number, and 404 `Book not found` when it is outside the int4 range
+/// of the ID column, as for a book that does not exist.
+pub(crate) fn parse_book_id(raw: &str) -> Result<i32, ApiError> {
+    path_row_id(parse_int_prefix(raw), "Invalid book ID", "Book not found")
 }
 
 pub(crate) async fn authenticate_book(
@@ -181,7 +180,7 @@ pub(crate) async fn authenticate_book(
     failure_message: &'static str,
 ) -> Result<AuthenticatedBook, ApiError> {
     let user_id = session_user(state, headers, failure_message).await?;
-    let book_id = database_integer(parse_book_id(raw_book_id)?, failure_message)?;
+    let book_id = parse_book_id(raw_book_id)?;
     let book =
         authenticate_book_membership(state, user_id, book_id, level, failure_message).await?;
     check_credential_limits(state, headers, book_id, level, failure_message).await?;

@@ -120,5 +120,12 @@
   { "method": "PUT", "path": "/api/auth/username", "handler": "auth.username" },
   { "method": "GET", "path": "/api/auth/api-keys", "handler": "auth.keys" },
   { "method": "POST", "path": "/api/auth/api-keys", "handler": "auth.create" },
-  { "method": "DELETE", "path": "/api/auth/api-keys/[id]", "handler": "auth.delete" }
+  { "method": "DELETE", "path": "/api/auth/api-keys/current", "handler": "auth.deletecurrent" },
+  { "method": "DELETE", "path": "/api/auth/api-keys/[id]", "handler": "auth.delete" },
+  { "method": "POST", "path": "/api/auth/passkeys/registration/options", "handler": "passkeys.createoptions" },
+  { "method": "POST", "path": "/api/auth/passkeys/registration", "handler": "passkeys.create" },
+  { "method": "GET", "path": "/api/auth/passkeys", "handler": "passkeys.list" },
+  { "method": "DELETE", "path": "/api/auth/passkeys/[id]", "handler": "passkeys.delete" },
+  { "method": "POST", "path": "/api/auth/passkeys/login/options", "handler": "passkeys.loginoptions" },
+  { "method": "POST", "path": "/api/auth/passkeys/login", "handler": "passkeys.login" }
 ]

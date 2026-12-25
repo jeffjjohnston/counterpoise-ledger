@@ -45,6 +45,7 @@ The code is in `rust-api/server/src/issue_sync/`. The column is
 | --- | --- |
 | `ISSUE_SYNC_GITHUB_REPO` | `owner/name` of a **private** repo |
 | `ISSUE_SYNC_GITHUB_TOKEN` | A fine-grained personal access token: this one repo, Issues read and write |
+| `HEARTBEAT_URL` | Optional. A check URL at an outside monitor, pinged after each successful run: see [The heartbeat](#the-heartbeat) |
 
 Without both, the job does nothing and the status page shows "not
 configured". An install that does not use GitHub needs no action.
@@ -299,23 +300,66 @@ finding, the protected paths and CI still apply.
 
 The status page shows a failed job only to someone who opens it. So each
 issue-sync run, after the reports, also reads the job status
-(`system::evaluate_now()`) and keeps one issue per job that is `failed` or
-`stale` (`rust-api/server/src/issue_sync/alerts.rs`):
+(`system::evaluate_now()`) and keeps one issue per job that is `failed`,
+`stale` or `unverified` (`rust-api/server/src/issue_sync/alerts.rs`).
+`unverified` is a backup run that wrote its copy but whose copy failed
+`PRAGMA integrity_check`, or whose daily dump failed: the run succeeds, and
+the record says `verified: false` with the cause in `detail`
+(`backup_report` in `rust-api/server/src/scheduler/mod.rs`).
 
 - A job that needs an alert and has no open one gets an issue with the label
   `job-alert`, the title `Job alert: <label> is <state>`, the job's detail
   and its last success. GitHub emails the owner about it.
 - When the job is `ok` again, the run comments on the issue and closes it,
-  which GitHub also emails.
+  which GitHub also emails. A job that moves between `failed`, `stale` and
+  `unverified` keeps its one issue, with the title of the state that opened
+  it.
 - The marker `<!-- counterpoise-job-alert:<job> -->` on the last line of the
   body finds the issue again, so a run posts no second issue for one job.
 - A job that is `missing` (a new job before its first run), `unknown` or
   `not_configured` gets no alert, and keeps an open one open until it is
-  `ok`. The issue-sync job gets none: it is what would post it.
+  `ok`. The issue-sync job gets none: it is what would post it. The
+  [heartbeat](#the-heartbeat) watches it from outside instead.
 - The label must exist in the repo, as `from-app` must: the run checks it
   before the first alert and fails without it. The issue-fix workflow does
   not act on `job-alert` issues: it starts only on `from-app`.
 - The run's result counts `alertsOpened` and `alertsClosed`.
+
+## The heartbeat
+
+The job alerts have a blind spot: the issue-sync job posts them, and it runs
+in the same scheduler as the jobs it watches. When the scheduler stops (the
+server crash-loops, `COUNTERPOISE_SCHEDULER` is off, or the Durable Object's
+alarm keeps failing) or the GitHub token expires, no alert goes out. Backups,
+the ledger audit and bank sync can then stop for days, and only the status
+indicator in the open web app shows it.
+
+`HEARTBEAT_URL` closes it from outside. Each issue-sync run that succeeds,
+with both GitHub settings present, sends a GET to that URL
+(`rust-api/server/src/scheduler/heartbeat.rs`). Point it at a check of an
+outside monitor that alerts when no ping arrives, such as a Healthchecks.io
+check (`https://hc-ping.com/<uuid>`). A successful run proves that the
+scheduler runs, that the token works, and so that every other job's alert
+would go out. Only the issue-sync job pings: a backup that still runs while
+issue sync fails must not keep the check quiet.
+
+- The job runs hourly at :30. Give the check a period of 1 hour and a grace
+  of 1 to 2 hours, so that one slow or failed run does not alert.
+- A ping that fails is logged and never fails the job. The next run pings
+  again.
+- The URL is a secret: anyone who has it can ping the check and hide an
+  outage. On the Worker set it with `scripts/wrangler.sh secret put
+  HEARTBEAT_URL`; on the Docker target put it in `.env.production.local`.
+  The log never prints it.
+- A manual `/api/cron/issue-sync` run does not ping: the check watches the
+  scheduler.
+- Without issue sync there are no job alerts, and the heartbeat sends
+  nothing.
+
+To check it, set the URL and look for a ping in the monitor's log after the
+next :30. On staging, set
+`COUNTERPOISE_SCHEDULER=off` and confirm that the monitor alerts once the
+period and grace have passed.
 
 ## Check it end to end
 

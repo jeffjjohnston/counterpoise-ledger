@@ -653,7 +653,7 @@ export function RecurringForm({
                     id="businessDaysOnly"
                     checked={businessDaysOnly}
                     onChange={(e) => setBusinessDaysOnly(e.target.checked)}
-                    className="h-4 w-4 text-fg-accent focus:ring-fg-accent border-border rounded"
+                    className="h-4 w-4"
                   />
                   <span>Business days only</span>
                 </label>

@@ -7,8 +7,7 @@ import { useToast } from "@/components/ui/ToastProvider";
 import { useBookRole, type BookSummary } from "@/components/BookRoleProvider";
 import { UpcomingDaysSettings } from "@/components/settings/UpcomingDaysSettings";
 import { apiPut, toMessage } from "@/lib/api-client";
-
-type SavedBook = Pick<BookSummary, "id" | "name" | "upcomingDays">;
+import type { ResponseOf } from "@/types/openapi";
 
 /**
  * The book's name and its upcoming recurring days. Only the owner can change
@@ -40,7 +39,7 @@ export function BookGeneralSettings({ book }: { book: BookSummary }) {
     if (!next || next === book.name || saving) return;
     setSaving(true);
     try {
-      const saved = await apiPut<SavedBook>(`/api/books/${book.id}`, { name: next });
+      const saved = await apiPut<ResponseOf<"updateBook">>(`/api/books/${book.id}`, { name: next });
       applyBook(saved);
       refresh();
       setDraft(null);

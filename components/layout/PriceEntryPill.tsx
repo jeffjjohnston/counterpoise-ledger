@@ -5,12 +5,13 @@ import { cn } from "@/lib/utils";
 import { parsePriceMicros } from "@/lib/pricing";
 import { formatDateShort } from "@/lib/wasm-client";
 import { useRegisterShortcuts } from "@/hooks/useRegisterShortcuts";
+import { useLiveReload } from "@/components/BookChangesProvider";
 import type { ShortcutDef } from "@/components/KeyboardShortcutProvider";
 import { PRICES_SAVED_EVENT } from "@/lib/events";
 import { apiGet, apiPost, toMessage } from "@/lib/api-client";
 import { useToast } from "@/components/ui/ToastProvider";
-import { onTabReturn } from "@/lib/tab-return";
 import { isImeComposing } from "@/lib/ime";
+import type { ResponseOf } from "@/types/openapi";
 
 type DueSecurity = {
   securityId: number;
@@ -20,10 +21,7 @@ type DueSecurity = {
   lastPriceDate: string | null;
 };
 
-type PricesDueResponse = {
-  dueDate: string | null;
-  securities: DueSecurity[];
-};
+const PRICES_DUE_TABLES = ["securities", "security_prices"];
 
 const microsToInput = (micros: number | null) =>
   micros == null ? "" : String(micros / 1_000_000);
@@ -49,6 +47,7 @@ export function PriceEntryPill({
   const [saving, setSaving] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const firstInputRef = useRef<HTMLInputElement | null>(null);
+  const recheckRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     let cancelled = false;
@@ -58,7 +57,7 @@ export function PriceEntryPill({
       // the most recently started one may apply
       const seq = ++latestSeq;
       try {
-        const data = await apiGet<PricesDueResponse>(`/api/b/${bookId}/securities/prices-due`);
+        const data = await apiGet<ResponseOf<"listPricesDue">>(`/api/b/${bookId}/securities/prices-due`);
         if (cancelled || seq !== latestSeq) return;
         if (!data.dueDate || data.securities.length === 0) {
           // Definitively nothing due — e.g. prices entered in another tab —
@@ -89,14 +88,16 @@ export function PriceEntryPill({
     // load already catches its own errors (best-effort chrome); it cannot
     // reject.
     void load();
-    // The due date advances while the app sits open (early-morning price
-    // sync), so re-check whenever the user comes back
-    const stopRechecks = onTabReturn(() => { void load(); });
+    recheckRef.current = () => { void load(); };
     return () => {
       cancelled = true;
-      stopRechecks();
     };
   }, [bookId]);
+
+  // A price entered elsewhere, or a security set to not prompt, takes rows off
+  // the list. The due date also advances while the app sits open (early-morning
+  // price sync): a tab return and a new socket each send a reset, which reloads.
+  useLiveReload(PRICES_DUE_TABLES, () => recheckRef.current());
 
   // Close on outside click or Escape while open
   useEffect(() => {

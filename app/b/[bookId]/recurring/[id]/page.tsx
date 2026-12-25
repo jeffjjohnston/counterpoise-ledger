@@ -31,6 +31,8 @@ import type {
 import { useConfirm } from "@/components/ui/ConfirmProvider";
 import { useTransactionEditor } from "@/hooks/useTransactionEditor";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { LoadingRegion } from "@/components/ui/LoadingRegion";
 
 /**
  * Twelve, with a Load more rather than an infinite scroll. A rule's history is
@@ -344,10 +346,10 @@ export default function RecurringRuleDetailPage() {
   if (loading) {
     return (
       <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="animate-pulse space-y-4">
-          <div className="h-8 bg-surface-tertiary rounded w-48" />
-          <div className="h-64 bg-surface-tertiary rounded-lg" />
-        </div>
+        <LoadingRegion label="Loading the recurring transaction" className="space-y-4">
+          <Skeleton className="h-8 rounded w-48" />
+          <Skeleton className="h-64 rounded-lg" />
+        </LoadingRegion>
       </div>
     );
   }

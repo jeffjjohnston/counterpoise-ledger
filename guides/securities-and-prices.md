@@ -29,9 +29,11 @@ A security with a non-null `fixedPriceMicros` is valued at that price forever �
 
 ## Quick Price Entry Pill
 Manually-priced securities are prompted for via a navbar pill (`/components/layout/PriceEntryPill.tsx`), visible on every book page:
-- GET `/api/b/[bookId]/securities/prices-due` returns securities with `fetchPrices = false`, no fixed price, an open position (via `positions()`), and no price for the due date. `prices_due()` in `routes/security_prices.rs` serves it
+- GET `/api/b/[bookId]/securities/prices-due` returns securities with `fetchPrices = false`, no fixed price, `promptPrices = true`, an open position (via `positions()`), and no price for the due date. `prices_due()` in `routes/security_prices.rs` serves it
+- **`promptPrices = false` is for a fund that is priced only on a statement** (a collective trust in a 401(k), an annuity sub-account). "Don't prompt for prices" on the Add/Edit Security form sets it, and so do the MCP tools. The security stays valued at its newest recorded price, and the user enters a new one in the Update Prices modal when a statement arrives. Do not use a fixed price for this: it supersedes every recorded price, so it also rewrites the past values of a fund that moves. The setting does not touch fetching: when a 404 turns fetching off for such a security, no prompt follows
 - The due date is the newest price date across `fetchPrices = true` securities (the cron keeps these current, so this tracks the last market day through holidays); falls back to the last calendar weekday when the book has no fetchable prices
 - The pill (`● N prices due`) opens a popover form: one row per security (symbol, input prefilled with the last saved mark), first field focused with value selected, Enter saves all via `/security-prices/bulk`, Escape closes
 - Pressing `P` opens the popover from any book page; there is no dismissal — the pill is quiet until prices are entered
+- The pill reads the list again through `useLiveReload`: on a tab return, on a new book socket, and when a live change names `securities` or `security_prices`: a price saved in the Update Prices modal, or a security set to not prompt, clears its row at once
 - After a save the pill dispatches a `counterpoise:security-prices-saved` window event (exported as `PRICES_SAVED_EVENT`); the transactions page listens and refreshes so the positions table picks up new market values
 - Lists derive from open positions, so rolled/expired options drop off without configuration

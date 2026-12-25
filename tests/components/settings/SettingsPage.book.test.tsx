@@ -5,6 +5,8 @@ import { BookRoleProvider } from "@/components/BookRoleProvider";
 import { ToastProvider } from "@/components/ui/ToastProvider";
 import { isDotCleared } from "@/lib/features";
 import { BOOK_SESSION_ENDED_EVENT } from "@/lib/events";
+import { apiBook } from "@/tests/helpers/api-fixtures";
+import type { Book as ApiBook } from "@/types/openapi";
 
 // jsdom has no scrollIntoView. A no-op lets each test spy on it.
 if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = function scrollIntoView() {};
@@ -20,7 +22,7 @@ vi.mock("@/lib/navigation", async () =>
   })
 );
 
-type Book = { id: number; name: string; upcomingDays: number; userId: number; role: string };
+type Book = ApiBook;
 
 // The book as the server holds it. A test changes it to act as another device.
 let book: Book;
@@ -73,7 +75,7 @@ async function renderLoaded() {
 describe("SettingsPage in a book", () => {
   beforeEach(() => {
     localStorage.clear();
-    book = { id: 1, name: "Primary Book", upcomingDays: 30, userId: 1, role: "owner" };
+    book = apiBook({ id: 1, name: "Primary Book", upcomingDays: 30, userId: 1, role: "owner" });
     puts = [];
     putFails = false;
     deletes = [];

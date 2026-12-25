@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { UpcomingDaysSaves, UpcomingDaysSettings } from "@/components/settings/UpcomingDaysSettings";
 import { ToastProvider } from "@/components/ui/ToastProvider";
+import { apiBook } from "@/tests/helpers/api-fixtures";
 
 describe("UpcomingDaysSettings", () => {
   afterEach(() => {
@@ -18,7 +19,7 @@ describe("UpcomingDaysSettings", () => {
       puts.push({ url, body });
       // Book 1's save stays in flight until the test ends it.
       if (url === "/api/books/1") await new Promise<void>((resolve) => { finish = resolve; });
-      return { ok: true, json: async () => ({ id: Number(url.split("/").pop()), name: "B", ...body }) } as Response;
+      return { ok: true, json: async () => apiBook({ id: Number(url.split("/").pop()), name: "B", ...body }) } as Response;
     }));
     const onSaved = vi.fn();
     const saves = new UpcomingDaysSaves();
@@ -46,7 +47,7 @@ describe("UpcomingDaysSettings", () => {
       { url: "/api/books/1", body: { upcomingDays: 14 } },
       { url: "/api/books/2", body: { upcomingDays: 14 } },
     ]);
-    expect(onSaved).toHaveBeenCalledWith({ id: 2, name: "B", upcomingDays: 14 });
-    expect(onSaved).toHaveBeenCalledWith({ id: 1, name: "B", upcomingDays: 14 });
+    expect(onSaved).toHaveBeenCalledWith(apiBook({ id: 2, name: "B", upcomingDays: 14 }));
+    expect(onSaved).toHaveBeenCalledWith(apiBook({ id: 1, name: "B", upcomingDays: 14 }));
   });
 });

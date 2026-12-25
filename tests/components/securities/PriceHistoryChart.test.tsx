@@ -2,16 +2,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { PriceHistoryChart } from "@/components/securities/PriceHistoryChart";
 import { stubResizeObserver } from "@/tests/helpers/resize-observer";
+import { apiSecurityPrice, apiSecurityPricePage } from "@/tests/helpers/api-fixtures";
 
 function respond(body: unknown) {
   return vi.fn(async () => ({ ok: true, status: 200, json: async () => body }) as Response);
 }
 
 // Newest first, as the prices route gives them.
-const twoPrices = { prices: [
-  { priceDate: "2026-09-30", priceMicros: 120_000_000 },
-  { priceDate: "2026-08-31", priceMicros: 100_000_000 },
-] };
+const twoPrices = apiSecurityPricePage({ prices: [
+  apiSecurityPrice({ priceDate: "2026-09-30", priceMicros: 120_000_000 }),
+  apiSecurityPrice({ priceDate: "2026-08-31", priceMicros: 100_000_000 }),
+] });
 const chartName = /^Price, last year: from \$100\.00 on Aug 31, 2026 to \$120\.00 on Sep 30, 2026$/;
 
 beforeEach(() => stubResizeObserver(600));

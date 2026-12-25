@@ -7,6 +7,7 @@
 //! the state of the row against the transition table
 //! (`Action::allowed_from`), and each write repeats that check.
 
+use crate::validation::path_row_id_number;
 use crate::{
     book_auth::{AccessLevel, authenticate_book},
     book_scope::{BookAccess, Write, find_payee_by_name},
@@ -34,12 +35,15 @@ use ledger_db::lots::{collect_affected_pairs, rebuild_lots_for_pairs};
 use ledger_db::store::{self, Sql, params};
 use ledger_db::{
     Database,
-    sql::{in_integers, json_array},
+    sql::{date_literal, in_integers, json_array},
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 const INVALID_LINK_ID: &str = "Invalid linked account id";
+const LINK_NOT_FOUND: &str = "Linked sync account not found";
+const RECONCILIATION_NOT_FOUND: &str = "Reconciliation row not found";
+const COUNTER_NOT_FOUND: &str = "Counter account not found";
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 /// `effectiveDateSql` for the transaction alias `t`.
 pub(crate) use ledger_db::sql::EFFECTIVE_DATE;
@@ -100,8 +104,7 @@ pub(crate) fn reconcilable_link(
          WHERE pa.id = ?1 AND pa.book_id = ?2 AND a.book_id = ?2 LIMIT 1",
         &params![link_id, book_id],
     )?;
-    let (link_id, account_id, kind) =
-        row.ok_or(ReconcileError::NotFound("Linked sync account not found"))?;
+    let (link_id, account_id, kind) = row.ok_or(ReconcileError::NotFound(LINK_NOT_FOUND))?;
     if kind != "asset" && kind != "liability" {
         return Err(invalid(
             "Only asset or liability Counterpoise accounts can be reconciled against Plaid transactions",
@@ -260,6 +263,44 @@ struct CandidateRow {
     linked_split_amount: i64,
 }
 
+/// The transactions of the book with a split on the account at `?1` and an
+/// effective date from `?2` to `?3`, both inclusive, in the book at `?4`.
+///
+/// The window is on the effective date, but a test of the `EFFECTIVE_DATE`
+/// expression cannot use an index, and the query read every split of the
+/// account for each queue item. So the settled rows are found by their
+/// stored date through `idx_transactions_book_date_id`, and the floating
+/// rows, whose effective date is `today`, through the partial index
+/// `idx_transactions_book_floating` (migration 0033). The floating arm is
+/// left out when `today` is outside the window: none of its rows could
+/// qualify. `start` and `end` are the dates bound at `?2` and `?3`.
+fn candidate_sql(today: NaiveDate, start: &str, end: &str) -> String {
+    let today_text = today.format("%Y-%m-%d").to_string();
+    let arm = |date: &str, filter: &str| {
+        format!(
+            "SELECT t.id AS transaction_id, {date} AS date, t.description,
+                p.name AS payee_name, t.check_number,
+                (SELECT SUM(x.amount) FROM transaction_splits x
+                 WHERE x.transaction_id = t.id AND x.account_id = ?1) AS linked_split_amount
+             FROM transactions t
+             LEFT JOIN payees p ON t.payee_id = p.id
+             WHERE t.book_id = ?4 AND {filter}
+               AND EXISTS (SELECT 1 FROM transaction_splits s
+                           WHERE s.transaction_id = t.id AND s.account_id = ?1)"
+        )
+    };
+    let mut sql = arm(
+        "t.date",
+        "NOT t.is_floating AND t.date >= ?2 AND t.date <= ?3",
+    );
+    if start <= today_text.as_str() && today_text.as_str() <= end {
+        sql.push_str("\n UNION ALL\n");
+        sql.push_str(&arm(&date_literal(today), "t.is_floating"));
+    }
+    sql.push_str("\n ORDER BY date DESC, transaction_id DESC LIMIT 200");
+    sql
+}
+
 /// `findMatchCandidates`: the five best transactions on the mapped account
 /// within seven days of the bank date.
 pub(crate) fn match_candidates(
@@ -271,28 +312,11 @@ pub(crate) fn match_candidates(
     let bank_date = row.bank_date();
     let start = add_days(bank_date, -7)?;
     let end = add_days(bank_date, 7)?;
-    // No book filter here, as in Node: the mapped account is in this book.
-    // The detail query below filters the book.
+    let today = crate::platform::today();
     let rows: Vec<CandidateRow> = sql.query(
-        &format!(
-            "SELECT t.id AS transaction_id, {EFFECTIVE_DATE} AS date, t.description,
-                p.name AS payee_name, t.check_number,
-                (SELECT SUM(x.amount) FROM transaction_splits x
-                 WHERE x.transaction_id = t.id AND x.account_id = ?1) AS linked_split_amount
-         FROM transaction_splits s
-         JOIN transactions t ON s.transaction_id = t.id
-         LEFT JOIN payees p ON t.payee_id = p.id
-         WHERE s.account_id = ?1 AND {EFFECTIVE_DATE} >= ?2 AND {EFFECTIVE_DATE} <= ?3
-         ORDER BY {EFFECTIVE_DATE} DESC, t.id DESC
-         LIMIT 200"
-        ),
-        &params![mapped_account_id, &start, &end],
+        &candidate_sql(today, &start, &end),
+        &params![mapped_account_id, &start, &end, row.book_id],
     )?;
-    let mut seen = HashSet::new();
-    let rows: Vec<CandidateRow> = rows
-        .into_iter()
-        .filter(|candidate| seen.insert(candidate.transaction_id))
-        .collect();
     if rows.is_empty() {
         return Ok(Vec::new());
     }
@@ -574,9 +598,8 @@ pub(crate) async fn link_queue(
     const FAILURE: &str = "Failed to load reconciliation queue";
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Read, FAILURE).await?;
-    let link_id = finite_path_id(&raw_id, INVALID_LINK_ID)?;
+    let link_id = path_row_id_number(finite_path_id(&raw_id, INVALID_LINK_ID)?, LINK_NOT_FOUND)?;
     let (limit, offset) = page_query(&first_query_values(raw_query.as_deref()));
-    let link_id = database_id(link_id, FAILURE)?;
     let result: Result<Value, ReconcileError> = (|| {
         let sql = &*state.database;
         let link = reconcilable_link(sql, book.book_id(), link_id)?;
@@ -860,13 +883,15 @@ fn resolve_payee(
     )
 }
 
-/// An ID from the body as Node binds it to an integer column: PostgreSQL
-/// refuses a value outside the int4 range, and the route answers 500.
-fn body_id(value: f64) -> Result<i32, ReconcileError> {
+/// A whole-number ID from the body as a row ID. A value outside the int4
+/// range names no row, so it gets `missing`, the error of an ID that
+/// matches no row.
+fn body_id(value: f64, missing: impl FnOnce() -> ReconcileError) -> Result<i32, ReconcileError> {
     if (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&value) {
+        // The value is a whole number, so this conversion is exact.
         Ok(value as i32)
     } else {
-        Err(ReconcileError::Message("Failed to resolve reconciliation"))
+        Err(missing())
     }
 }
 
@@ -1167,9 +1192,11 @@ pub(crate) fn apply(
     now: NaiveDateTime,
 ) -> Result<i32, ReconcileError> {
     let book_id = access.book_id();
-    let reconciliation_id = body_id(input.reconciliation_id)?;
+    let reconciliation_id = body_id(input.reconciliation_id, || {
+        ReconcileError::NotFound(RECONCILIATION_NOT_FOUND)
+    })?;
     let row = load_row(sql, link.link_id, reconciliation_id, book_id, true)?
-        .ok_or(ReconcileError::NotFound("Reconciliation row not found"))?;
+        .ok_or(ReconcileError::NotFound(RECONCILIATION_NOT_FOUND))?;
     // The transition table, before any write. A linked bank row cannot be
     // linked again, unless Plaid has changed it since and it is flagged for
     // review.
@@ -1202,7 +1229,9 @@ pub(crate) fn apply(
         // `match_update_amount` does. It refuses when it cannot change the
         // amount (more than 2 splits, or an investment transaction).
         Action::Match | Action::MatchUpdateAmount => {
-            let transaction_id = body_id(input.transaction().map_err(invalid)?)?;
+            let transaction_id = body_id(input.transaction().map_err(invalid)?, || {
+                invalid(NOT_ON_LINKED_ACCOUNT)
+            })?;
             let current = linked_amount(sql, transaction_id, link.account_id, book_id)?
                 .ok_or_else(|| invalid(NOT_ON_LINKED_ACCOUNT))?;
             let update = input.action == Action::MatchUpdateAmount || current != -amount;
@@ -1292,13 +1321,13 @@ pub(crate) fn apply(
                     "Counter account must be different from linked account",
                 ));
             }
-            let counter_account_id = body_id(counter_account_id)?;
+            let counter_account_id = body_id(counter_account_id, || invalid(COUNTER_NOT_FOUND))?;
             let exists: bool = sql.query_row(
                 "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1 AND book_id = ?2)",
                 &params![counter_account_id, book_id],
             )?;
             if !exists {
-                return Err(invalid("Counter account not found"));
+                return Err(invalid(COUNTER_NOT_FOUND));
             }
             let payee_source = match &input.payee_name {
                 Some(Value::String(name)) => name.clone(),
@@ -1426,10 +1455,10 @@ pub(crate) async fn resolve_route(
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
     let access = book.write()?;
-    let link_id = database_id(finite_path_id(&raw_id, INVALID_LINK_ID)?, FAILURE)?;
+    let link_id = path_row_id_number(finite_path_id(&raw_id, INVALID_LINK_ID)?, LINK_NOT_FOUND)?;
     let link = reconcilable_link(&state.database, book.book_id(), link_id)
         .map_err(|cause| cause.into_api(FAILURE))?;
-    let body = parse_json_body(&body, FAILURE)?;
+    let body = parse_json_body(&body)?;
     let input = validate_reconcile(&body)?;
     let item = resolve(&state.database, &access, link, &input, book.user_id())
         .map_err(|cause| cause.into_api(FAILURE))?;
@@ -1485,6 +1514,59 @@ mod tests {
         })
         .to_string();
         assert_eq!(review_changes(Some(&kept)), json!([]));
+    }
+
+    fn plan(database: &Database, sql: &str) -> Vec<String> {
+        database
+            .query::<(i64, i64, i64, String)>(
+                &format!("EXPLAIN QUERY PLAN {sql}"),
+                &params![1, "2026-11-01", "2026-11-15", 1],
+            )
+            .unwrap()
+            .into_iter()
+            .map(|(_, _, _, detail)| detail)
+            .collect()
+    }
+
+    /// The settled arm seeks the book's date range, and the floating arm
+    /// reads only the floating rows, so neither reads every split of the
+    /// account. The plans are read with no `sqlite_stat1`, as on a database
+    /// that nothing has analyzed yet.
+    #[test]
+    fn candidate_query_seeks_by_book_and_date() {
+        let database = Database::open_in_memory().unwrap();
+        ledger_db::migrate(&database).unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 11, 10).unwrap();
+
+        let steps = plan(&database, &candidate_sql(today, "2026-11-01", "2026-11-15"));
+        assert!(
+            steps.iter().any(|step| step
+                == "SEARCH t USING INDEX idx_transactions_book_date_id (book_id=? AND date>? AND date<?)"),
+            "{steps:?}"
+        );
+        assert!(
+            steps
+                .iter()
+                .any(|step| step
+                    == "SEARCH t USING INDEX idx_transactions_book_floating (book_id=?)"),
+            "{steps:?}"
+        );
+        assert!(
+            !steps
+                .iter()
+                .any(|step| step.contains("idx_transaction_splits_account_txn (account_id=?)")),
+            "{steps:?}"
+        );
+
+        // Today outside the window: no floating row can qualify.
+        let later = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let steps = plan(&database, &candidate_sql(later, "2026-11-01", "2026-11-15"));
+        assert!(
+            !steps
+                .iter()
+                .any(|step| step.contains("idx_transactions_book_floating")),
+            "{steps:?}"
+        );
     }
 
     #[test]

@@ -102,6 +102,16 @@ async fn respond(
             format!("The dump was not imported: its data was not prepared: {cause}"),
         );
     }
+    // A dump holds no `sqlite_stat1`. The rows are in either way: a failure
+    // here leaves the statistics to the daily prune job.
+    match ledger_db::statistics::refresh(&state.database) {
+        Ok(refreshed) => tracing::info!(
+            before = refreshed.before,
+            after = refreshed.after,
+            "Planner statistics refreshed after the import"
+        ),
+        Err(cause) => tracing::warn!(error = %cause, "Planner statistics not refreshed"),
+    }
     Json(json!({ "tables": loaded.tables, "rows": loaded.rows })).into_response()
 }
 
@@ -205,6 +215,11 @@ mod tests {
             .query_row("SELECT status FROM weekly_reviews", &[])
             .unwrap();
         assert_eq!(review, "failed", "no task of the object runs it");
+        let statistics: i64 = state
+            .database
+            .query_row("SELECT COUNT(*) FROM sqlite_stat1", &[])
+            .unwrap();
+        assert!(statistics > 0, "a dump holds no sqlite_stat1");
 
         // The object now holds data.
         let (status, body) =

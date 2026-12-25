@@ -21,6 +21,7 @@ describe("SecurityForm", () => {
       securityType: "etf",
       fetchPrices: true,
       fixedPriceMicros: null,
+      promptPrices: true,
       createdAt: new Date("2024-01-01T00:00:00.000Z"),
     };
 
@@ -58,6 +59,7 @@ describe("SecurityForm", () => {
       symbol: "AAPL",
       securityType: "stock",
       fixedPriceMicros: null,
+      promptPrices: true,
     });
   });
 
@@ -83,6 +85,7 @@ describe("SecurityForm", () => {
       symbol: "VMFXX",
       securityType: "stock",
       fixedPriceMicros: 1_000_000,
+      promptPrices: true,
     });
   });
 
@@ -105,6 +108,7 @@ describe("SecurityForm", () => {
       securityType: "mutual_fund",
       fetchPrices: false,
       fixedPriceMicros: 1_000_000,
+      promptPrices: true,
       createdAt: new Date("2024-01-01T00:00:00.000Z"),
     };
 
@@ -124,6 +128,7 @@ describe("SecurityForm", () => {
       securityType: "mutual_fund",
       fetchPrices: false,
       fixedPriceMicros: 1_000_000,
+      promptPrices: true,
       createdAt: new Date("2024-01-01T00:00:00.000Z"),
     };
 
@@ -150,6 +155,7 @@ describe("SecurityForm", () => {
       securityType: "mutual_fund",
       fetchPrices: false,
       fixedPriceMicros: 1_002_500,
+      promptPrices: true,
       createdAt: new Date("2024-01-01T00:00:00.000Z"),
     };
 
@@ -170,6 +176,7 @@ describe("SecurityForm", () => {
       securityType: "mutual_fund",
       fetchPrices: false,
       fixedPriceMicros: 1_000_000,
+      promptPrices: true,
       createdAt: new Date("2024-01-01T00:00:00.000Z"),
     };
 
@@ -207,5 +214,51 @@ describe("SecurityForm", () => {
     expect(screen.getByLabelText("Security Name")).toBeEnabled();
     fireEvent.submit(form);
     expect(handleSubmit).toHaveBeenCalledTimes(2);
+  });
+
+  it("submits that the prices due list must not ask for this security", () => {
+    const handleSubmit = vi.fn();
+    const security: Security = {
+      id: 14,
+      bookId: 1,
+      name: "Plan Trust 2035",
+      symbol: "TRUST",
+      securityType: "mutual_fund",
+      fetchPrices: false,
+      fixedPriceMicros: null,
+      promptPrices: true,
+      createdAt: new Date("2024-01-01T00:00:00.000Z"),
+    };
+    render(<SecurityForm security={security} onSubmit={handleSubmit} onCancel={vi.fn()} />);
+
+    const box = screen.getByLabelText("Don't prompt for prices");
+    expect(box).not.toBeChecked();
+    fireEvent.click(box);
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    expect(handleSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ promptPrices: false, fixedPriceMicros: null })
+    );
+  });
+
+  it("shows a stored no-prompt choice, and hides it for a fixed price without losing it", () => {
+    const handleSubmit = vi.fn();
+    render(
+      <SecurityForm
+        security={{ name: "Trust", symbol: "T", securityType: "mutual_fund", fixedPriceMicros: null, promptPrices: false }}
+        onSubmit={handleSubmit}
+        onCancel={vi.fn()}
+      />
+    );
+
+    expect(screen.getByLabelText("Don't prompt for prices")).toBeChecked();
+    fireEvent.click(screen.getByLabelText("Fixed price"));
+    expect(screen.queryByLabelText("Don't prompt for prices")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Price"), { target: { value: "1.00" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    expect(handleSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ promptPrices: false, fixedPriceMicros: 1_000_000 })
+    );
   });
 });

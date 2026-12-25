@@ -1,10 +1,16 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 
 vi.mock("@/hooks/useRegisterShortcuts", () => ({
   useRegisterShortcuts: vi.fn(),
 }));
 
+vi.mock("@/lib/navigation", async () =>
+  (await import("@/tests/helpers/navigation")).mockNavigation({ useParams: () => ({ bookId: "1" }) })
+);
+
+import { BookChangesProvider } from "@/components/BookChangesProvider";
+import { FakeWebSocket } from "@/tests/helpers/web-socket";
 import { PriceEntryPill } from "@/components/layout/PriceEntryPill";
 import { PRICES_SAVED_EVENT } from "@/lib/events";
 import { useRegisterShortcuts } from "@/hooks/useRegisterShortcuts";
@@ -12,7 +18,7 @@ import type { ShortcutDef } from "@/components/KeyboardShortcutProvider";
 import { ToastProvider } from "@/components/ui/ToastProvider";
 
 const renderWithToast = (ui: React.ReactElement) =>
-  render(<ToastProvider>{ui}</ToastProvider>);
+  render(<ToastProvider><BookChangesProvider>{ui}</BookChangesProvider></ToastProvider>);
 
 const DUE_PAYLOAD = {
   dueDate: "2026-07-02",
@@ -43,13 +49,19 @@ function mockFetch(duePayload: unknown | (() => unknown)) {
       return { ok: true, json: async () => payload } as Response;
     }
     if (href.includes("/security-prices/bulk") && init?.method === "POST") {
-      return { ok: true, json: async () => ({ count: 2 }) } as Response;
+      return { ok: true, json: async () => ({ message: "Successfully updated 2 price(s)", count: 2 }) } as Response;
     }
     throw new Error(`Unexpected fetch: ${href}`);
   });
   vi.stubGlobal("fetch", fn);
   return fn;
 }
+
+// The re-checks come from the book's change provider, as in the app.
+beforeEach(() => {
+  FakeWebSocket.instances = [];
+  vi.stubGlobal("WebSocket", FakeWebSocket);
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -120,6 +132,39 @@ describe("PriceEntryPill", () => {
     fireEvent(document, new Event("visibilitychange"));
 
     await waitFor(() => expect(screen.queryByRole("button")).not.toBeInTheDocument());
+  });
+
+  it("re-checks when a security or a price of the book changes, and not for another table", async () => {
+    let payload: unknown = DUE_PAYLOAD;
+    const fetchFn = mockFetch(() => payload);
+    renderWithToast(<PriceEntryPill bookId="1" />);
+    await screen.findByRole("button", { name: /2 prices due/ });
+    const loads = fetchFn.mock.calls.length;
+    const hint = async (table: string) => {
+      act(() => { FakeWebSocket.instances[0].emit("change", { tables: [table] }); });
+      // The provider holds hints for 100 ms, then sends one change.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 150)));
+    };
+
+    await hint("payees");
+    expect(fetchFn).toHaveBeenCalledTimes(loads);
+    payload = { ...DUE_PAYLOAD, securities: DUE_PAYLOAD.securities.slice(0, 1) };
+    await hint("security_prices");
+    expect(await screen.findByRole("button", { name: /1 price due/ })).toBeInTheDocument();
+    payload = { dueDate: null, securities: [] };
+    await hint("securities");
+    await waitFor(() => expect(screen.queryByRole("button", { name: /due/ })).not.toBeInTheDocument());
+  });
+
+  it("re-checks when the book socket connects, since it can have missed a change", async () => {
+    let payload: unknown = DUE_PAYLOAD;
+    mockFetch(() => payload);
+    renderWithToast(<PriceEntryPill bookId="1" />);
+    await screen.findByRole("button", { name: /2 prices due/ });
+
+    payload = { dueDate: null, securities: [] };
+    act(() => { FakeWebSocket.instances[0].emit("ready"); });
+    await waitFor(() => expect(screen.queryByRole("button", { name: /due/ })).not.toBeInTheDocument());
   });
 
   it("does not reopen the popover when securities become due again after a clearing re-check", async () => {

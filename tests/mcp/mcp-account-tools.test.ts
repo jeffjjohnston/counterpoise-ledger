@@ -132,6 +132,7 @@ describe("MCP Account Tools", () => {
           isActive: true,
           isFavorite: false,
           isInvestmentCash: false,
+          owner: null,
           balanceCents: 0,
           displayBalance: 0,
           formattedBalance: "$0.00",
@@ -297,7 +298,7 @@ describe("MCP Account Tools", () => {
       expect(Object.keys(data)).toEqual(["expense", "liability"]);
       expect(Object.keys(data.liability[0])).toEqual([
         "id", "bookId", "name", "type", "subtype", "parentId", "isActive", "isFavorite",
-        "isInvestmentCash", "icon", "createdAt", "updatedAt", "balanceCents",
+        "isInvestmentCash", "icon", "owner", "createdAt", "updatedAt", "balanceCents",
         "hasTransactions", "balance", "children",
       ]);
       expect(data.liability[0].balance).toBe(-2500);
@@ -392,6 +393,38 @@ describe("MCP Account Tools", () => {
 
       expect(trimmed.data.icon).toBe("🍔");
       expect(blank.data.icon).toBeNull();
+    });
+
+    it("sets the owner label, which list_accounts returns", async () => {
+      const created = await callTool("create_account", {
+        bookId,
+        name: "Rollover IRA",
+        type: "asset",
+        subtype: "investment",
+        owner: " Sarah ",
+      });
+      expect(created.isError).toBe(false);
+      expect(created.data.owner).toBe("Sarah");
+
+      const updated = await callTool("update_account", {
+        bookId,
+        accountId: created.data.id,
+        owner: "Joint",
+      });
+      expect(updated.data.owner).toBe("Joint");
+
+      const listed = await callTool("list_accounts", { bookId });
+      expect(
+        listed.data.find((account: { id: number }) => account.id === created.data.id).owner
+      ).toBe("Joint");
+
+      const tooLong = await callTool("update_account", {
+        bookId,
+        accountId: created.data.id,
+        owner: "x".repeat(41),
+      });
+      expect(tooLong.isError).toBe(true);
+      expect(tooLong.data.error).toMatch(/owner: must be at most 40 characters/);
     });
 
     it("returns an error for an invalid parentId", async () => {

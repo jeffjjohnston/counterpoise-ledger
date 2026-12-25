@@ -357,7 +357,7 @@ pub(super) async fn decide(
         Ok(user_id) => user_id,
         Err(cause) => return cause.into_response(),
     };
-    let body: Value = match parse_json_body(&body, "Could not read the decision") {
+    let body: Value = match parse_json_body(&body) {
         Ok(body) => body,
         Err(cause) => return cause.into_response(),
     };

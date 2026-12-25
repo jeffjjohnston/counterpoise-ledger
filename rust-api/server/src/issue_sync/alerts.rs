@@ -1,5 +1,6 @@
 //! Job alerts: an issue in the issue-sync repo for each scheduled job that
-//! failed or is stale, closed again when the job is ok.
+//! failed, is stale or is unverified (a backup whose copy failed its check,
+//! or whose dump failed), closed again when the job is ok.
 //!
 //! The status page shows a failed job only to someone who opens it. GitHub
 //! sends the owner an email for each new issue and each close, so this turns
@@ -32,7 +33,11 @@ fn marker_job(body: &str) -> Option<&str> {
 }
 
 fn needs_alert(job: &Value) -> bool {
-    job["job"] != "issue-sync" && matches!(job["state"].as_str(), Some("failed" | "stale"))
+    job["job"] != "issue-sync"
+        && matches!(
+            job["state"].as_str(),
+            Some("failed" | "stale" | "unverified")
+        )
 }
 
 /// The most characters of a job's detail in the body. GitHub refuses a body
@@ -208,6 +213,31 @@ mod tests {
         let world = fake.world.lock().unwrap();
         assert_eq!(world.issues[0]["state"], "closed");
         assert_eq!(world.issues[1]["state"], "open");
+    }
+
+    #[tokio::test]
+    async fn an_unverified_backup_opens_one_issue_and_an_ok_one_closes_it() {
+        let fake = FakeGitHub::start(true).await;
+        let github = fake.client();
+        let unverified = status(json!([job("backup", "unverified")]));
+        let counts = sync_alerts(&github, &unverified).await.unwrap();
+        assert_eq!((counts.opened, counts.closed), (1, 0));
+        let counts = sync_alerts(&github, &unverified).await.unwrap();
+        assert_eq!((counts.opened, counts.closed), (0, 0));
+        {
+            let world = fake.world.lock().unwrap();
+            assert_eq!(world.issues.len(), 1);
+            assert_eq!(
+                world.issues[0]["title"],
+                "Job alert: Label of backup is unverified"
+            );
+            assert_eq!(world.issues[0]["state"], "open");
+        }
+        let counts = sync_alerts(&github, &status(json!([job("backup", "ok")])))
+            .await
+            .unwrap();
+        assert_eq!((counts.opened, counts.closed), (0, 1));
+        assert_eq!(fake.world.lock().unwrap().issues[0]["state"], "closed");
     }
 
     #[tokio::test]

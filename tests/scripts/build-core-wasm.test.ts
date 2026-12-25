@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import {
-  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
+  appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -9,17 +10,26 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 /**
  * scripts/build-core-wasm.mjs against a small copy of the tree, with stub
  * tools. Each stub writes its name to a log, so a test can see which tools a
- * run started. The real script is copied, because it finds the tree from its
- * own location.
+ * run started. The script's check of the tools (`--version`) is not logged:
+ * a stub answers it with `version`. The real script is copied, because it
+ * finds the tree from its own location.
  */
 const SCRIPT = resolve("scripts/build-core-wasm.mjs");
 const GENERATED = "lib/wasm/generated";
 
 let repo: string;
 
-function stub(name: string, body: string) {
+const PINNED = "0.2.130";
+
+function stub(name: string, body: string, version = `${name} ${name === "wasm-bindgen" ? PINNED : "1"}`) {
   const path = join(repo, "bin", name);
-  writeFileSync(path, `#!/bin/sh\necho ${name} >> "$TOOL_LOG"\n${body}\n`);
+  writeFileSync(path, [
+    "#!/bin/sh",
+    `if [ "$1" = --version ]; then echo "${version}"; exit 0; fi`,
+    `echo ${name} >> "$TOOL_LOG"`,
+    body,
+    "",
+  ].join("\n"));
   chmodSync(path, 0o755);
 }
 
@@ -56,7 +66,10 @@ beforeEach(() => {
   copyFileSync(SCRIPT, join(repo, "scripts/build-core-wasm.mjs"));
   writeFileSync(join(repo, "rust-api/Cargo.toml"), "[workspace]\n");
   writeFileSync(join(repo, "rust-api/Cargo.lock"), "version = 4\n");
-  writeFileSync(join(repo, "rust-api/core/Cargo.toml"), "[package]\nname = \"ledger-core\"\n");
+  writeFileSync(
+    join(repo, "rust-api/core/Cargo.toml"),
+    `[package]\nname = "ledger-core"\n\n[dependencies]\nwasm-bindgen = { version = "=${PINNED}", optional = true }\n`,
+  );
   writeFileSync(join(repo, "rust-api/core/src/lib.rs"), "pub fn one() -> u8 { 1 }\n");
 
   stub("rustc", "echo /fake/sysroot");
@@ -111,7 +124,7 @@ describe("build-core-wasm.mjs", () => {
   ])("builds again when %s changes", (_name, file) => {
     build();
     toolsRun();
-    writeFileSync(join(repo, file), "pub fn two() -> u8 { 2 }\n");
+    appendFileSync(join(repo, file), "# changed\n");
     build();
     expect(toolsRun()).toEqual(FULL_BUILD);
   });
@@ -166,6 +179,36 @@ describe("build-core-wasm.mjs", () => {
     build();
     expect(toolsRun()).toEqual(FULL_BUILD);
     expect(embeddedSource()).toBe("pub fn two() -> u8 { 2 }\n");
+  });
+
+  describe("before a build, the check of the tools", () => {
+    const MISSING = () => join(repo, "bin/not-installed");
+
+    it("names the install command of a missing wasm-opt and starts no build", () => {
+      expect(() => build([], { WASM_OPT: MISSING() })).toThrow(/wasm-opt is not on PATH\. Install Binaryen/);
+      expect(toolsRun()).toEqual(["rustc"]);
+    });
+
+    it("names the install command of a missing wasm-bindgen", () => {
+      expect(() => build([], { WASM_BINDGEN: MISSING() })).toThrow(
+        new RegExp(`cargo install wasm-bindgen-cli --version ${PINNED.replaceAll(".", "\\.")} --locked`),
+      );
+    });
+
+    it("refuses a wasm-bindgen of another version than the core pins", () => {
+      stub("wasm-bindgen", "exit 0", "wasm-bindgen 0.2.129");
+      expect(() => build()).toThrow(/"wasm-bindgen 0\.2\.129"; the core needs 0\.2\.130/);
+      expect(toolsRun()).toEqual(["rustc"]);
+    });
+
+    it("leaves the last build current, so the next call builds nothing", () => {
+      build();
+      toolsRun();
+      expect(() => build(["--force"], { WASM_OPT: MISSING() })).toThrow();
+      toolsRun();
+      build();
+      expect(toolsRun()).toEqual([]);
+    });
   });
 
   describe("with CORE_WASM_PREBUILT=1", () => {

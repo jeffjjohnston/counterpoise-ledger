@@ -53,7 +53,7 @@ describe("payee read HTTP parity", () => {
     });
     for (const [id, status, message] of [
       ["abc", 400, "Invalid payee id"], ["999999", 404, "Payee not found"],
-      ["3000000000", 500, "Failed to fetch payee"],
+      ["3000000000", 404, "Payee not found"],
     ] as const) {
       const missing = await client.request(`/api/b/1/payees/${id}`);
       expect(missing.status).toBe(status);
@@ -91,11 +91,11 @@ describe("payee read HTTP parity", () => {
     expect(await response.json()).toEqual({ accountId: food.id });
   });
 
-  it("refuses a last-account payee ID that is NaN or not finite, and fails one outside int4", async () => {
+  it("refuses a last-account payee ID that is NaN or not finite, and finds none outside int4", async () => {
     for (const [id, status, message] of [
       ["abc", 400, "Invalid payee id"],
       ["9".repeat(400), 400, "Invalid payee id"],
-      ["99999999999", 500, "Failed to fetch last account"],
+      ["99999999999", 404, "Payee not found"],
     ] as const) {
       const response = await client.request(`/api/b/1/payees/${id}/last-account`);
       expect(response.status).toBe(status);

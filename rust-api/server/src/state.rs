@@ -25,6 +25,9 @@ pub(crate) struct AppState {
     /// `None` turns OAuth off. `Config::from_env` refuses a value that is
     /// not valid, so the server does not start with one.
     pub(crate) oauth: Option<Arc<Issuer>>,
+    /// The relying party of passkey sign-in, from
+    /// `COUNTERPOISE_PASSKEY_RP_ID`. `None` turns the passkey routes off.
+    pub(crate) passkeys: Option<Arc<webauthn_rs::Webauthn>>,
     /// The GitHub client of the issue-sync job.
     pub(crate) issue_sync: crate::issue_sync::github::GitHub,
 }
@@ -69,6 +72,12 @@ impl AppState {
             tiingo: Tiingo::from_env(),
             plaid: Plaid::from_env(),
             oauth: Issuer::from_env().ok().flatten().map(Arc::new),
+            passkeys: crate::routes::passkeys::from_env()
+                .unwrap_or_else(|message| {
+                    tracing::error!(%message, "Passkeys are off");
+                    None
+                })
+                .map(Arc::new),
             issue_sync: crate::issue_sync::github::GitHub::from_env(),
         }
     }

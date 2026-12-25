@@ -33,6 +33,9 @@ import type {
   TransactionWithSplits,
 } from "@/types";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import type { ResponseOf } from "@/types/openapi";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { LoadingRegion } from "@/components/ui/LoadingRegion";
 
 type CalendarDay = {
   date: string;
@@ -165,7 +168,7 @@ function RecurringPageInner() {
 
     const [rulesData, accountsData, txnsData] = await Promise.all([
       apiGet<RecurringRuleWithSplits[]>(`/api/b/${bookId}/recurring`),
-      apiGet<AccountWithBalance[]>(`/api/b/${bookId}/accounts?includeInactive=true`),
+      apiGet<ResponseOf<"listAccounts">>(`/api/b/${bookId}/accounts?includeInactive=true`),
       apiGet<RecurringTransaction[]>(
         `/api/b/${bookId}/recurring/transactions?startDate=${toDateString(calStart)}&endDate=${toDateString(calEnd)}`
       ),
@@ -296,11 +299,11 @@ function RecurringPageInner() {
   if (loading) {
     return (
       <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="animate-pulse space-y-4">
+        <LoadingRegion label="Loading recurring transactions" className="space-y-4">
           {[1, 2, 3].map((i) => (
-            <div key={i} className="h-24 bg-surface-tertiary rounded-lg" />
+            <Skeleton key={i} className="h-24 rounded-lg" />
           ))}
-        </div>
+        </LoadingRegion>
       </div>
     );
   }
@@ -653,11 +656,11 @@ export default function RecurringPage() {
     <Suspense
       fallback={
         <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-          <div className="animate-pulse space-y-4">
+          <LoadingRegion label="Loading recurring transactions" className="space-y-4">
             {[1, 2, 3].map((i) => (
-              <div key={i} className="h-24 bg-surface-tertiary rounded-lg" />
+              <Skeleton key={i} className="h-24 rounded-lg" />
             ))}
-          </div>
+          </LoadingRegion>
         </div>
       }
     >

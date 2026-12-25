@@ -6,7 +6,38 @@ import { useState, useRef, useEffect, useId, useMemo, type Ref } from "react";
 import { cn } from "@/lib/utils";
 import { ACCOUNT_TYPE_LABELS, buildCategoryLabelMap } from "@/lib/wasm-client";
 import { CategoryIcon } from "@/components/ui/CategoryIcon";
+import { AccountTypeIcon, accountTypeIconPath } from "@/components/ui/AccountTypeIcon";
 import type { AccountWithBalance } from "@/types";
+
+/**
+ * The mark before an account's name: its emoji (faded in the list when it
+ * comes from a parent), a line drawing of its kind for an asset or liability account, or
+ * nothing. In the list (`gutter`) an account with neither still keeps the
+ * box's width, so every name in the list starts in one column.
+ */
+function AccountMark({
+  account,
+  icon,
+  gutter = false,
+}: {
+  account: AccountWithBalance;
+  /** The resolved category icon from `buildCategoryLabelMap`. */
+  icon: string | null;
+  gutter?: boolean;
+}) {
+  if (icon) {
+    return (
+      <CategoryIcon
+        icon={icon}
+        className={gutter && account.icon === null ? "opacity-50" : undefined}
+      />
+    );
+  }
+  if (accountTypeIconPath(account)) return <AccountTypeIcon account={account} />;
+  return gutter ? (
+    <span aria-hidden="true" className="inline-block w-[1.35em] mr-1 shrink-0" />
+  ) : null;
+}
 
 interface AccountAutocompleteProps {
   accounts: AccountWithBalance[];
@@ -107,6 +138,14 @@ export function AccountAutocomplete({
     () => buildCategoryLabelMap(accounts),
     [accounts]
   );
+
+  // The picked account's mark sits in the field while it shows that account,
+  // and goes away while the person types a search.
+  const selectedIcon = selectedAccount ? categoryLabels.get(selectedAccount.id)?.icon ?? null : null;
+  const showFieldMark =
+    !!selectedAccount &&
+    searchTerm === null &&
+    (selectedIcon !== null || accountTypeIconPath(selectedAccount) !== null);
 
   // Build account hierarchy display
   const buildAccountDisplay = (account: AccountWithBalance, context: "input" | "dropdown" = "dropdown"): string => {
@@ -253,6 +292,17 @@ export function AccountAutocomplete({
         </label>
       )}
       <div className="relative">
+        {showFieldMark && selectedAccount && (
+          <span
+            data-testid="account-field-mark"
+            className={cn(
+              "pointer-events-none absolute inset-y-0 left-0 flex items-center text-sm",
+              isCompact ? "pl-2" : "pl-3"
+            )}
+          >
+            <AccountMark account={selectedAccount} icon={selectedIcon} />
+          </span>
+        )}
         <input
           ref={setInputRef}
           id={inputId}
@@ -275,7 +325,11 @@ export function AccountAutocomplete({
             setSearchTerm(e.target.value);
             combobox.open();
           }}
-          style={{ paddingRight: selectedAccount && allowClear && searchTerm === null ? "2rem" : undefined }}
+          style={{
+            paddingRight: selectedAccount && allowClear && searchTerm === null ? "2rem" : undefined,
+            // The field's own left padding, plus the mark's box and margin.
+            paddingLeft: showFieldMark ? `calc(${isCompact ? "0.5rem" : "0.75rem"} + 1.75em)` : undefined,
+          }}
         />
         {selectedAccount && allowClear && searchTerm === null && (
           <button
@@ -339,7 +393,11 @@ export function AccountAutocomplete({
                           {account.parentId && (
                             <span className="text-fg-tertiary mr-1">&darr;</span>
                           )}
-                          <CategoryIcon icon={categoryLabels.get(account.id)?.icon ?? null} />
+                          <AccountMark
+                            account={account}
+                            icon={categoryLabels.get(account.id)?.icon ?? null}
+                            gutter
+                          />
                           {buildAccountDisplay(account)}
                           {!account.isActive && (
                             <span className="text-xs text-fg-tertiary ml-1">(inactive)</span>

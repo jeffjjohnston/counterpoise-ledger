@@ -203,11 +203,8 @@ describe("summarizeTypeSafe on the shared hand-worked cases", () => {
 });
 
 describe("entry summary", () => {
-  it("has entry cases", () => expect(fixture.entryCases.length).toBeGreaterThan(0));
-  for (const entryCase of fixture.entryCases) {
-    it(entryCase.name, () => {
-      expect(JSON.stringify(summarizeEntries(entryCase.evaluations, entryCase.outcomes)))
-        .toBe(JSON.stringify(entryCase.expected));
-    });
-  }
+  it.each(nonEmpty(fixture.entryCases))("$name", (entryCase) => {
+    expect(JSON.stringify(summarizeEntries(entryCase.evaluations, entryCase.outcomes)))
+      .toBe(JSON.stringify(entryCase.expected));
+  });
 });

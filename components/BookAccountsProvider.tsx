@@ -7,6 +7,7 @@ import { useLiveReload } from "@/components/BookChangesProvider";
 import { apiGet } from "@/lib/api-client";
 import { bookAccountsUrl } from "@/lib/first-requests";
 import type { AccountWithBalance } from "@/types";
+import type { ResponseOf } from "@/types/openapi";
 
 /** The hint tables after which the account list is read again. */
 const ACCOUNT_TABLES = ["accounts"];
@@ -60,7 +61,7 @@ function useAccountsLoader(enabled: boolean): BookAccounts {
     if (!enabled || !bookId) return;
     const isLatest = startRequest();
     try {
-      const data = await apiGet<AccountWithBalance[]>(bookAccountsUrl(bookId));
+      const data = await apiGet<ResponseOf<"listAccounts">>(bookAccountsUrl(bookId));
       if (!isLatest()) return;
       setState({ bookId, accounts: Array.isArray(data) ? data : [], loading: false });
     } catch {

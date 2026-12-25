@@ -151,7 +151,7 @@ function rankedChart(grouped: ReportGroupNode[], dimension: GroupDimension): Rep
   // display totals instead. A node with more than one type gets one bar for each type. A payee node can have more than one type. An account node usually cannot, but with
   // collapseToParent a parent account node holds the splits of its child accounts, which can have other types.
   const byType = grouped.some((node) => typesOf([node]).length > 1);
-  const ranked = [...grouped].sort((a, b) => nodeWeight(b) - nodeWeight(a));
+  const ranked = grouped.toSorted((a, b) => nodeWeight(b) - nodeWeight(a));
   const shown = ranked.slice(0, TOP_ITEMS);
   const rest = ranked.slice(TOP_ITEMS);
   const groups: BarGroup[] = shown.map((node) => ({

@@ -38,8 +38,8 @@ describe("Idempotency-Key", () => {
   it("stops before claiming the key when the book ID exceeds the database range", async () => {
     const body = { date: "2026-11-20", description: "Groceries", splits };
     const response = await client.request("/api/b/2147483648/transactions", post(body, "range"));
-    expect(response.status).toBe(500);
-    expect(await response.json()).toEqual({ error: "Failed to check the Idempotency-Key" });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "Book not found" });
     expect(await count("idempotency_keys")).toBe(0);
     expect(await transactions()).toBe(0);
   });

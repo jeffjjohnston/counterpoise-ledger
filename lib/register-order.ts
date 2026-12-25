@@ -11,7 +11,7 @@ import type { DisplayTransaction } from "@/types";
  * `runningBalances` below.
  */
 export function registerDisplayOrder<T extends DisplayTransaction>(transactions: readonly T[]): T[] {
-  return [...transactions].sort((a, b) => {
+  return transactions.toSorted((a, b) => {
     const dateCmp = getEffectiveDate(b).localeCompare(getEffectiveDate(a));
     if (dateCmp !== 0) return dateCmp;
     const floatCmp = Number(!!b.isFloating) - Number(!!a.isFloating);
@@ -38,7 +38,7 @@ export function runningBalances(
 ): Map<number, number> {
   const balances = new Map<number, number>();
   if (!accountId) return balances;
-  const oldestFirst = [...transactions].sort((a, b) => {
+  const oldestFirst = transactions.toSorted((a, b) => {
     const dateCompare = getEffectiveDate(a).localeCompare(getEffectiveDate(b));
     if (dateCompare !== 0) return dateCompare;
     const floatCompare = Number(!!a.isFloating) - Number(!!b.isFloating);

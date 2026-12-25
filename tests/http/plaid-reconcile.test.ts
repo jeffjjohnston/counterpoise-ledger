@@ -117,6 +117,24 @@ describe("Plaid reconciliation HTTP parity", () => {
     expect(card.items.map((item: { id: number }) => item.id)).toEqual([f.cardRow.id]);
   });
 
+  it("offers a floating transaction by its effective date, today", async () => {
+    const f = await fixture();
+    const today = new Date().toLocaleDateString("en-CA");
+    const floating = await createTransactionWithSplits({
+      date: "2025-01-01", isFloating: true,
+      splits: [{ accountId: f.checking.id, amount: -777 }, { accountId: f.food.id, amount: 777 }],
+    });
+    const recent = await createPlaidReconciliation({ plaidAccountLinkId: f.checkingLink.id, plaidTransactionId: "recent", date: today, amountCents: 777, name: "Recent" });
+    const stored = await createPlaidReconciliation({ plaidAccountLinkId: f.checkingLink.id, plaidTransactionId: "stored", date: "2025-01-01", amountCents: 777, name: "Stored" });
+    const queue = await ok(client, `/api/b/1/sync/accounts/${f.checkingLink.id}/reconcile?limit=100`);
+    const offered = (id: number) => queue.items
+      .find((item: { id: number }) => item.id === id)
+      .candidates.map((entry: { transactionId: number }) => entry.transactionId);
+    expect(offered(recent.id)).toContain(floating.id);
+    // Its stored date is not its effective date while it floats.
+    expect(offered(stored.id)).not.toContain(floating.id);
+  });
+
   it("lists the queue of the whole book, newest bank date first", async () => {
     const f = await fixture();
     expect(await ok(client, "/api/b/1/sync/reconcile")).toMatchSnapshot("book queue");
@@ -192,9 +210,10 @@ describe("Plaid reconciliation HTTP parity", () => {
     await expectError(client, path, json("POST", { reconciliationId: f.rentRow.id, action: "match", transactionId: f.coffeeSameDay.id }), 400, "This transaction is already linked to a different Plaid transaction for the same account");
     const other = await createTransactionWithSplits({ date: "2025-03-10", splits: [{ accountId: f.food.id, amount: 1 }, { accountId: f.rent.id, amount: -1 }] });
     await expectError(client, path, json("POST", { reconciliationId: f.rentRow.id, action: "match", transactionId: other.id }), 400, "Selected transaction does not include the linked account");
-    // Node repeats the Drizzle message of the failed query; guides list it.
-    const outOfRange = await client.request(path, json("POST", { reconciliationId: f.rentRow.id, action: "match", transactionId: 3_000_000_000 }));
-    expect(outOfRange.status).toBe(500);
+    // An ID outside the int4 range names no row: the answer of a missing one.
+    await expectError(client, path, json("POST", { reconciliationId: f.rentRow.id, action: "match", transactionId: 3_000_000_000 }), 400, "Selected transaction does not include the linked account");
+    await expectError(client, path, json("POST", { reconciliationId: 3_000_000_000, action: "match", transactionId: other.id }), 404, "Reconciliation row not found");
+    await expectError(client, path, { method: "POST" }, 400, "Invalid JSON body");
   });
 
   it("settles a floating transaction with the matched date", async () => {

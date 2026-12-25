@@ -36,7 +36,9 @@ export function useReloadsInFlight() {
   const begin = useCallback(() => {
     const current = state.current;
     if (current.count === 0) {
-      current.settled = new Promise<void>((resolve) => { current.finish = resolve; });
+      const { promise, resolve } = Promise.withResolvers<void>();
+      current.settled = promise;
+      current.finish = resolve;
     }
     current.count++;
     let open = true;

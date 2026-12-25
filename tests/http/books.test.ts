@@ -102,9 +102,9 @@ describe("book HTTP parity", () => {
       ["/api/books/not-a-book", { ...json({ name: "X" }), method: "PUT" }, 400, { error: "Invalid book ID" }],
       ["/api/books/1", { ...json({ name: "X", upcomingDays: 0 }), method: "PUT" }, 400, { error: "upcomingDays: must be an integer from 1 to 365" }],
       ["/api/books/999999", { method: "DELETE" }, 404, { error: "Book not found" }],
-      ["/api/books/99999999999", { ...json({ name: " " }), method: "PUT" }, 400, { error: "name: must not be blank" }],
-      ["/api/books/99999999999", { ...json({ name: "X" }), method: "PUT" }, 500, { error: "Failed to update book" }],
-      ["/api/books/99999999999", { method: "DELETE" }, 500, { error: "Failed to delete book" }],
+      ["/api/books/99999999999", { ...json({ name: " " }), method: "PUT" }, 404, { error: "Book not found" }],
+      ["/api/books/99999999999", { ...json({ name: "X" }), method: "PUT" }, 404, { error: "Book not found" }],
+      ["/api/books/99999999999", { method: "DELETE" }, 404, { error: "Book not found" }],
     ] as const) {
       const response = await client.request(path, init);
       expect(response.status).toBe(status);

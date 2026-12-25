@@ -1,5 +1,6 @@
 //! The transaction register and transaction CRUD.
 
+use crate::validation::path_row_id;
 use crate::{
     book_auth::{AccessLevel, authenticate_book},
     book_scope::{
@@ -154,6 +155,7 @@ pub(crate) struct AccountRow {
     is_favorite: bool,
     is_investment_cash: bool,
     icon: Option<String>,
+    owner: Option<String>,
     #[serde(serialize_with = "serialize_timestamp")]
     created_at: NaiveDateTime,
     #[serde(serialize_with = "serialize_timestamp")]
@@ -170,6 +172,7 @@ struct SecurityRow {
     security_type: String,
     fetch_prices: bool,
     fixed_price_micros: Option<i64>,
+    prompt_prices: bool,
     #[serde(serialize_with = "serialize_timestamp")]
     created_at: NaiveDateTime,
 }
@@ -265,7 +268,7 @@ pub(crate) fn load_transactions(
         .query::<AccountRow>(
             &format!(
                 "SELECT id, book_id, name, type AS account_type, subtype, parent_id, is_active,
-                is_favorite, is_investment_cash, icon, created_at, updated_at
+                is_favorite, is_investment_cash, icon, owner, created_at, updated_at
          FROM accounts WHERE id {in1}",
                 in1 = in_integers("?1")
             ),
@@ -284,7 +287,7 @@ pub(crate) fn load_transactions(
         .query::<SecurityRow>(
             &format!(
                 "SELECT id, book_id, name, symbol, security_type, fetch_prices, fixed_price_micros,
-                created_at
+                prompt_prices, created_at
          FROM securities WHERE id {in1}",
                 in1 = in_integers("?1")
             ),
@@ -339,12 +342,14 @@ fn load_transaction(sql: &impl Sql, book_id: i32, id: i32) -> Result<Option<Valu
     Ok(load_transactions(sql, book_id, &[id])?.pop())
 }
 
-/// `parseInt(id)` with no radix. NaN or a value outside the int4 range makes
-/// the Node query fail, and the route returns its 500 message.
-fn transaction_path_id(raw: &str, failure: &'static str) -> Result<i32, ApiError> {
-    parse_int_auto_radix(raw)
-        .and_then(|id| i32::try_from(id).ok())
-        .ok_or_else(|| error(StatusCode::INTERNAL_SERVER_ERROR, failure))
+/// `parseInt(id)` with no radix: 400 when it is not a number, and 404 when
+/// it is outside the int4 range and so names no transaction.
+fn transaction_path_id(raw: &str) -> Result<i32, ApiError> {
+    path_row_id(
+        parse_int_auto_radix(raw),
+        "Invalid transaction id",
+        NOT_FOUND,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -399,6 +404,12 @@ impl Filters {
         }
         builder.push(" WHERE t.book_id = ").push_bind(book_id);
         if let Some(ids) = &self.account_ids {
+            // The split's book is the transaction's (the composite foreign
+            // key), so this keeps the same rows. It lets SQLite drive from
+            // idx_transaction_splits_book_account, the account's splits,
+            // instead of probing the splits of every transaction of the book:
+            // about half the time on a large book.
+            builder.push(" AND s.book_id = ").push_bind(book_id);
             builder.push(" AND s.account_id ");
             builder.push_in_integers(ids);
         }
@@ -665,7 +676,7 @@ pub(crate) async fn get_transaction(
     const FAILURE: &str = "Failed to fetch transaction";
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Read, FAILURE).await?;
-    let id = transaction_path_id(&raw_id, FAILURE)?;
+    let id = transaction_path_id(&raw_id)?;
     load_transaction(&*state.database, book.book_id(), id)
         .map_err(|cause| internal_error(cause, FAILURE))?
         .map(Json)
@@ -999,7 +1010,7 @@ pub(crate) async fn create_transaction(
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
     let access = book.write()?;
-    let input = CreateTransactionBody::read(&parse_json_body(&body, FAILURE)?)?;
+    let input = CreateTransactionBody::read(&parse_json_body(&body)?)?;
     let id = create(&state.database, &access, &input, FAILURE)?;
     let created = load_transaction(&*state.database, book.book_id(), id)
         .map_err(database_error(FAILURE))?
@@ -1299,8 +1310,8 @@ pub(crate) async fn update_transaction(
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
     let access = book.write()?;
-    let input = UpdateTransactionBody::read(&parse_json_body(&body, FAILURE)?)?;
-    let id = transaction_path_id(&raw_id, FAILURE)?;
+    let id = transaction_path_id(&raw_id)?;
+    let input = UpdateTransactionBody::read(&parse_json_body(&body)?)?;
     update(&state.database, &access, id, &input, FAILURE)?;
     let updated = load_transaction(&*state.database, book.book_id(), id)
         .map_err(database_error(FAILURE))?
@@ -1388,11 +1399,11 @@ pub(crate) async fn delete_transaction(
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Write, FAILURE).await?;
     let access = book.write()?;
+    let id = transaction_path_id(&raw_id)?;
     let expected = first_query_values(raw_query.as_deref())
         .get("expectedUpdatedAt")
         .map(|value| expected_updated_at(Some(value)))
         .transpose()?;
-    let id = transaction_path_id(&raw_id, FAILURE)?;
     if !delete(&state.database, &access, id, expected, FAILURE)? {
         return Err(error(StatusCode::NOT_FOUND, NOT_FOUND));
     }
@@ -1423,6 +1434,53 @@ mod tests {
         );
         assert_eq!(derived(&[account(1, Some("cash"), true, Some(7))]), Some(7));
         assert_eq!(derived(&[account(1, Some("bank"), false, None)]), None);
+    }
+
+    fn account_filters(account_ids: Vec<i32>) -> Filters {
+        Filters {
+            account_ids: Some(account_ids),
+            payee_id: None,
+            recurring_rule_id: None,
+            start_date: None,
+            end_date: None,
+        }
+    }
+
+    /// The account register drives from the account's splits through the
+    /// covering index of migration 0002, not from every transaction of the
+    /// book.
+    #[test]
+    fn account_register_searches_the_book_account_index() {
+        let database = crate::routes::accounts::tests::balance_fixture();
+        let filters = account_filters(vec![1]);
+        let plan = crate::routes::accounts::tests::plan(&database, |query| {
+            query.push("SELECT t.id");
+            filters.push_from_where(query, 1);
+        });
+        assert!(
+            plan.iter().any(|step| step
+                == "SEARCH s USING COVERING INDEX idx_transaction_splits_book_account (book_id=? AND account_id=?)"),
+            "{plan:?}"
+        );
+    }
+
+    /// The book condition on the splits keeps the same rows, and another
+    /// book's splits on the same account ID never match.
+    #[test]
+    fn account_register_rows_are_the_account_transactions_of_the_book() {
+        let database = crate::routes::accounts::tests::balance_fixture();
+        let ids = |book_id: i32, account_ids: Vec<i32>| {
+            let filters = account_filters(account_ids);
+            let mut query = Builder::new("SELECT DISTINCT t.id");
+            filters.push_from_where(&mut query, book_id);
+            query.push(" ORDER BY t.id");
+            query.query::<i32>(&database).unwrap()
+        };
+        assert_eq!(ids(1, vec![1]), vec![1, 2, 3, 4]);
+        assert_eq!(ids(1, vec![3]), vec![2, 3]);
+        assert_eq!(ids(1, vec![2, 4]), vec![1, 4]);
+        assert_eq!(ids(1, vec![5]), Vec::<i32>::new());
+        assert_eq!(ids(2, vec![5]), vec![5]);
     }
 
     #[test]

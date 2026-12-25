@@ -251,8 +251,8 @@ describe("account HTTP parity", () => {
       ["/api/b/1/accounts?type=banana", 400, { error: 'Invalid option: expected one of "asset"|"liability"|"equity"|"income"|"expense"' }],
       ["/api/b/999999/accounts", 404, { error: "Book not found" }],
       ["/api/b/not-a-book/accounts", 400, { error: "Invalid book ID" }],
-      ["/api/b/99999999999/accounts", 500, { error: "Failed to fetch accounts" }],
-      [`/api/b/${"9".repeat(400)}/accounts`, 500, { error: "Failed to fetch accounts" }],
+      ["/api/b/99999999999/accounts", 404, { error: "Book not found" }],
+      [`/api/b/${"9".repeat(400)}/accounts`, 404, { error: "Book not found" }],
     ] as const) {
       const response = await client.request(path);
       expect(response.status).toBe(status);

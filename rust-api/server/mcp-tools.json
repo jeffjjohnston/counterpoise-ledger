@@ -142,7 +142,14 @@
           ]
         },
         "icon": {
-          "description": "A single emoji to show for this account. Only income and expense accounts show an icon. Send null to inherit the icon from the parent account instead of setting one directly.",
+          "description": "One emoji, shown for income and expense accounts. Null inherits the parent's.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "owner": {
+          "description": "Owner label, e.g. a name or Joint; null for none",
           "type": [
             "string",
             "null"
@@ -424,7 +431,7 @@
   {
     "name": "create_security",
     "title": "Create Security",
-    "description": "Create a new security (ETF, mutual fund, or stock) in a book. Fails with an error if a security with the same symbol (case-insensitive) already exists in the book. Set fixedPriceMicros for a security whose price never moves, such as a money market fund at a $1.00 NAV. Doing so forces price fetching off.",
+    "description": "Create a new security (ETF, mutual fund, or stock) in a book. Fails with an error if a security with the same symbol (case-insensitive) already exists in the book.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -458,7 +465,7 @@
           "type": "boolean"
         },
         "fixedPriceMicros": {
-          "description": "Price in micros (1,000,000 = $1.00) that never moves, for a security such as a money market fund held at a fixed NAV. Setting this forces fetchPrices off, since a fixed price and automatic fetching would otherwise contradict each other.",
+          "description": "Price in micros (1,000,000 = $1.00) that never moves, for a security such as a money market fund held at a fixed NAV. Setting this forces fetchPrices off.",
           "anyOf": [
             {
               "type": "integer",
@@ -469,6 +476,10 @@
               "type": "null"
             }
           ]
+        },
+        "promptPrices": {
+          "description": "False keeps this security out of the prices-due list, for one priced only on statements (default true)",
+          "type": "boolean"
         }
       },
       "required": [
@@ -1788,7 +1799,7 @@
   {
     "name": "list_prices_due",
     "title": "List Prices Due",
-    "description": "List securities in a book that need a manual price entry: those with automatic fetching off, no fixed price, an open position, and no price recorded for the most recent market day. Returns that due date alongside the securities.",
+    "description": "List securities in a book that need a manual price entry: those with automatic fetching off, no fixed price, promptPrices on, an open position, and no price recorded for the most recent market day. Returns that due date alongside the securities.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2358,7 +2369,7 @@
   {
     "name": "update_account",
     "title": "Update Account",
-    "description": "Update an account's fields. All fields are optional — only provided fields are changed. Use list_accounts or get_account_tree to find an accountId.",
+    "description": "Update an account's fields. Only the fields you pass change. Use list_accounts or get_account_tree to find an accountId.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2419,7 +2430,14 @@
           "type": "boolean"
         },
         "icon": {
-          "description": "A single emoji to show for this account. Only income and expense accounts show an icon. Send null to inherit the icon from the parent account instead of setting one directly.",
+          "description": "One emoji, shown for income and expense accounts. Null inherits the parent's.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "owner": {
+          "description": "Owner label, e.g. a name or Joint; null for none",
           "type": [
             "string",
             "null"
@@ -2816,7 +2834,7 @@
   {
     "name": "update_security",
     "title": "Update Security",
-    "description": "Update a security's name, symbol, type, price-fetching setting, or fixed price. Only the fields you pass are changed. Setting fixedPriceMicros forces price fetching off.",
+    "description": "Update a security's name, symbol, type, price-fetching setting, fixed price, or price prompt. Only the fields you pass are changed.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2865,6 +2883,10 @@
               "type": "null"
             }
           ]
+        },
+        "promptPrices": {
+          "description": "False keeps this security out of the prices-due list",
+          "type": "boolean"
         }
       },
       "required": [

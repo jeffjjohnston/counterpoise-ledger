@@ -229,7 +229,7 @@ describe("auth HTTP parity", () => {
     const noName = await request("/api/auth/api-keys", json("POST", {}, cookie));
     expect([noName.status, await noName.json()]).toEqual([400, { error: "missing field `name`" }]);
     const oversizedId = await request("/api/auth/api-keys/99999999999", { method: "DELETE", headers: { cookie } });
-    expect([oversizedId.status, await oversizedId.json()]).toEqual([500, { error: "Failed to delete API key" }]);
+    expect([oversizedId.status, await oversizedId.json()]).toEqual([404, { error: "API key not found" }]);
     const bearer = { authorization: `Bearer ${key.key}` };
     expect((await request("/api/auth/me", { headers: bearer })).status).toBe(200);
     expect((await request("/api/auth/api-keys", { headers: bearer })).status).toBe(401);
@@ -237,6 +237,41 @@ describe("auth HTTP parity", () => {
     expect(await revoked.json()).toEqual({ success: true });
     expect((await request("/api/auth/me", { headers: bearer })).status).toBe(401);
     expect(await count("sessions")).toBe(1);
+  });
+
+  it("lets an API key revoke itself, and only itself", async () => {
+    const login = await request("/api/auth/register", json("POST", { username: "alice", password: "password123" }));
+    const cookie = login.headers.get("set-cookie")!.split(";")[0];
+    const mint = async (body: Record<string, unknown>) =>
+      await (await request("/api/auth/api-keys", json("POST", body, cookie))).json() as { id: number; key: string };
+    const bearer = (key: string) => ({ authorization: `Bearer ${key}` });
+    const revokeCurrent = async (headers: Record<string, string>) => {
+      const response = await request("/api/auth/api-keys/current", { method: "DELETE", headers });
+      return [response.status, await response.json()];
+    };
+    const refused = [401, { error: "Not authenticated" }];
+    const mac = await mint({ name: "Mac", readOnly: true });
+    const phone = await mint({ name: "Phone" });
+
+    expect(await revokeCurrent({})).toEqual(refused);
+    expect(await revokeCurrent({ cookie })).toEqual(refused);
+    expect(await revokeCurrent(bearer(`cpo_${"0".repeat(64)}`))).toEqual(refused);
+    expect(await count("api_keys")).toBe(2);
+
+    // The bearer header selects the key, also beside a valid cookie.
+    expect(await revokeCurrent({ cookie, ...bearer(mac.key) })).toEqual([200, { success: true }]);
+    expect((await request("/api/auth/me", { headers: bearer(mac.key) })).status).toBe(401);
+    expect(await revokeCurrent(bearer(mac.key))).toEqual(refused);
+
+    // The other key and the session still work, and the key cannot use the
+    // cookie-only route on itself.
+    expect((await request("/api/auth/me", { headers: bearer(phone.key) })).status).toBe(200);
+    expect((await request(`/api/auth/api-keys/${phone.id}`, { method: "DELETE", headers: bearer(phone.key) })).status).toBe(401);
+    const listed = await request("/api/auth/api-keys", { headers: { cookie } });
+    expect(await listed.json()).toMatchObject([{ id: phone.id, name: "Phone" }]);
+
+    await exec("UPDATE api_keys SET expires_at = '2000-01-01 00:00:00.000' WHERE id = $1", [phone.id]);
+    expect(await revokeCurrent(bearer(phone.key))).toEqual(refused);
   });
 
   it("gives an API key the book role of its user", async () => {
@@ -292,6 +327,11 @@ describe("auth HTTP parity", () => {
     }
     const locked = await fromIp(key, "198.51.100.9");
     expect([locked.status, await locked.json()], "the valid key from the locked IP").toEqual([401, { error: "Not authenticated" }]);
+    // A self-revoke must not say 401 here: the key is still live.
+    const revoke = await request("/api/auth/api-keys/current", { method: "DELETE", headers: { authorization: `Bearer ${key}`, [ipHeader]: "198.51.100.9" } });
+    expect(revoke.status, "a self-revoke from the locked IP").toBe(429);
+    expect(Number(revoke.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(await count("api_keys")).toBe(2);
     const otherPrefix = await fromIp(otherKey, "198.51.100.9");
     expect([otherPrefix.status, await otherPrefix.json()], "another prefix from the locked IP").toEqual([200, []]);
     const otherIp = await fromIp(key, "198.51.100.10");
@@ -331,7 +371,7 @@ describe("auth HTTP parity", () => {
 
   it("keeps auth validation, rate limits, and ownership errors on their current status codes", async () => {
     const malformed = await request("/api/auth/login", { method: "POST", body: "{", headers: { "content-type": "application/json" } });
-    expect([malformed.status, await malformed.json()]).toEqual([500, { error: "Failed to log in" }]);
+    expect([malformed.status, await malformed.json()]).toEqual([400, { error: "Invalid JSON body" }]);
     const invalid = await request("/api/auth/login", json("POST", { username: {}, password: "password123" }));
     expect([invalid.status, await invalid.json()]).toEqual([400, { error: "username: invalid type: map, expected a string" }]);
     for (const [body, error] of [

@@ -399,7 +399,7 @@ describe("Plaid sync HTTP parity", () => {
     const foreign = await createPlaidToken({ financialInstitution: "F", itemId: "item-f", accessToken: "t", bookId: other.id });
     await expectError(client, `/api/b/1/sync/tokens/${foreign.id}/sync`, { method: "POST" }, 404, "Token not found");
     await expectError(client, "/api/b/1/sync/tokens/x/sync", { method: "POST" }, 400, "Invalid token id");
-    await expectError(client, "/api/b/1/sync/tokens/3000000000/sync", { method: "POST" }, 502, 'value "3000000000" is out of range for type integer');
+    await expectError(client, "/api/b/1/sync/tokens/3000000000/sync", { method: "POST" }, 404, "Token not found");
     const viewerBook = await createBook({ name: "Shared", userId: stranger.id });
     await addBookMember({ bookId: viewerBook.id, userId: 1, role: "viewer" });
     await expectError(client, `/api/b/${viewerBook.id}/sync/tokens/${foreign.id}/sync`, { method: "POST" }, 403, "You have read-only access to this book");

@@ -57,6 +57,14 @@ new_sqlite_classes = ["LedgerObject"]
 binding = "EXPORTS"
 bucket_name = "counterpoise-exports"
 
+# Workers AI, for the AI suggestions (guides/typesafe-experiment.md). The
+# binding needs no credential, and its use is billed to the account of the
+# Worker. It does nothing until TYPESAFE_ENABLED is true. It has no local
+# form, so `npm run worker:dev` passes --local, and then no call reaches
+# Cloudflare and no account is needed.
+[ai]
+binding = "AI"
+
 # APP_TZ is the zone of the schedules and of today's date. Workers has no TZ
 # and its system zone is UTC, so without APP_TZ the jobs run on UTC and the
 # date changes at 19:00 or 20:00 New York time (ledger_db::clock).
@@ -103,6 +111,9 @@ mode = "immediate"
 binding = "EXPORTS"
 bucket_name = "counterpoise-exports-staging"
 
+[env.staging.ai]
+binding = "AI"
+
 # Workers Logs and traces for the staging Worker, with the same settings as
 # the Worker above. An environment does not get the top-level block, so it is
 # repeated here.
@@ -121,8 +132,8 @@ head_sampling_rate = 1
 # Secrets, set with `../../scripts/wrangler.sh secret put <NAME>`, or in `.dev.vars` for a
 # local run: CRON_SECRET, PLAID_CLIENT_ID, PLAID_SECRET, PLAID_TOKEN_KEY,
 # PLAID_TOKEN_KEY_PREVIOUS, TIINGO_API_KEY, ANTHROPIC_API_KEY,
-# TYPESAFE_ENABLED, TYPESAFE_CLEF_ACCOUNT_ID, TYPESAFE_CLEF_API_TOKEN,
-# ISSUE_SYNC_GITHUB_TOKEN.
+# TYPESAFE_ENABLED, ISSUE_SYNC_GITHUB_TOKEN,
+# HEARTBEAT_URL (guides/issue-sync.md#the-heartbeat).
 # BACKUP_S3_BUCKET, BACKUP_S3_REGION, BACKUP_S3_ACCESS_KEY_ID and
 # BACKUP_S3_SECRET_ACCESS_KEY turn on the S3 copy of the daily dump: set all
 # four or none (guides/database-management.md#the-s3-copy).

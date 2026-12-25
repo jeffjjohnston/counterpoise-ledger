@@ -9,6 +9,7 @@ import { bookMembersUrl, booksUrl, currentUserUrl } from "@/lib/first-requests";
 import { roleSatisfies, type BookRole } from "@/lib/book-roles";
 import { setTitleBookName } from "@/lib/page-title";
 import { UpcomingDaysSaves } from "@/components/settings/UpcomingDaysSettings";
+import type { ResponseOf } from "@/types/openapi";
 
 export type BookSummary = { id: number; name: string; upcomingDays: number; userId: number; role?: BookRole };
 export type BookMemberSummary = { userId: number; username: string; role: BookRole; createdAt: string };
@@ -88,7 +89,7 @@ export function BookRoleProvider({ children }: { children: ReactNode }) {
       membersErrorShown = true;
       toast.error("Could not load the members of this book.");
     };
-    const booksRead = apiGet<BookSummary[]>(booksUrl());
+    const booksRead = apiGet<ResponseOf<"listBooks">>(booksUrl());
     booksRead
       .then((d) => { if (active) { loadedOnce.current = true; setBooks(d); setStatus("ready"); } })
       .catch(() => {
@@ -96,7 +97,7 @@ export function BookRoleProvider({ children }: { children: ReactNode }) {
         setStatus("error");
         toast.error("Could not load your role in this book. The controls that change data stay hidden.");
       });
-    apiGet<BookMemberSummary[]>(bookMembersUrl(bookId))
+    apiGet<ResponseOf<"listBookMembers">>(bookMembersUrl(bookId))
       .then((d) => { if (active) setMembers(d); })
       .catch(() => {
         // A book that the books list no longer has was deleted (for
@@ -107,7 +108,7 @@ export function BookRoleProvider({ children }: { children: ReactNode }) {
           membersFailed,
         );
       });
-    apiGet<{ id: number }>(currentUserUrl())
+    apiGet<ResponseOf<"getMe">>(currentUserUrl())
       .then((d) => { if (active) setCurrentUserId(d.id); })
       .catch(membersFailed);
     return () => { active = false; };

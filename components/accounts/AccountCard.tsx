@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Link } from "@/lib/navigation";
 import { formatCurrency, getAccountShortName } from "@/lib/wasm-client";
+import { groupBySubtype } from "@/lib/account-groups";
 import {
   ACCOUNT_TYPE_LABELS,
   ACCOUNT_SUBTYPE_LABELS,
@@ -63,17 +64,7 @@ export function AccountCard({
   );
 
   // Group accounts by subtype
-  const accountsBySubtype = visibleRows.reduce(
-    (acc, row) => {
-      const subtype = row.account.subtype || "other";
-      if (!acc[subtype]) {
-        acc[subtype] = [];
-      }
-      acc[subtype].push(row);
-      return acc;
-    },
-    {} as Record<string, typeof visibleRows>
-  );
+  const accountsBySubtype = groupBySubtype(visibleRows);
 
   const parentSubtotals = (() => {
     const subtotals = new Map<number, number>();
@@ -245,7 +236,7 @@ export function AccountCard({
             );
           })()
         ) : (
-          Object.entries(accountsBySubtype).map(([subtype, rows]) => {
+          accountsBySubtype.map(([subtype, rows]) => {
             const isExpanded = expandedSubtypes.has(subtype);
             return (
               <div key={subtype} className="border-b border-border-secondary last:border-b-0">

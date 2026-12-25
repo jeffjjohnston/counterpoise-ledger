@@ -13,19 +13,19 @@ vi.mock("@/components/ui/AccountAutocomplete", () => ({
 const automobileAccount: AccountWithBalance = {
   id: 10, bookId: 1, name: "Automobile", type: "expense", subtype: null,
   parentId: null, isActive: true, isFavorite: false, isInvestmentCash: false,
-  icon: "🚗", createdAt: new Date(), updatedAt: new Date(),
+  icon: "🚗", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
   balance: 0, hasTransactions: false,
 };
 const gasolineAccount: AccountWithBalance = {
   id: 11, bookId: 1, name: "Automobile:Gasoline", type: "expense", subtype: null,
   parentId: 10, isActive: true, isFavorite: false, isInvestmentCash: false,
-  icon: null, createdAt: new Date(), updatedAt: new Date(),
+  icon: null, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
   balance: 0, hasTransactions: false,
 };
 const entertainmentAccount: AccountWithBalance = {
   id: 12, bookId: 1, name: "Entertainment", type: "expense", subtype: null,
   parentId: null, isActive: true, isFavorite: false, isInvestmentCash: false,
-  icon: null, createdAt: new Date(), updatedAt: new Date(),
+  icon: null, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
   balance: 0, hasTransactions: false,
 };
 const iconAccounts = [automobileAccount, gasolineAccount, entertainmentAccount];
@@ -42,7 +42,7 @@ describe("AccountForm", () => {
       id: 1, bookId: 1, name: "Chase Checking", type: "asset" as const,
       subtype: "bank" as const, parentId: null, isActive: true, isInvestmentCash: false,
       icon: null,
-      isFavorite: false, createdAt: new Date(), updatedAt: new Date(),
+      isFavorite: false, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
     };
 
     render(
@@ -63,13 +63,29 @@ describe("AccountForm", () => {
       id: 1, bookId: 1, name: "Test", type: "asset" as const,
       subtype: null, parentId: null, isActive: true, isInvestmentCash: false,
       icon: null,
-      isFavorite: false, createdAt: new Date(), updatedAt: new Date(),
+      isFavorite: false, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
     };
 
     render(
       <AccountForm account={account} onSubmit={vi.fn()} onCancel={vi.fn()} />
     );
     expect(screen.getByText("Active")).toBeInTheDocument();
+  });
+
+  it("has a Delete button only when the caller gives onDelete, and it does not submit", () => {
+    const account = {
+      id: 1, bookId: 1, name: "Test", type: "asset" as const,
+      subtype: null, parentId: null, isActive: true, icon: null,
+    };
+    const onSubmit = vi.fn();
+    const onDelete = vi.fn();
+    const { rerender } = render(<AccountForm account={account} onSubmit={onSubmit} onCancel={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
+
+    rerender(<AccountForm account={account} onSubmit={onSubmit} onCancel={vi.fn()} onDelete={onDelete} />);
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(onDelete).toHaveBeenCalledTimes(1);
+    expect(onSubmit).not.toHaveBeenCalled();
   });
 
   it("calls onSubmit with form data", () => {
@@ -236,5 +252,69 @@ describe("AccountForm", () => {
     expect(screen.getByLabelText("Account Name")).toBeEnabled();
     fireEvent.submit(form);
     expect(onSubmit).toHaveBeenCalledTimes(2);
+  });
+
+  describe("owner", () => {
+    const checking: AccountWithBalance = {
+      id: 20, bookId: 1, name: "Checking", type: "asset", subtype: "bank",
+      parentId: null, isActive: true, isFavorite: false, isInvestmentCash: false,
+      icon: null, owner: "Joint", createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z", balance: 0, hasTransactions: false,
+    };
+    const brokerage: AccountWithBalance = {
+      ...checking, id: 21, name: "Brokerage", subtype: "investment", owner: "Sarah",
+    };
+    const card: AccountWithBalance = {
+      ...checking, id: 22, name: "Card", type: "liability", subtype: "credit_card", owner: "sarah",
+    };
+
+    it("offers an Owner field for asset and liability accounts only", () => {
+      render(<AccountForm onSubmit={vi.fn()} onCancel={vi.fn()} />);
+      expect(screen.getByLabelText(/^Owner/)).toBeInTheDocument();
+
+      fireEvent.change(screen.getByLabelText("Account Type"), { target: { value: "liability" } });
+      expect(screen.getByLabelText(/^Owner/)).toBeInTheDocument();
+
+      fireEvent.change(screen.getByLabelText("Account Type"), { target: { value: "expense" } });
+      expect(screen.queryByLabelText(/^Owner/)).not.toBeInTheDocument();
+    });
+
+    it("suggests the book's owners once each, whatever their case", () => {
+      render(
+        <AccountForm accounts={[checking, brokerage, card]} onSubmit={vi.fn()} onCancel={vi.fn()} />
+      );
+      const field = screen.getByLabelText(/^Owner/);
+      const list = document.getElementById(field.getAttribute("list") ?? "");
+      expect(
+        [...(list?.querySelectorAll("option") ?? [])].map((option) => option.value)
+      ).toEqual(["Joint", "Sarah"]);
+    });
+
+    it("submits the trimmed owner, and null when it is cleared", () => {
+      const onSubmit = vi.fn();
+      const { unmount } = render(
+        <AccountForm account={checking} onSubmit={onSubmit} onCancel={vi.fn()} />
+      );
+      expect(screen.getByLabelText(/^Owner/)).toHaveValue("Joint");
+
+      fireEvent.change(screen.getByLabelText(/^Owner/), { target: { value: "  Michael " } });
+      fireEvent.click(screen.getByText("Save Changes"));
+      expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({ owner: "Michael" }));
+      unmount();
+
+      render(<AccountForm account={checking} onSubmit={onSubmit} onCancel={vi.fn()} />);
+      fireEvent.change(screen.getByLabelText(/^Owner/), { target: { value: "   " } });
+      fireEvent.click(screen.getByText("Save Changes"));
+      expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({ owner: null }));
+    });
+
+    it("submits owner: undefined for a category, leaving the column untouched", () => {
+      const onSubmit = vi.fn();
+      render(<AccountForm onSubmit={onSubmit} onCancel={vi.fn()} />);
+      fireEvent.change(screen.getByLabelText("Account Type"), { target: { value: "expense" } });
+      fireEvent.change(screen.getByLabelText("Account Name"), { target: { value: "Dining" } });
+      fireEvent.click(screen.getByText("Create Account"));
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ owner: undefined }));
+    });
   });
 });

@@ -19,8 +19,8 @@ describe("AccountAutocomplete", () => {
       balance: 0,
     hasTransactions: true,
       children: [],
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
     },
     {
       id: 2,
@@ -36,8 +36,8 @@ describe("AccountAutocomplete", () => {
       balance: 0,
     hasTransactions: true,
       children: [],
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
     },
     {
       id: 3,
@@ -53,8 +53,8 @@ describe("AccountAutocomplete", () => {
       balance: 0,
     hasTransactions: true,
       children: [],
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
     },
     {
       id: 4,
@@ -70,8 +70,8 @@ describe("AccountAutocomplete", () => {
       balance: 0,
     hasTransactions: true,
       children: [],
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
     },
   ];
 
@@ -310,5 +310,52 @@ describe("AccountAutocomplete", () => {
       />
     );
     expect(screen.getByLabelText("From Account")).toHaveClass("ring-fg-warning");
+  });
+
+  describe("the picked account's mark in the field", () => {
+    const iconed: AccountWithBalance[] = [
+      { ...mockAccounts[0], icon: "🛒" },
+      { ...mockAccounts[1], icon: "⚡" },
+      mockAccounts[2],
+      { ...mockAccounts[3], icon: "🏦" },
+      { ...mockAccounts[0], id: 5, name: "Opening Balances", type: "equity" },
+    ];
+
+    it("shows the emoji of a picked expense account", () => {
+      render(<AccountAutocomplete accounts={iconed} value={1} onChange={vi.fn()} />);
+      expect(screen.getByTestId("account-field-mark")).toHaveTextContent("🛒");
+    });
+
+    it("shows the emoji a sub-account inherits from its parent", () => {
+      render(<AccountAutocomplete accounts={iconed} value={3} onChange={vi.fn()} />);
+      expect(screen.getByDisplayValue("Utilities : Electric")).toBeInTheDocument();
+      expect(screen.getByTestId("account-field-mark")).toHaveTextContent("⚡");
+    });
+
+    it("shows a drawing, not a stored emoji, for a picked asset account", () => {
+      // An asset account's stored icon is not shown anywhere; it gets the
+      // line drawing of its kind instead.
+      render(<AccountAutocomplete accounts={iconed} value={4} onChange={vi.fn()} />);
+      const mark = screen.getByTestId("account-field-mark");
+      expect(mark).not.toHaveTextContent("🏦");
+      expect(mark.querySelector("svg")).not.toBeNull();
+    });
+
+    it("shows no mark for an account with neither", () => {
+      render(<AccountAutocomplete accounts={iconed} value={5} onChange={vi.fn()} />);
+      expect(screen.getByDisplayValue("Opening Balances")).toBeInTheDocument();
+      expect(screen.queryByTestId("account-field-mark")).not.toBeInTheDocument();
+    });
+
+    it("hides the mark while a search is typed and brings it back after", () => {
+      render(<AccountAutocomplete accounts={iconed} value={1} onChange={vi.fn()} />);
+      const input = screen.getByRole("combobox");
+      fireEvent.change(input, { target: { value: "util" } });
+      expect(screen.queryByTestId("account-field-mark")).not.toBeInTheDocument();
+
+      fireEvent.keyDown(input, { key: "Escape" });
+      expect(input).toHaveValue("Groceries");
+      expect(screen.getByTestId("account-field-mark")).toHaveTextContent("🛒");
+    });
   });
 });

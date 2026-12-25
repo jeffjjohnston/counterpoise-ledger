@@ -13,6 +13,8 @@ import {
 } from "@/lib/income-statement-chart";
 import type { ReportAccount, ReportSplit } from "@/lib/reports";
 import { formatCurrency } from "@/lib/wasm-client";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { LoadingRegion } from "@/components/ui/LoadingRegion";
 
 /** The dates of the page period. No date means all time. */
 type MonthlyRange = { startDate?: string; endDate?: string };
@@ -81,7 +83,11 @@ function MonthlyBars({ bookId, range, revision, activeAccountIds, onTooShort }: 
 
   if (failed) return <p className="text-sm text-fg-danger">Could not load income and expense.</p>;
   if (splits === null) {
-    return <div data-testid="income-monthly-placeholder" className="animate-pulse rounded bg-surface-tertiary" style={{ height }} />;
+    return (
+      <LoadingRegion label="Loading income and expense">
+        <Skeleton data-testid="income-monthly-placeholder" style={{ height }} />
+      </LoadingRegion>
+    );
   }
   if (!data) return null;
   return (

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { apiAccount, apiTransaction, apiTransactionPage } from "@/tests/helpers/api-fixtures";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import RecurringRuleDetailPage from "@/app/b/[bookId]/recurring/[id]/page";
 import { BookChangesProvider } from "@/components/BookChangesProvider";
@@ -82,26 +83,8 @@ vi.mock("@/components/ui/Modal", () => ({
 }));
 
 const accountPayload = [
-  {
-    id: 1,
-    name: "Checking",
-    type: "asset",
-    subtype: "bank",
-    parentId: null,
-    isActive: true,
-    isInvestmentCash: false,
-    icon: null,
-  },
-  {
-    id: 2,
-    name: "Rent",
-    type: "expense",
-    subtype: "other",
-    parentId: null,
-    isActive: true,
-    isInvestmentCash: false,
-    icon: null,
-  },
+  apiAccount({ id: 1, name: "Checking", type: "asset", subtype: "bank" }),
+  apiAccount({ id: 2, name: "Rent", type: "expense", subtype: "other" }),
 ];
 
 const rulePayload = {
@@ -130,23 +113,13 @@ const rulePayload = {
 };
 
 const buildTransaction = (id: number): TransactionWithSplits =>
-  ({
+  apiTransaction({
     id,
-    bookId: 1,
     date: "2026-08-01",
     description: "Rent payment to landlord",
-    checkNumber: null,
-    notes: null,
-    payeeId: 3,
-    isReconciled: false,
-    isFloating: false,
     recurringRuleId: 7,
-    createdAt: new Date(),
-    updatedAt: new Date(),
-    payee: { id: 3, bookId: 1, name: "Landlord", createdAt: new Date() },
-    splits: [],
-    investmentSplits: [],
-  }) as unknown as TransactionWithSplits;
+    payee: { id: 3, name: "Landlord" },
+  });
 
 /**
  * `rule` overrides let a test change one schedule fact without restating the
@@ -186,7 +159,7 @@ function mockFetch({
       const offset = Number(new URL(url, "http://x").searchParams.get("offset"));
       return {
         ok: true,
-        json: async () => ({ transactions: history[offset] ?? [], totalCount }),
+        json: async () => apiTransactionPage({ transactions: history[offset] ?? [], totalCount }),
       } as Response;
     }
 
@@ -455,7 +428,7 @@ describe("RecurringRuleDetailPage", () => {
         return { ok: true, json: async () => accountPayload } as Response;
       }
       if (url.startsWith("/api/b/1/transactions?")) {
-        return { ok: true, json: async () => ({ transactions: [], totalCount: 0 }) } as Response;
+        return { ok: true, json: async () => apiTransactionPage() } as Response;
       }
       throw new Error(`Unexpected fetch url: ${url}`);
     });
@@ -527,7 +500,7 @@ describe("RecurringRuleDetailPage live updates", () => {
         return {
           ok: true,
           status: 200,
-          json: async () => ({
+          json: async () => apiTransactionPage({
             transactions: history.slice(offset, offset + limit),
             totalCount: history.length,
           }),

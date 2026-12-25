@@ -27,32 +27,28 @@ describe("formatCurrency", () => {
   });
 });
 
+// toDateString reads the local date. Each fixture is made from local
+// components, so the expected text is the same in every zone. Run this file
+// under TZ=UTC, America/New_York and Pacific/Auckland to check that.
 describe("toDateString", () => {
-  it("converts Date to YYYY-MM-DD string", () => {
-    const date = new Date("2026-01-15T12:00:00Z");
-    expect(toDateString(date)).toBe("2026-01-15");
+  it("converts a local Date to YYYY-MM-DD", () => {
+    expect(toDateString(new Date(2026, 0, 15, 12))).toBe("2026-01-15");
   });
 
   it("pads single-digit months and days", () => {
-    const date = new Date("2026-05-05T12:00:00Z");
-    expect(toDateString(date)).toBe("2026-05-05");
+    expect(toDateString(new Date(2026, 4, 5, 12))).toBe("2026-05-05");
   });
 
-  it("handles year boundaries", () => {
-    const date = new Date("2025-12-31T12:00:00Z");
-    expect(toDateString(date)).toBe("2025-12-31");
+  it("gives the local date on each side of the local New Year", () => {
+    expect(toDateString(new Date(2025, 11, 31, 23, 59, 59))).toBe("2025-12-31");
+    expect(toDateString(new Date(2026, 0, 1, 0, 0, 0))).toBe("2026-01-01");
   });
 
   it("uses local date components, not UTC", () => {
-    // Construct a date with known local components (year, month, day)
-    const date = new Date(2026, 3, 10); // April 10, 2026 at midnight local
-    expect(toDateString(date)).toBe("2026-04-10");
-  });
-
-  it("returns the local date for a late local time", () => {
-    // Use a late local time and verify the formatter still returns the local date.
-    const date = new Date(2026, 3, 10, 23, 30, 0); // April 10, 2026 at 11:30 PM local
-    expect(toDateString(date)).toBe("2026-04-10");
+    // In a zone more than 30 minutes from UTC, the UTC date of one of these
+    // two times is another day. A formatter that reads UTC gets it wrong.
+    expect(toDateString(new Date(2026, 3, 10, 0, 30))).toBe("2026-04-10");
+    expect(toDateString(new Date(2026, 3, 10, 23, 30))).toBe("2026-04-10");
   });
 
   it("throws on invalid date", () => {

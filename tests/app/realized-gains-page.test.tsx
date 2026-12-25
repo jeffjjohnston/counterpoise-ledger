@@ -4,6 +4,7 @@ import RealizedGainsPage from "@/app/b/[bookId]/reports/realized-gains/page";
 import { BookChangesProvider } from "@/components/BookChangesProvider";
 import { FakeWebSocket } from "@/tests/helpers/web-socket";
 import { stubResizeObserver } from "@/tests/helpers/resize-observer";
+import { apiAccount } from "@/tests/helpers/api-fixtures";
 
 // The page keeps its period in the URL, so the mock keeps one location.
 const location = vi.hoisted(() => ({ reset: (() => {}) as (href: string) => void }));
@@ -42,10 +43,10 @@ const payload = {
 // body would hand the report payload to flattenAccounts, so every mock here
 // routes on the URL rather than responding blindly.
 const ACCOUNTS = [
-  { id: 2, name: "Brokerage", type: "asset", subtype: "investment", children: [] },
-  { id: 7, name: "IRA", type: "asset", subtype: "investment", children: [] },
+  apiAccount({ id: 2, name: "Brokerage", type: "asset", subtype: "investment" }),
+  apiAccount({ id: 7, name: "IRA", type: "asset", subtype: "investment" }),
   // Not an investment account — must not appear as a filter option.
-  { id: 9, name: "Checking", type: "asset", subtype: "bank", children: [] },
+  apiAccount({ id: 9, name: "Checking", type: "asset", subtype: "bank" }),
 ];
 
 const okJson = (body: unknown) => ({ ok: true, json: async () => body }) as Response;

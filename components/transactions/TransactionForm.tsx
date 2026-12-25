@@ -850,33 +850,19 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
         {/* Simple mode */}
         {mode === "simple" && (
           <>
-          {/* Column template mirrors the register's colgroup below, so each
-              field sits over the column it fills and the column headers do the
-              labelling -- the fields used to carry their own labels, forty
-              pixels above an identical row of headers.
+          {/* The fields sit roughly over the register's columns, whose headers
+              label them (the fields carry only hidden labels). Date needs ~9rem
+              for an MM/DD/YYYY field. Payee gets a share of the width, less the
+              Date field's extra.
 
-              Date needs ~9rem for an MM/DD/YYYY field and the register's date
-              column is 5rem, so it borrows the difference back from Payee --
-              that is what `calc(32% - 3.5rem)` is for. It used to borrow from
-              the status gutter that led the register; the gutter now trails the
-              numbers, so there is nothing in front of Date left to take.
-
-              3.5rem is a fitted constant, not a derived one, and it cannot be
-              exact. `table-fixed` hands its leftover width to the *px* columns
-              in proportion to their declared widths, so the register's 5rem
-              date column renders at 5rem only when the table is narrow enough
-              to be over-subscribed, and wider than that otherwise (measured:
-              80px at a 1200px viewport, 99px at 1440px). A grid track cannot
-              follow that, so the ideal borrow moves with the viewport --
-              64px narrow, 45px wide -- and 56px splits it: the Payee/Accounts
-              boundary lands within ~11px of the register's across the desktop
-              range. The previous 9rem was exact at 1440px and 30px out at
-              1200px, so this trades an exact width for a bounded error.
-
-              Add spans status plus balance plus actions. The two account fields
-              share the Accounts column, as the register shares it between the
-              accounts a transaction touches. */}
-          <div className="grid grid-cols-[9rem_calc(32%-3.5rem)_24%_10rem_1fr] items-end pt-2 -mx-4">
+              The two account fields share the Accounts track, as the register
+              shares that column between the accounts a transaction touches, and
+              the track takes all the width that is left. Amount (8rem, a number)
+              and Add then sit at the right edge. The Accounts track used to be
+              a fixed 24%, with Amount over the register's Amount column and an
+              empty gap before Add, which cut account names to a few letters at
+              narrow widths; the names matter more than the exact column line. */}
+          <div className="grid grid-cols-[9rem_calc(26%-3.5rem)_1fr_8rem_auto] items-end pt-2 -mx-4">
           <div className={`pl-4 pr-2 ${isFloating ? "pointer-events-none" : ""}`} aria-disabled={isFloating || undefined} inert={isFloating || undefined}>
             <DateInput
               label="Date"
@@ -916,6 +902,7 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
               showHierarchy={true}
               allowClear={false}
               size="compact"
+              className="flex-1 min-w-0"
             />
             <button
               type="button"
@@ -941,6 +928,7 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
               showHierarchy={true}
               allowClear={false}
               size="compact"
+              className="flex-1 min-w-0"
             />
           </div>
           <div className="pr-2">
@@ -1119,7 +1107,6 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
                   type="checkbox"
                   checked={isFloating}
                   onChange={(e) => handleFloatingChange(e.target.checked)}
-                  className="rounded text-fg-accent focus:ring-fg-accent"
                 />
                 Float (date advances to today until reconciled)
               </label>
@@ -1128,7 +1115,6 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
                   type="checkbox"
                   checked={isReconciled}
                   onChange={(e) => handleReconciledChange(e.target.checked)}
-                  className="rounded text-fg-success focus:ring-fg-success"
                 />
                 Reconciled
               </label>
@@ -1198,7 +1184,6 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
               type="checkbox"
               checked={isFloating}
               onChange={(e) => handleFloatingChange(e.target.checked)}
-              className="rounded text-fg-accent focus:ring-fg-accent"
             />
             Float (date advances to today until reconciled)
           </label>
@@ -1276,7 +1261,6 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
             type="checkbox"
             checked={isReconciled}
             onChange={(e) => handleReconciledChange(e.target.checked)}
-            className="rounded text-fg-success focus:ring-fg-success"
           />
           Reconciled
         </label>
@@ -1295,7 +1279,10 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
 
       {mode === "simple" ? (
         <div className="space-y-4">
-          <div className="grid grid-cols-[1fr_auto_1fr_1fr] gap-4 items-end">
+          {/* One row from sm up. On a phone each field has the full width
+              (one row was about 88px a field, too narrow to read an account
+              name), so From, swap, To and Amount stack. */}
+          <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr_1fr] gap-4 items-end">
             <AccountAutocomplete
               ref={fromAccountRef}
               invalid={invalidField === "from"}
@@ -1312,11 +1299,12 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
             <button
               type="button"
               onClick={handleSwapAccounts}
-              className="mb-0.5 p-1.5 rounded-md text-fg-tertiary hover:text-fg-secondary hover:bg-surface-tertiary transition-colors"
+              className="justify-self-center -my-2 sm:my-0 sm:mb-0.5 p-1.5 rounded-md text-fg-tertiary hover:text-fg-secondary hover:bg-surface-tertiary transition-colors"
               title="Swap accounts"
               aria-label="Swap From and To accounts"
             >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
+              {/* Between stacked fields, the arrows point up and down. */}
+              <svg className="w-5 h-5 rotate-90 sm:rotate-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.5}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M7.5 21L3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5" />
               </svg>
             </button>
@@ -1348,7 +1336,7 @@ export const TransactionForm = forwardRef<TransactionFormHandle, TransactionForm
               aria-describedby={amountHint ? amountHintId : undefined}
             />
             {amountHint && (
-              <p id={amountHintId} className="col-start-4 -mt-3 text-xs text-fg-tertiary">
+              <p id={amountHintId} className="sm:col-start-4 -mt-3 text-xs text-fg-tertiary">
                 {amountHint}
               </p>
             )}

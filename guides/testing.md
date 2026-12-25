@@ -61,6 +61,12 @@ reserved-connection path. Anything reachable from a run that holds a lease
 (`rust-api/server/src/leases.rs`), such as the Plaid sync, needs a test
 through the lease.
 
+A fetch mock in a DOM test answers as the server does. A mocked success body
+of an operation of `openapi/openapi.json` must match its schema, or the test
+fails when it ends (`tests/setup-dom.ts`). Build it with
+`tests/helpers/api-fixtures.ts`; see
+[api-contract.md](api-contract.md#types-and-mocks-in-the-client).
+
 UI tests query accessible roles and labels, interact, and check the result.
 An edit must survive reload or reopening; an unchanged row remaining visible
 does not establish a save. Avoid assertions on incidental Tailwind classes,
@@ -76,6 +82,12 @@ becomes empty. `nonEmpty()` throws while the file collects its tests, so the
 file fails and the message names the table. A repository test refuses a
 `.each` site that does not use it. `nonEmpty()` does not catch a table whose
 rows each check nothing; an assertion in the case must catch that.
+
+The fake timers of Vitest do not control `AbortSignal.timeout()`: the runtime
+runs its timer on the real clock. A test that moves the fake clock past such a
+limit sees no abort. Call `timeoutOnFakeClock()` from
+`tests/helpers/abort-timeout.ts` after `vi.useFakeTimers()`. It puts the limit
+on the fake `setTimeout` and aborts with the same `TimeoutError`.
 
 For configuration, use maintained parsers rather than implementing partial
 YAML, Actions-expression, or shell parsers inside tests.
@@ -120,8 +132,10 @@ measurements in one place rather than testing repeated prose for agreement.
     alarm can run. The test Worker has no export bucket, unless a test
     passes `{ exports: true }` as the second argument of
     `startHttpTestServer`: it then gets a local R2 bucket, which
-    `putExportsObject` and `hasExportsObject` write and read
-    (`tests/http/worker-restore.test.ts`). A Worker has no system zone, so the test Worker gets
+    `putExportsObject`, `getExportsObject` and `hasExportsObject` write and
+    read (`tests/http/worker-restore.test.ts`, and
+    `tests/http/worker-export.test.ts` for the export itself). A Worker has
+    no system zone, so the test Worker gets
     its zone by name as `APP_TZ`: the test's `TZ`, else this process's `TZ`,
     else the zone of the machine (`workerZone()`). Without that, a run with
     no `TZ` puts the Worker on UTC, and the date tests fail in the hours when
@@ -200,7 +214,11 @@ measurements in one place rather than testing repeated prose for agreement.
   setup (`tests/global-setup.ts`) and a Vite plugin (`buildCoreWasm` in
   `vite.config.ts`) run the script, so each Vitest run (`npm test`,
   `npx vitest`), `npm run dev`, `npm run build` and the E2E build get a
-  current module. The script records a hash of its inputs (the core's
+  current module. While they run, a change to the core's inputs builds it
+  again: the Vite plugin watches them and Vite reloads the page, and in
+  watch mode (`npm run test:watch`) they are rerun triggers
+  (`forceRerunTriggers` in `vitest.config.ts`) and the global setup builds
+  before each rerun. The script records a hash of its inputs (the core's
   sources and manifests, the lock file and the script) in
   `lib/wasm/generated/inputs.sha256`. When the hash is the same and each
   output file is there, it starts no tool. After a change of `rustc`,
@@ -213,9 +231,14 @@ measurements in one place rather than testing repeated prose for agreement.
   bytes, and committing either build would make the other toolchain dirty
   the tree. Install the CLI with `cargo install wasm-bindgen-cli --version
   0.2.130 --locked` and Binaryen with `brew install binaryen`. If the CLI is
-  outside `PATH`, set `WASM_BINDGEN` to its binary path. The build script
-  checks the active `rustc` sysroot before selecting the Homebrew `rust-wasm`
-  config and `lld@22`; rustup uses its own target and linker. Docker compiles
+  outside `PATH`, set `WASM_BINDGEN` to its binary path (`WASM_OPT` for
+  `wasm-opt`). Before it builds, the script checks that `wasm-bindgen`
+  reports the version that `rust-api/core/Cargo.toml` pins, that `wasm-opt`
+  runs, and with Homebrew Rust that `wasm-ld` is on `PATH`; it prints the
+  install command of each one that fails and stops without touching the
+  last build. It checks the active `rustc` sysroot before selecting the
+  Homebrew `rust-wasm` config, and finds `wasm-ld` on `PATH`, where
+  Homebrew's `lld` links it; rustup uses its own target and linker. Docker compiles
   the same target in a Rust build stage (`wasm-builder` in the root
   `Dockerfile`) and passes the optimized bindings to the `client` stage,
   which runs the Vite build with `CORE_WASM_PREBUILT=1`. The CI jobs that

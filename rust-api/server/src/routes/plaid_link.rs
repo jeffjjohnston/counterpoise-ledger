@@ -14,6 +14,7 @@
 //! Both routes need the owner, as the other connection writes do: they make
 //! or change the bank credentials of the book.
 
+use crate::validation::path_row_id_number;
 use crate::{
     body::{Nullable, NullablePositiveInt, present, typed_body},
     book_auth::{AccessLevel, authenticate_book},
@@ -236,7 +237,7 @@ pub(crate) async fn create_link_session(
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Owner, FAILURE).await?;
     let access = book.owner()?;
-    let body = parse_json_body(&body, FAILURE)?;
+    let body = parse_json_body(&body)?;
     let body: CreatePlaidLinkSessionBody = typed_body(&body)?;
     let restart = body.restart();
     let token_id = match body.token_id() {
@@ -444,7 +445,10 @@ pub(crate) async fn check_link_session(
     let book =
         authenticate_book(&state, &headers, &raw_book_id, AccessLevel::Owner, FAILURE).await?;
     let access = book.owner()?;
-    let session_id = database_id(finite_path_id(&raw_id, INVALID_SESSION_ID)?, FAILURE)?;
+    let session_id = path_row_id_number(
+        finite_path_id(&raw_id, INVALID_SESSION_ID)?,
+        SESSION_NOT_FOUND,
+    )?;
     let session = load_session(&state, book.book_id(), session_id, FAILURE).await?;
     if !session.is_open() {
         return Ok(Json(session_body(&session)));

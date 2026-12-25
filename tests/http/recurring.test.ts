@@ -164,8 +164,8 @@ describe("recurring HTTP parity", () => {
     for (const [id, status, message] of [
       ["999", 404, "Recurring rule not found"],
       [String(a.otherRule), 404, "Recurring rule not found"],
-      ["abc", 500, "Failed to fetch recurring rule"],
-      ["3000000000", 500, "Failed to fetch recurring rule"],
+      ["abc", 400, "Invalid recurring rule id"],
+      ["3000000000", 404, "Recurring rule not found"],
     ] as const) {
       await expectError(`/api/b/1/recurring/${id}`, {}, status, message);
     }
@@ -391,7 +391,7 @@ describe("recurring HTTP parity", () => {
     for (const [body, status, message] of cases) {
       await expectError("/api/b/1/recurring", json("POST", body), status, message);
     }
-    await expectError("/api/b/1/recurring", { method: "POST", body: "{" }, 500, "Failed to create recurring rule");
+    await expectError("/api/b/1/recurring", { method: "POST", body: "{" }, 400, "Invalid JSON body");
     expect(await rows("SELECT * FROM recurring_rules WHERE book_id = $1", [1])).toHaveLength(0);
     expect(await rows("SELECT * FROM payees WHERE name = $1", ["Rolled Back"])).toHaveLength(0);
   });
@@ -487,10 +487,12 @@ describe("recurring HTTP parity", () => {
       [rule.id, { payeeId: 1.5 }, 500, "Failed to update recurring rule"],
       [999, { name: "X", payeeName: "Rolled Back" }, 404, "Recurring rule not found"],
       [a.otherRule, { endDate: "2000-01-01", templateSplits: pay(1) }, 404, "Recurring rule not found"],
-      ["abc", { name: "X" }, 500, "Failed to update recurring rule"],
-      ["abc", { name: 5 }, 400, "Invalid input: expected string, received number"],
-      ["abc", { nextDate: null }, 400, "nextDate cannot be null"],
-      ["abc", { startDate: "2030-01-01" }, 500, "Failed to update recurring rule"],
+      // The ID comes before the body.
+      ["abc", { name: "X" }, 400, "Invalid recurring rule id"],
+      ["abc", { name: 5 }, 400, "Invalid recurring rule id"],
+      ["abc", { nextDate: null }, 400, "Invalid recurring rule id"],
+      ["3000000000", { name: 5 }, 404, "Recurring rule not found"],
+      ["3000000000", { startDate: "2030-01-01" }, 404, "Recurring rule not found"],
     ];
     for (const [id, body, status, message] of cases) {
       if (status === 200) {
@@ -500,7 +502,8 @@ describe("recurring HTTP parity", () => {
       }
       await expectError(`/api/b/1/recurring/${id}`, json("PUT", body), status, message);
     }
-    await expectError(`/api/b/1/recurring/${rule.id}`, { method: "PUT", body: "{" }, 500, "Failed to update recurring rule");
+    await expectError(`/api/b/1/recurring/${rule.id}`, { method: "PUT", body: "{" }, 400, "Invalid JSON body");
+    await expectError(`/api/b/1/recurring/${rule.id}`, { method: "PUT" }, 400, "Invalid JSON body");
     expect(await storedRule(rule.id)).toEqual(before);
     expect(await rows("SELECT * FROM payees WHERE name = $1", ["Rolled Back"])).toHaveLength(0);
     const foreign = await row<RecurringRule>("SELECT * FROM recurring_rules WHERE id = $1", [a.otherRule]);
@@ -519,8 +522,8 @@ describe("recurring HTTP parity", () => {
     for (const [id, status, message] of [
       ["999", 404, "Recurring rule not found"],
       [String(a.otherRule), 404, "Recurring rule not found"],
-      ["abc", 500, "Failed to delete recurring rule"],
-      ["3000000000", 500, "Failed to delete recurring rule"],
+      ["abc", 400, "Invalid recurring rule id"],
+      ["3000000000", 404, "Recurring rule not found"],
     ] as const) {
       await expectError(`/api/b/1/recurring/${id}`, { method: "DELETE" }, status, message);
     }
@@ -669,12 +672,12 @@ describe("recurring HTTP parity", () => {
       [{ ruleId: 999 }, 404, "Recurring rule not found"],
       [{ ruleId: a.otherRule }, 404, "Recurring rule not found"],
       [{ ruleId: -5 }, 404, "Recurring rule not found"],
-      [{ ruleId: 3_000_000_000 }, 500, "Failed to process recurring rules"],
+      [{ ruleId: 3_000_000_000 }, 404, "Recurring rule not found"],
     ];
     for (const [body, status, message] of cases) {
       await expectError("/api/b/1/recurring/process", json("POST", body), status, message);
     }
-    await expectError("/api/b/1/recurring/process", { method: "POST", body: "" }, 500, "Failed to process recurring rules");
+    await expectError("/api/b/1/recurring/process", { method: "POST", body: "" }, 400, "Invalid JSON body");
     expect(await processRules({})).toEqual({ success: true, transactionsCreated: 0, transactionIds: [], skipped: [] });
     const foreign = await row<RecurringRule>("SELECT * FROM recurring_rules WHERE id = $1", [a.otherRule]);
     expect(foreign.nextDate).toBe("2030-01-01");

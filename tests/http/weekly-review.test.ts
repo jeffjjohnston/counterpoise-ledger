@@ -168,8 +168,10 @@ describe("weekly review routes", () => {
       items: [{
         kind: "check", category: "duplicate", title: "Costco $142.10 twice",
         transactionIds: [data.first.id, data.second.id].sort((a, b) => a - b), recurringRuleId: null, dismissedAt: null,
-        // The register account of each transaction, so a link can open it.
-        transactions: [data.first.id, data.second.id].sort((a, b) => a - b).map((id) => ({ id, accountId: data.checking.id })),
+        // The register account of each transaction, so a link can open it, and
+        // its date and payee, so the link can name it without the ID.
+        transactions: [data.first.id, data.second.id].sort((a, b) => a - b)
+          .map((id) => ({ id, accountId: data.checking.id, date: day(-3), payee: "Costco" })),
       }],
     });
 
@@ -180,6 +182,8 @@ describe("weekly review routes", () => {
     expect(headers["anthropic-beta"]).toBe("server-side-fallback-2026-07-01");
     expect(body.model).toBe("claude-opus-5-5");
     expect(body.fallbacks).toBe("default");
+    // The owner does not see IDs: the model must not write one in its text.
+    expect(body.system).toMatch(/Never write an ID in the summary, a title, a detail or a reason/);
     const document = JSON.parse((body.messages as Array<{ content: string }>)[0].content);
     expect(document.period).toEqual({ start: day(-7), end: day(-1) });
     expect(document.transactions.map((t: { id: number }) => t.id)).toEqual([data.first.id, data.second.id]);
@@ -294,7 +298,10 @@ describe("weekly review routes", () => {
     expect((await client.request(`${REVIEW}/run`, json("POST"))).status).toBe(202);
     const again = await client.request(`${REVIEW}/run`, json("POST"));
     expect(again.status).toBe(409);
-    expect((await (await client.request(REVIEW)).json()).running).toMatchObject({ periodStart: day(-7) });
+    const running = await (await client.request(REVIEW)).json();
+    expect(running.running).toMatchObject({ periodStart: day(-7) });
+    // Today in the app's zone: the note form takes its first date from it.
+    expect(running.today).toBe(day(0));
     mock.release();
     await settle(client);
     expect(mock.requests).toHaveLength(1);

@@ -103,18 +103,23 @@ pub(crate) fn clef_account() -> Option<String> {
         .filter(|account| account.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
+/// The origin in place of the Cloudflare API's, which the HTTP tests set.
+pub(crate) fn clef_api_url() -> Option<String> {
+    setting("TYPESAFE_CLEF_API_URL")
+}
+
 /// The API token of that account, without the space around it.
 pub(crate) fn clef_token() -> Option<String> {
     setting("TYPESAFE_CLEF_API_TOKEN")
 }
 
-/// Read on each call: the integration is on, and the server has the account
-/// and the token for Cloudflare's Clef model. The settings keep the prefix
+/// Read on each call: the integration is on, and the server has a way to
+/// Cloudflare's Clef model, which is the Worker's AI binding, or an account
+/// and a token (`typesafe_client::provider`). The settings keep the prefix
 /// `TYPESAFE_` of the first provider, as the tables and the routes do.
 pub(crate) fn is_configured() -> bool {
     ledger_db::env::var("TYPESAFE_ENABLED").is_ok_and(|value| value == "true")
-        && clef_account().is_some()
-        && clef_token().is_some()
+        && crate::typesafe_client::provider().is_some()
 }
 
 /// `typesafeObservationSchema`: what the browser saw before the decision.

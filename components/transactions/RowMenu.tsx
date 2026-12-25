@@ -149,6 +149,22 @@ export function RowMenu({
     [getGoToAccounts, hasRowMenuActions, onNavigateToAccount, onNavigateToPayee, onToggleReconciled, onMoveToNextBusinessDay]
   );
 
+  // The ⋯ trigger that opened the menu says so with aria-expanded. The rows do
+  // not render when the menu opens or closes, so the attribute is set here, on
+  // the element. A ⋯ press on another row while the menu is open moves the
+  // menu without closing it, so the previous trigger is set back first. The
+  // row itself (Shift+F10) has no aria-haspopup and gets no attribute.
+  const expandedRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const opener = openerRef.current;
+    const trigger = menu && opener?.hasAttribute("aria-haspopup") ? opener : null;
+    if (expandedRef.current && expandedRef.current !== trigger) {
+      expandedRef.current.setAttribute("aria-expanded", "false");
+    }
+    trigger?.setAttribute("aria-expanded", "true");
+    expandedRef.current = trigger;
+  }, [menu]);
+
   // The menu takes the focus when it opens, and gives it back when it closes.
   useEffect(() => {
     if (menu) {

@@ -4,6 +4,8 @@ import { BookNavbar } from "@/components/layout/BookNavbar";
 import { BookRoleProvider } from "@/components/BookRoleProvider";
 import { BookChangesProvider } from "@/components/BookChangesProvider";
 import { FakeWebSocket } from "@/tests/helpers/web-socket";
+import { apiBook, apiUser } from "@/tests/helpers/api-fixtures";
+import type { Book } from "@/types/openapi";
 
 const pushMock = vi.fn();
 
@@ -16,12 +18,34 @@ vi.mock("@/lib/navigation", async () =>
 );
 
 // BookRoleProvider also fetches /api/books/1/members and /api/auth/me. Some
-// fetch mocks below answer only /api/books, or answer every URL alike. Those
-// extra calls then fail, or return the wrong shape. The provider reports a
-// failure with a toast, and no ToastProvider is mounted here. Members stays
-// empty and the current user id stays null. Neither affects the assertions
-// below.
+// fetch mocks below answer only /api/books: those extra calls then fail. The
+// provider reports a failure with a toast, and no ToastProvider is mounted
+// here. Members stays empty and the current user id stays null. Neither
+// affects the assertions below. A mocked success body must match the
+// contract (tests/setup-dom.ts), so `answerAllWith` gives the two their own.
 const renderNavbar = () => render(<BookRoleProvider><BookNavbar /></BookRoleProvider>);
+
+/** A book of the list. It has a role only when the test gives one. */
+function book(overrides: Partial<Book>): Book {
+  const { role, ...rest } = apiBook(overrides);
+  return overrides.role ? { ...rest, role } : rest;
+}
+
+const ok = (body: unknown) => ({ ok: true, json: async () => body }) as Response;
+
+/**
+ * A fetch mock that gives `books` for every URL, as the server would not:
+ * only the members and the current user of BookRoleProvider get their own
+ * bodies (no members, user 1).
+ */
+function answerAllWith(books: Book[]) {
+  return vi.fn(async (input: RequestInfo | URL) => {
+    const url = input.toString();
+    if (url === "/api/books/1/members") return ok([]);
+    if (url === "/api/auth/me") return ok(apiUser());
+    return ok(books);
+  });
+}
 
 describe("BookNavbar", () => {
   afterEach(() => {
@@ -42,7 +66,7 @@ describe("BookNavbar", () => {
       let failing = false;
       vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
         const url = input.toString();
-        if (url === "/api/books") return { ok: true, json: async () => [{ id: 1, name: "Primary Book" }] } as Response;
+        if (url === "/api/books") return { ok: true, json: async () => [book({ id: 1, name: "Primary Book" })] } as Response;
         if (url.includes("/sync/pending-count")) {
           polls++;
           if (failing) return { ok: false, status: 503, json: async () => ({ error: "busy" }) } as Response;
@@ -88,7 +112,7 @@ describe("BookNavbar", () => {
   it("the Settings item links to the settings page", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = input.toString();
-      if (url === "/api/books") return { ok: true, json: async () => [{ id: 1, name: "Primary Book", role: "owner" }] } as Response;
+      if (url === "/api/books") return { ok: true, json: async () => [book({ id: 1, name: "Primary Book", role: "owner" })] } as Response;
       // Both features are on, so no dot shows.
       if (url.includes("/settings/")) return { ok: true, json: async () => ({ enabled: true, configured: true }) } as Response;
       return { ok: false, status: 404, json: async () => ({}) } as Response;
@@ -104,7 +128,7 @@ describe("BookNavbar", () => {
     localStorage.clear();
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = input.toString();
-      if (url === "/api/books") return { ok: true, json: async () => [{ id: 1, name: "Primary Book", role: "owner" }] } as Response;
+      if (url === "/api/books") return { ok: true, json: async () => [book({ id: 1, name: "Primary Book", role: "owner" })] } as Response;
       if (url.includes("/settings/")) return { ok: true, json: async () => ({ enabled: false, configured: true }) } as Response;
       return { ok: false, status: 404, json: async () => ({}) } as Response;
     }));
@@ -115,10 +139,7 @@ describe("BookNavbar", () => {
   });
 
   it("shows Sign out in the user dropdown", async () => {
-    const fetchMock = vi.fn(async () => ({
-      ok: true,
-      json: async () => [{ id: 1, name: "Primary Book" }],
-    } as Response));
+    const fetchMock = answerAllWith([book({ id: 1, name: "Primary Book" })]);
     vi.stubGlobal("fetch", fetchMock);
 
     renderNavbar();
@@ -158,10 +179,7 @@ describe("BookNavbar", () => {
       listeners.forEach((fn) => fn({ matches } as MediaQueryListEvent));
     };
 
-    const fetchMock = vi.fn(async () => ({
-      ok: true,
-      json: async () => [{ id: 1, name: "Primary Book" }],
-    } as Response));
+    const fetchMock = answerAllWith([book({ id: 1, name: "Primary Book" })]);
     vi.stubGlobal("fetch", fetchMock);
 
     renderNavbar();
@@ -187,10 +205,7 @@ describe("BookNavbar", () => {
     // floats the underline mid-bar and halves the touch target. Height propagates
     // only when each wrapper stretches itself, is stretched by its parent, or
     // takes the full height of its parent.
-    const fetchMock = vi.fn(async () => ({
-      ok: true,
-      json: async () => [{ id: 1, name: "Primary Book" }],
-    } as Response));
+    const fetchMock = answerAllWith([book({ id: 1, name: "Primary Book" })]);
     vi.stubGlobal("fetch", fetchMock);
 
     renderNavbar();
@@ -215,10 +230,7 @@ describe("BookNavbar", () => {
   });
 
   it("shows primary nav items and hides secondary items behind More", async () => {
-    const fetchMock = vi.fn(async () => ({
-      ok: true,
-      json: async () => [{ id: 1, name: "Primary Book" }],
-    } as Response));
+    const fetchMock = answerAllWith([book({ id: 1, name: "Primary Book" })]);
     vi.stubGlobal("fetch", fetchMock);
 
     renderNavbar();
@@ -242,10 +254,7 @@ describe("BookNavbar", () => {
   });
 
   it("marks only the active desktop nav link with aria-current", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => ({
-      ok: true,
-      json: async () => [{ id: 1, name: "Primary Book" }],
-    } as Response)));
+    vi.stubGlobal("fetch", answerAllWith([book({ id: 1, name: "Primary Book" })]));
 
     renderNavbar();
     await waitFor(() => expect(screen.getByText("Primary Book")).toBeInTheDocument());
@@ -257,10 +266,7 @@ describe("BookNavbar", () => {
   });
 
   it("reveals Accounts, Payees, and Reports when More is clicked", async () => {
-    const fetchMock = vi.fn(async () => ({
-      ok: true,
-      json: async () => [{ id: 1, name: "Primary Book" }],
-    } as Response));
+    const fetchMock = answerAllWith([book({ id: 1, name: "Primary Book" })]);
     vi.stubGlobal("fetch", fetchMock);
 
     renderNavbar();
@@ -275,13 +281,7 @@ describe("BookNavbar", () => {
   });
 
   it("marks the current book with aria-current in the book dropdown", async () => {
-    const fetchMock = vi.fn(async () => ({
-      ok: true,
-      json: async () => [
-        { id: 1, name: "Primary Book" },
-        { id: 2, name: "Other Book" },
-      ],
-    } as Response));
+    const fetchMock = answerAllWith([book({ id: 1, name: "Primary Book" }), book({ id: 2, name: "Other Book" })]);
     vi.stubGlobal("fetch", fetchMock);
 
     renderNavbar();
@@ -313,7 +313,7 @@ describe("BookNavbar", () => {
         // list. Without it the provider gives the least privilege.
         return {
           ok: true,
-          json: async () => [{ id: 1, name: "Primary Book", upcomingDays: 30, userId: 1, role: "owner" }],
+          json: async () => [book({ id: 1, name: "Primary Book", upcomingDays: 30, userId: 1, role: "owner" })],
         } as Response;
       }
       if (url.includes("/sync/pending-count")) {
@@ -353,7 +353,7 @@ describe("BookNavbar", () => {
     // pill unrendered either way.
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = input.toString();
-      if (url === "/api/books") return { ok: true, json: async () => [{ id: 1, name: "Shared", upcomingDays: 30, userId: 9, role: "viewer" }] } as Response;
+      if (url === "/api/books") return { ok: true, json: async () => [book({ id: 1, name: "Shared", upcomingDays: 30, userId: 9, role: "viewer" })] } as Response;
       if (url.includes("/sync/pending-count")) return { ok: true, json: async () => ({ count: 0 }) } as Response;
       if (url.includes("/securities/prices-due")) {
         return {
@@ -385,6 +385,8 @@ describe("BookNavbar", () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = input.toString();
       if (url === "/api/books") return new Promise<Response>(() => {});
+      if (url === "/api/books/1/members") return ok([]);
+      if (url === "/api/auth/me") return ok(apiUser());
       return { ok: true, json: async () => ({}) } as Response;
     }));
     renderNavbar();

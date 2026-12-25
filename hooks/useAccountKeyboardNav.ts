@@ -7,6 +7,7 @@ import {
   flattenAccounts,
   flattenAccountTreeWithDepth,
 } from "@/lib/wasm-client";
+import { groupBySubtype, groupByType } from "@/lib/account-groups";
 import type { AccountWithBalance } from "@/types";
 
 /**
@@ -41,19 +42,12 @@ export function navigableAccountOrder(
   result.push(null);
 
   // 3. Accounts by type, respecting expanded state
-  const grouped = filtered.reduce(
-    (acc, account) => {
-      if (!acc[account.type]) acc[account.type] = [];
-      acc[account.type].push(account);
-      return acc;
-    },
-    {} as Record<string, typeof filtered>
-  );
+  const grouped = groupByType(filtered);
 
   const sortedTypes = ACCOUNT_TYPE_ORDER.filter((t) => grouped[t]);
   for (const type of sortedTypes) {
     if (!expandedTypes.has(type)) continue;
-    const typeAccounts = grouped[type];
+    const typeAccounts = grouped[type] ?? [];
     const treeAccounts = buildAccountTree(typeAccounts);
     const visibleRows = flattenAccountTreeWithDepth(treeAccounts).filter(
       ({ account }) => !account.isInvestmentCash
@@ -68,17 +62,9 @@ export function navigableAccountOrder(
         result.push(account.id);
       }
     } else {
-      const accountsBySubtype = visibleRows.reduce(
-        (acc, row) => {
-          const subtype = row.account.subtype || "other";
-          if (!acc[subtype]) acc[subtype] = [];
-          acc[subtype].push(row);
-          return acc;
-        },
-        {} as Record<string, typeof visibleRows>
-      );
+      const accountsBySubtype = groupBySubtype(visibleRows);
 
-      for (const [subtype, rows] of Object.entries(accountsBySubtype)) {
+      for (const [subtype, rows] of accountsBySubtype) {
         if (!expandedSubtypes.has(subtype)) continue;
         for (const { account } of rows) {
           result.push(account.id);

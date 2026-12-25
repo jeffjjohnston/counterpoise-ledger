@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { WeeklyReviewSettings } from "@/components/settings/WeeklyReviewSettings";
 import { useBookRole } from "@/components/BookRoleProvider";
-import { localToday } from "@/lib/features";
 import { WEEKLY_REVIEW_SETTINGS_EVENT } from "@/lib/weekly-review";
 import type { WeeklyReviewNote } from "@/types";
 
@@ -205,6 +204,9 @@ describe("WeeklyReviewSettings", () => {
     });
     const expiredPayrollNote = note({ id: 2, text: "Payroll recovers a tax underpayment.", appliesUntil: "2026-11-30", expired: true });
     const settings = { enabled: true, revision: 1, configured: true };
+    // Today in the app's zone, as the list gives it. It is far from the
+    // browser's today, so a form that reads the browser's clock fails.
+    const APP_TODAY = "2031-06-15";
 
     it("ignores an older list that arrives after a focus refresh", async () => {
       const first = Promise.withResolvers<Response>();
@@ -236,7 +238,7 @@ describe("WeeklyReviewSettings", () => {
           }
           return answer(settings);
         }
-        if (isNotesRead(url, init)) return answer({ notes });
+        if (isNotesRead(url, init)) return answer({ notes, today: APP_TODAY });
         const body = init?.body ? JSON.parse(String(init.body)) : {};
         if (method === "POST") {
           const created = note({ id: 9, text: body.text, appliesUntil: body.appliesUntil ?? null });
@@ -309,9 +311,13 @@ describe("WeeklyReviewSettings", () => {
     it("keeps the form and the text when the save fails", async () => {
       mockNotes([], { method: "POST", status: 409, error: "A book can have at most 50 notes." });
       render(<WeeklyReviewSettings bookId="1" bookName="Family" />);
-      fireEvent.click(await screen.findByRole("button", { name: /^add note$/i }));
-      // A new note cannot end in the past.
-      expect(screen.getByLabelText("Applies until")).toHaveAttribute("min", localToday());
+      // "Add note" shows before the list loads. The list gives today in the
+      // app's zone; before it, the form uses the browser's today. So wait
+      // for the list.
+      expect(await screen.findByText(/no notes yet/i)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: /^add note$/i }));
+      // A new note cannot end before today in the app's zone.
+      expect(screen.getByLabelText("Applies until")).toHaveAttribute("min", APP_TODAY);
       fireEvent.change(screen.getByLabelText("Note for later reviews"), { target: { value: "One more." } });
       fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
       expect(await screen.findByRole("alert")).toHaveTextContent("A book can have at most 50 notes.");
@@ -391,6 +397,77 @@ describe("WeeklyReviewSettings", () => {
       fireEvent.click(screen.getByRole("button", { name: /^delete reviews and notes$/i }));
       await waitFor(() => expect(screen.queryByText(united.text)).not.toBeInTheDocument());
       expect(await screen.findByText(/no notes yet/i)).toBeInTheDocument();
+    });
+
+    it("an expired note keeps its stored date, but a changed date must be today or later", async () => {
+      const calls = mockNotes([expiredPayrollNote]);
+      render(<WeeklyReviewSettings bookId="1" bookName="Family" />);
+      const row = await findRow(expiredPayrollNote.text);
+      fireEvent.click(within(row).getByRole("button", { name: /^edit$/i }));
+      const date = within(row).getByLabelText("Applies until");
+      // A date after the stored one but before today: the server refuses it.
+      fireEvent.change(date, { target: { value: "2026-12-05" } });
+      expect(date).toHaveAttribute("min", APP_TODAY);
+      expect(date).toBeInvalid();
+      fireEvent.click(within(row).getByRole("button", { name: /^save$/i }));
+      expect(calls.some((call) => call.init?.method === "PATCH")).toBe(false);
+      // The stored date again is valid, so the text stays editable.
+      fireEvent.change(date, { target: { value: "2026-11-30" } });
+      expect(date).toBeValid();
+      fireEvent.change(date, { target: { value: APP_TODAY } });
+      expect(date).toBeValid();
+      fireEvent.click(within(row).getByRole("button", { name: /^save$/i }));
+      expect(await screen.findByRole("status")).toHaveTextContent("Note saved.");
+      const patch = calls.find((call) => call.init?.method === "PATCH");
+      expect(JSON.parse(String(patch?.init?.body))).toEqual({ text: expiredPayrollNote.text, appliesUntil: APP_TODAY });
+    });
+
+    it("asks before Edit or Add note closes a changed form", async () => {
+      const confirm = vi.fn(() => false);
+      vi.stubGlobal("confirm", confirm);
+      mockNotes([united, expiredPayrollNote]);
+      render(<WeeklyReviewSettings bookId="1" bookName="Family" />);
+      const unitedRow = await findRow(united.text);
+      const add = screen.getByRole("button", { name: /^add note$/i });
+      fireEvent.click(add);
+      fireEvent.change(screen.getByLabelText("Note for later reviews"), { target: { value: "A draft." } });
+
+      // Edit on another note, then Add note again: each asks, and No keeps the draft.
+      fireEvent.click(within(unitedRow).getByRole("button", { name: /^edit$/i }));
+      await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+      fireEvent.click(add);
+      await waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
+      expect(screen.getByLabelText("Note for later reviews")).toHaveValue("A draft.");
+      expect(within(unitedRow).queryByLabelText("Note for later reviews")).not.toBeInTheDocument();
+
+      // Yes discards the draft and opens the edit.
+      confirm.mockReturnValue(true);
+      fireEvent.click(within(unitedRow).getByRole("button", { name: /^edit$/i }));
+      const edit = await within(unitedRow).findByLabelText("Note for later reviews");
+      expect(screen.getAllByLabelText("Note for later reviews")).toEqual([edit]);
+
+      // A changed edit form is protected the same way: from Edit on another note and from Add note.
+      confirm.mockReturnValue(false);
+      fireEvent.change(edit, { target: { value: "Changed." } });
+      const payrollRow = await findRow(expiredPayrollNote.text);
+      fireEvent.click(within(payrollRow).getByRole("button", { name: /^edit$/i }));
+      await waitFor(() => expect(confirm).toHaveBeenCalledTimes(4));
+      fireEvent.click(add);
+      await waitFor(() => expect(confirm).toHaveBeenCalledTimes(5));
+      expect(edit).toHaveValue("Changed.");
+      expect(screen.getAllByLabelText("Note for later reviews")).toEqual([edit]);
+    });
+
+    it("does not ask when the open form has no change", async () => {
+      const confirm = vi.fn(() => false);
+      vi.stubGlobal("confirm", confirm);
+      mockNotes([united]);
+      render(<WeeklyReviewSettings bookId="1" bookName="Family" />);
+      const row = await findRow(united.text);
+      fireEvent.click(screen.getByRole("button", { name: /^add note$/i }));
+      fireEvent.click(within(row).getByRole("button", { name: /^edit$/i }));
+      expect(within(row).getByLabelText("Note for later reviews")).toHaveValue(united.text);
+      expect(confirm).not.toHaveBeenCalled();
     });
 
     it("removes an action error and the open form when the book changes", async () => {

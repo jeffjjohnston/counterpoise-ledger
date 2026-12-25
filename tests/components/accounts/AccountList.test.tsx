@@ -22,8 +22,8 @@ describe("AccountList", () => {
       icon: null,
       balance: 2500,
       hasTransactions: true,
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
     };
 
     const accounts: AccountWithBalance[] = [
@@ -41,8 +41,8 @@ describe("AccountList", () => {
         balance: 10000,
       hasTransactions: true,
         children: [investmentCashAccount],
-        createdAt: new Date(),
-        updatedAt: new Date(),
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
       },
       investmentCashAccount,
       {
@@ -58,8 +58,8 @@ describe("AccountList", () => {
         icon: null,
         balance: 3000,
       hasTransactions: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
       },
     ];
 
@@ -90,8 +90,8 @@ describe("AccountList", () => {
       icon: null,
       balance: 5000,
       hasTransactions: true,
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
     };
 
     const childAccount: AccountWithBalance = {
@@ -107,8 +107,8 @@ describe("AccountList", () => {
       icon: null,
       balance: 2000,
       hasTransactions: true,
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
     };
 
     render(
@@ -150,8 +150,8 @@ describe("AccountList", () => {
         icon: null,
         balance: 5000,
       hasTransactions: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
       },
       {
         id: 2,
@@ -166,8 +166,8 @@ describe("AccountList", () => {
         icon: null,
         balance: 3000,
       hasTransactions: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
       },
     ];
 
@@ -202,8 +202,8 @@ describe("AccountList", () => {
         icon: null,
         balance: 1000,
       hasTransactions: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
       },
     ];
 
@@ -241,8 +241,8 @@ describe("AccountList", () => {
         icon: null,
         balance: -500000,
       hasTransactions: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
       },
     ];
 
@@ -254,5 +254,65 @@ describe("AccountList", () => {
 
     expect(screen.getByRole("link", { name: /Salary/ })).toBeInTheDocument();
     expect(screen.queryByText("Other")).not.toBeInTheDocument();
+  });
+
+  describe("owner labels", () => {
+    const account = (overrides: Partial<AccountWithBalance>): AccountWithBalance => ({
+      id: 1, bookId: 1, name: "Checking", type: "asset", subtype: "bank", parentId: null,
+      isActive: true, isFavorite: false, isInvestmentCash: false, icon: null, owner: null,
+      balance: 0, hasTransactions: true,
+      createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+      ...overrides,
+    });
+
+    it("shows each account's owner under its name, and nothing for an account with none", () => {
+      render(
+        <AccountList
+          accounts={[
+            account({ id: 1, name: "Joint Checking", owner: "Joint" }),
+            account({ id: 2, name: "Retirement", subtype: "investment", owner: "Sarah" }),
+            account({ id: 3, name: "Health Savings", subtype: "investment" }),
+            account({ id: 4, name: "Rewards Card", type: "liability", subtype: "credit_card", owner: "Sarah" }),
+          ]}
+          selectedAccountId={null}
+        />
+      );
+
+      expect(screen.getByRole("link", { name: "Joint Checking, owner Joint$0.00" })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: /^Retirement, owner Sarah\$/ })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: /^Rewards Card, owner Sarah\$/ })).toBeInTheDocument();
+      expect(within(screen.getByRole("link", { name: /^Health Savings/ })).queryByTestId("account-owner"))
+        .not.toBeInTheDocument();
+    });
+
+    it("gives one owner one color on every row, whatever the letter case", () => {
+      render(
+        <AccountList
+          accounts={[
+            account({ id: 1, name: "Brokerage", owner: "Sarah" }),
+            account({ id: 2, name: "Savings", owner: "sarah" }),
+            account({ id: 3, name: "Checking", owner: "Michael" }),
+          ]}
+          selectedAccountId={null}
+        />
+      );
+      const color = (name: string) =>
+        within(screen.getByRole("link", { name: new RegExp(`^${name}`) }))
+          .getByTestId("account-owner")
+          .className.match(/text-owner-\d/)?.[0];
+      expect(color("Brokerage")).toBe(color("Savings"));
+      expect(color("Checking")).not.toBe(color("Brokerage"));
+    });
+
+    it("shows a parent's owner on a sub-account that has none", () => {
+      const child = account({ id: 2, name: "Schwab:Bonds", parentId: 1, owner: null });
+      render(
+        <AccountList
+          accounts={[account({ id: 1, name: "Schwab", owner: "Joint", children: [child] }), child]}
+          selectedAccountId={null}
+        />
+      );
+      expect(screen.getByRole("link", { name: /^Bonds, owner Joint\$/ })).toBeInTheDocument();
+    });
   });
 });

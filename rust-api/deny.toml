@@ -56,3 +56,15 @@ allow = [
     "Unlicense",
     "Zlib",
 ]
+# MPL-2.0 for these crates only, not for every crate (decided 2026-12-15).
+# MPL-2.0 is copyleft for each file: a file of these crates that we change
+# must stay available under MPL-2.0. The one changed crate,
+# vendor/webauthn-rs-core, is in this repository and so is published with
+# its source.
+exceptions = [
+    { allow = ["MPL-2.0"], crate = "webauthn-rs" },
+    { allow = ["MPL-2.0"], crate = "webauthn-rs-core" },
+    { allow = ["MPL-2.0"], crate = "webauthn-rs-proto" },
+    { allow = ["MPL-2.0"], crate = "webauthn-attestation-ca" },
+    { allow = ["MPL-2.0"], crate = "crypto-glue" },
+]

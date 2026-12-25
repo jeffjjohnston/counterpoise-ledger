@@ -426,7 +426,7 @@ export function UpdatePricesModal({
                           )
                         }
                         disabled={fetching || saving || togglePending.has(security.id)}
-                        className="h-4 w-4 text-fg-accent focus:ring-fg-accent border-border rounded"
+                        className="h-4 w-4"
                       />
                     ) : (
                       <span className="text-sm text-fg-tertiary">—</span>

@@ -459,7 +459,7 @@ export function buildSimpleEntry(
 }
 
 const sortSplits = (splits: SplitInput[]) =>
-  [...splits].sort((a, b) => a.accountId - b.accountId || a.amount - b.amount);
+  splits.toSorted((a, b) => a.accountId - b.accountId || a.amount - b.amount);
 
 /** True when the two lists hold the same splits, in any order. */
 function sameSplits(before: SplitInput[], after: SplitInput[]) {

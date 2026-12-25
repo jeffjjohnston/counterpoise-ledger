@@ -1,11 +1,11 @@
-//! Cloudflare's Clef model through the Workers AI REST API: one request
-//! asks every Choice question. A missing or inconsistent answer rejects the
+//! Cloudflare's Clef model on Workers AI, through the Worker's binding or the
+//! REST API ([`Provider`]): one request asks every Choice question. A missing or inconsistent answer rejects the
 //! whole response, because code must not act on part of a bad response.
 //! Request bodies never enter logs.
 
 use crate::{
     platform,
-    typesafe::{clef_account, clef_token, is_configured},
+    typesafe::{clef_account, clef_api_url, clef_token, is_configured},
     typesafe_questions::CLEF_MODEL,
     validation::{from_json_bytes, js_number, js_stringify},
 };
@@ -122,17 +122,79 @@ fn check_answer(answer: &Value, criteria: &Map<String, Value>) -> Result<(), &'s
     Ok(())
 }
 
-/// The request URL. `TYPESAFE_CLEF_API_URL` replaces the origin: the HTTP
-/// parity tests point it at a local mock, so no test calls Cloudflare.
-fn url() -> Option<String> {
-    let origin = ledger_db::env::var("TYPESAFE_CLEF_API_URL")
-        .ok()
-        .filter(|origin| !origin.is_empty())
-        .unwrap_or_else(|| "https://api.cloudflare.com".to_owned());
-    Some(format!(
-        "{origin}/client/v4/accounts/{}/ai/run/@cf/cloudflare/{CLEF_MODEL}",
-        clef_account()?
-    ))
+/// How a request reaches Workers AI.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Provider {
+    /// The Worker's AI binding, which needs no credential. It answers with
+    /// the model's output itself.
+    Binding,
+    /// The REST API, for a server with no binding. It answers with the output
+    /// in the `result` of the Cloudflare envelope.
+    Rest { url: String, token: String },
+}
+
+/// The way that the settings give, or `None` when there is none.
+pub(crate) fn provider() -> Option<Provider> {
+    choose(
+        platform::has_ai(),
+        clef_api_url(),
+        clef_account(),
+        clef_token(),
+    )
+}
+
+/// The binding when the host has it, else the REST API with an account and a
+/// token. An `origin` (`TYPESAFE_CLEF_API_URL`) always takes the REST API and
+/// replaces its origin: the HTTP tests point it at a local mock.
+fn choose(
+    binding: bool,
+    origin: Option<String>,
+    account: Option<String>,
+    token: Option<String>,
+) -> Option<Provider> {
+    if binding && origin.is_none() {
+        return Some(Provider::Binding);
+    }
+    let origin = origin.unwrap_or_else(|| "https://api.cloudflare.com".to_owned());
+    Some(Provider::Rest {
+        url: format!(
+            "{origin}/client/v4/accounts/{}/ai/run/@cf/cloudflare/{CLEF_MODEL}",
+            account?
+        ),
+        token: token?,
+    })
+}
+
+/// Sends `body` to the model. The error is a failure to reach it.
+async fn send(provider: &Provider, body: String) -> Result<platform::Answer, ()> {
+    match provider {
+        Provider::Binding => platform::run_ai(&format!("@cf/cloudflare/{CLEF_MODEL}"), &body).await,
+        Provider::Rest { url, token } => {
+            platform::post_without_redirects(
+                url,
+                &[
+                    ("Authorization", &format!("Bearer {token}")),
+                    ("Content-Type", "application/json"),
+                ],
+                body,
+            )
+            .await
+        }
+    }
+}
+
+/// The model's output in the JSON of a successful answer.
+fn output<'a>(provider: &Provider, parsed: &'a Value) -> Result<&'a Value, &'static str> {
+    match provider {
+        Provider::Binding => Ok(parsed),
+        // The Cloudflare API puts the answer in `result`, with `success`.
+        Provider::Rest { .. } => {
+            if get(parsed, "success").and_then(Value::as_bool) != Some(true) {
+                return Err("provider_error");
+            }
+            get(parsed, "result").ok_or("invalid_response_schema")
+        }
+    }
 }
 
 /// `evaluate`. Each failure is the error code that the record stores.
@@ -143,9 +205,7 @@ pub(crate) async fn evaluate(
     if !is_configured() {
         return Err("unavailable");
     }
-    let (Some(url), Some(token)) = (url(), clef_token()) else {
-        return Err("unavailable");
-    };
+    let provider = provider().ok_or("unavailable")?;
     let body = json!({
         "model": CLEF_MODEL,
         "state": state,
@@ -163,18 +223,10 @@ pub(crate) async fn evaluate(
     });
     // AbortSignal.timeout(5000) covers the request and the body.
     // `redirect: "error"`: a redirect is a network error.
-    let authorization = format!("Bearer {token}");
     let exchange = platform::outbound(async {
-        let answer = platform::post_without_redirects(
-            &url,
-            &[
-                ("Authorization", &authorization),
-                ("Content-Type", "application/json"),
-            ],
-            js_stringify(&body),
-        )
-        .await
-        .map_err(|_| "network_error")?;
+        let answer = send(&provider, js_stringify(&body))
+            .await
+            .map_err(|()| "network_error")?;
         if (300..400).contains(&answer.status) {
             return Err("network_error");
         }
@@ -193,11 +245,7 @@ pub(crate) async fn evaluate(
     // Each refusal of the answer has its own code, all starting with
     // `invalid_response`, so that the stored records tell which check failed.
     let parsed: Value = from_json_bytes(&bytes).map_err(|_| "invalid_response_json")?;
-    // The Cloudflare API puts the answer in `result`, with `success`.
-    if get(&parsed, "success").and_then(Value::as_bool) != Some(true) {
-        return Err("provider_error");
-    }
-    let parsed = get(&parsed, "result").ok_or("invalid_response_schema")?;
+    let parsed = output(&provider, &parsed)?;
     if get(parsed, "model").and_then(Value::as_str) != Some(CLEF_MODEL) {
         return Err("invalid_response_model");
     }
@@ -225,6 +273,51 @@ mod tests {
         keys.iter()
             .map(|key| ((*key).to_owned(), json!("x")))
             .collect()
+    }
+
+    fn rest(origin: &str) -> Provider {
+        Provider::Rest {
+            url: format!("{origin}/client/v4/accounts/abc/ai/run/@cf/cloudflare/clef-2"),
+            token: "t".to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_binding_comes_before_the_rest_api_except_for_a_test_origin() {
+        let some = |value: &str| Some(value.to_owned());
+        let cloudflare = rest("https://api.cloudflare.com");
+        assert_eq!(choose(true, None, None, None), Some(Provider::Binding));
+        assert_eq!(
+            choose(true, None, some("abc"), some("t")),
+            Some(Provider::Binding)
+        );
+        assert_eq!(
+            choose(false, None, some("abc"), some("t")),
+            Some(cloudflare)
+        );
+        for binding in [true, false] {
+            assert_eq!(
+                choose(binding, some("http://mock"), some("abc"), some("t")),
+                Some(rest("http://mock"))
+            );
+            assert_eq!(choose(binding, some("http://mock"), None, some("t")), None);
+        }
+        assert_eq!(choose(false, None, None, some("t")), None);
+        assert_eq!(choose(false, None, some("abc"), None), None);
+    }
+
+    #[test]
+    fn only_the_rest_api_puts_the_output_in_an_envelope() {
+        let bare = json!({ "model": CLEF_MODEL, "answers": {} });
+        let envelope = json!({ "result": bare, "success": true });
+        let rest = rest("");
+        assert_eq!(output(&Provider::Binding, &bare), Ok(&bare));
+        assert_eq!(output(&rest, &envelope), Ok(&bare));
+        assert_eq!(output(&rest, &bare), Err("provider_error"));
+        assert_eq!(
+            output(&rest, &json!({ "success": true })),
+            Err("invalid_response_schema")
+        );
     }
 
     #[test]

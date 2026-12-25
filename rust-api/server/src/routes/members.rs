@@ -195,7 +195,7 @@ pub(crate) async fn add_member(
             "Failed to add member",
         )
         .await?;
-        let body: AddBookMemberBody = typed_body(&parse_json_body(body, "Failed to add member")?)?;
+        let body: AddBookMemberBody = typed_body(&parse_json_body(body)?)?;
         let (username, role) = (body.username.into_string(), body.role.as_str());
         let username = username.as_str();
         let user_key = format!("uid:{}", auth.user_id());
@@ -261,8 +261,7 @@ pub(crate) async fn change_member(
     )
     .await?;
     let target = target_id(&user_id)?;
-    let body: UpdateBookMemberBody =
-        typed_body(&parse_json_body(&body, "Failed to change member")?)?;
+    let body: UpdateBookMemberBody = typed_body(&parse_json_body(&body)?)?;
     let new_role = body.role.as_str();
     const FAILURE: &str = "Failed to change member";
     let member = write_transaction(&state.database, FAILURE, |tx| {

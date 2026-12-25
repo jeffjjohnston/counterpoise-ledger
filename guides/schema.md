@@ -123,6 +123,7 @@ writes their references.
   - Subtypes: `bank`, `credit_card`, `loan`, `investment`, `cash`, `other`
   - Special field: `isInvestmentCash` for auto-created investment cash accounts
   - `icon` (nullable): one emoji grapheme. **`null` means "inherit from the parent account" — never "no icon".** Resolved at render time by `resolveAccountIconSource()`; only `income`/`expense` accounts show a picker or resolve an icon for display
+  - `owner` (nullable, migration 0032): whose account this is, a free-text label such as a name or "Joint", trimmed, at most 40 characters. **It is a label only: it changes no one's access** (`book_members` decides that). `null` means none, and a sub-account with no owner shows its nearest ancestor's (`resolveAccountOwner()` in `lib/account-owners.ts`), so an investment account's cash follows it. The form offers it for `asset`/`liability` accounts; names that differ only in letter case are one owner. The transaction view's account list shows it under the name, one color per owner
 
 - **payees**: `name` stores the normalized spelling from creation or the latest
   rename. Names match without letter case within a book.
@@ -156,6 +157,13 @@ writes their references.
     effective date. The effective date needs `is_floating`: without it in
     the index, the list read each transaction row of the book. A test in
     `routes/payees.rs` asserts the query plan
+  - `idx_transactions_book_floating` (book_id, partial: `WHERE
+    is_floating`, migration 0033) holds only the floating rows. A query that
+    filters by effective date reads the settled rows by their stored date
+    through `idx_transactions_book_date_id` and the floating rows through
+    this index, because no date index can test the effective-date `CASE`.
+    The reconcile queue's candidate query (`candidate_sql()` in
+    `routes/reconcile.rs`) does this, and a test there asserts its plan
 
 - **transactionSplits**: Double-entry splits (debits/credits)
   - Positive amounts = debits, negative = credits
@@ -170,8 +178,9 @@ writes their references.
     assert the query plans
 
 - **securities**: Investment securities (stocks, ETFs, mutual funds)
-  - Fields: name, symbol, securityType (etf/mutual_fund/stock), fetchPrices, fixedPriceMicros
+  - Fields: name, symbol, securityType (etf/mutual_fund/stock), fetchPrices, fixedPriceMicros, promptPrices
   - `fixedPriceMicros` (nullable): a price that never moves — a money market fund at a $1.00 NAV. Non-null means fixed-price (see Fixed-Price Securities in [guides/securities-and-prices.md](securities-and-prices.md)); null means the price comes from `securityPrices`
+  - `promptPrices` (default true, migration 0031): false keeps the security out of the prices-due list. It does not change the valuation, which stays the newest recorded price
 
 - **securityPrices**: Historical price data per security per date
   - Composite key: securityId + priceDate
@@ -228,6 +237,10 @@ writes their references.
 - **apiKeys**: User API keys for MCP server authentication
   - Fields: `userId`, `name`, `keyHash` (scrypt), `keyPrefix` (first 8 chars for lookup), `lastUsedAt`
 
+- **passkeys** / **passkeyChallenges** (migration 0029): passkey sign-in for the iOS app ([api-contract.md](api-contract.md#passkey-sign-in))
+  - `passkeys`: `credentialId` (base64url, no padding, unique across all users), `userHandle` (the WebAuthn user ID, a UUID; the same for all the passkeys of a user), `credential` (the serialized webauthn-rs `Passkey`: the public key and the sign counter), `name`, `lastUsedAt`. Deleting the user deletes them
+  - `passkeyChallenges`: the state of a ceremony between its two requests, keyed by `challenge`. `kind` is `registration` or `authentication`; `userId`, `userHandle` and `name` are set for a registration only; `clientKey` for a sign-in only (the SHA-256 hex of the client's rate-limit key, never the address), for the cap of 10 waiting challenges per client. A finish deletes its row; a row is good until `expiresAt` (5 minutes), and each new challenge deletes the expired rows. A dump leaves the table out
+
 - **oauthClients** / **oauthGrants** / **oauthCodes** / **oauthTokens**: OAuth for `/api/mcp` (migration 0004, [mcp-server.md](mcp-server.md#oauth-for-custom-connectors))
   - `oauthClients` has no `userId`: any user can grant a client access. `clientId` is the HTTPS URL of a Client ID Metadata Document (`metadataDocument` 1, `fetchedAt` set) or a `cpc_` ID from registration. `redirectUris` is a JSON array. `resetTestDatabase` deletes these rows itself, because the `users` cascade does not reach them
   - `oauthGrants`: one approval on the consent page (`userId`, `clientId` → `oauthClients.id`). `resource` is the canonical MCP URI at grant time; a token whose grant has another `resource` is refused. To revoke deletes the grant, and its codes and tokens cascade
@@ -247,7 +260,7 @@ writes their references.
     - `resolutionStatus`: `pending`, `matched`, `created`, `ignored`
     - `reviewReason`: NULL, `plaid_modified` or `plaid_removed` (flags items needing human review)
     - CHECK constraints (migration 0019) limit both columns to these values. A write of another value fails with `CHECK constraint failed`. To add a value, add a migration that makes the table again with the new list (see [database-management.md](database-management.md#making-a-table-again)), and change the Rust code that reads the column in the same release
-    - `matchedTransactionId`: FK to local transaction when matched (manually or auto-matched)
+    - `matchedTransactionId`: FK to local transaction when matched (manually or auto-matched). `plaid_recon_matched_txn_idx` (migration 0030) leads with it: the auto-matcher's EXISTS check and the ON DELETE SET NULL action of a transaction delete look a bank row up by this column alone, and the older `(plaid_account_link_id, matched_transaction_id)` index cannot serve that. Keep the column first in any index that replaces it
     - `linkedAccountId` (migration 0020): the Counterpoise account that the link was made on. Each writer that links a row (the reconcile decisions and the auto-matcher) sets it, and each writer that removes a link (`UNLINK_SET`, Ignore, the transaction delete) sets it to NULL. The amount checks of a link (`LINK_AMOUNTS` in `reconcile.rs`, Keep) use it, not the current `plaidAccounts.counterpoiseAccountId`: a remap of the bank account to another account must not break the old links. A NULL on a linked row (a deleted account, or a row a test wrote) falls back to the current mapping. It has the cross-book triggers of 0006
   - `weeklyReviews` (migration 0007): one run of the weekly review
     ([weekly-review.md](weekly-review.md)). `source` is `schedule` or `manual`

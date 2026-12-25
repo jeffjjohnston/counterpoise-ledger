@@ -55,23 +55,24 @@ fn load_accounts(
         bool,
         bool,
         Option<String>,
+        Option<String>,
         NaiveDateTime,
         NaiveDateTime,
     );
     let rows: Vec<Row> = sql.query(
         &format!(
-            "SELECT id, name, type, subtype, parent_id, is_active, is_favorite, is_investment_cash, icon, created_at, updated_at
+            "SELECT id, name, type, subtype, parent_id, is_active, is_favorite, is_investment_cash, icon, owner, created_at, updated_at
              FROM accounts WHERE book_id = ?1 {ONLY} ORDER BY id"
         ),
         &params![book_id, ids],
     )?;
     Ok(rows
         .into_iter()
-        .map(|(id, name, kind, subtype, parent_id, is_active, is_favorite, is_investment_cash, icon, created_at, updated_at)| {
+        .map(|(id, name, kind, subtype, parent_id, is_active, is_favorite, is_investment_cash, icon, owner, created_at, updated_at)| {
             json!({
                 "id": id, "name": name, "type": kind, "subtype": subtype, "parentId": parent_id,
                 "isActive": is_active, "isFavorite": is_favorite, "isInvestmentCash": is_investment_cash,
-                "icon": icon, "createdAt": iso(created_at), "updatedAt": iso(updated_at),
+                "icon": icon, "owner": owner, "createdAt": iso(created_at), "updatedAt": iso(updated_at),
             })
         })
         .collect())
@@ -104,11 +105,13 @@ fn load_securities(
         String,
         bool,
         Option<i64>,
+        bool,
         NaiveDateTime,
     );
     let rows: Vec<Row> = sql.query(
         &format!(
-            "SELECT id, name, symbol, security_type, fetch_prices, fixed_price_micros, created_at
+            "SELECT id, name, symbol, security_type, fetch_prices, fixed_price_micros,
+                    prompt_prices, created_at
              FROM securities WHERE book_id = ?1 {ONLY} ORDER BY id"
         ),
         &params![book_id, ids],
@@ -116,10 +119,20 @@ fn load_securities(
     Ok(rows
         .into_iter()
         .map(
-            |(id, name, symbol, security_type, fetch_prices, fixed_price_micros, created_at)| {
+            |(
+                id,
+                name,
+                symbol,
+                security_type,
+                fetch_prices,
+                fixed_price_micros,
+                prompt_prices,
+                created_at,
+            )| {
                 json!({
                     "id": id, "name": name, "symbol": symbol, "securityType": security_type,
                     "fetchPrices": fetch_prices, "fixedPriceMicros": fixed_price_micros,
+                    "promptPrices": prompt_prices,
                     "createdAt": iso(created_at),
                 })
             },

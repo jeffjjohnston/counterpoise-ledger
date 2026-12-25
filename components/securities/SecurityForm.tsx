@@ -10,12 +10,15 @@ import { formatPriceMicrosInput } from "@/lib/wasm-client";
 import type { Security } from "@/types/db";
 
 interface SecurityFormProps {
-  security?: Security;
+  /** The fields that the form edits. The list and the detail page each give their own row. */
+  security?: Pick<Security, "name" | "symbol" | "securityType" | "fixedPriceMicros"> &
+    Partial<Pick<Security, "promptPrices">>;
   onSubmit: (data: {
     name: string;
     symbol: string;
     securityType: Security["securityType"];
     fixedPriceMicros: number | null;
+    promptPrices: boolean;
   }) => void | Promise<unknown>;
   onCancel: () => void;
 }
@@ -43,6 +46,8 @@ export function SecurityForm({ security, onSubmit, onCancel }: SecurityFormProps
       : ""
   );
 
+  const [promptPrices, setPromptPrices] = useState(security?.promptPrices ?? true);
+
   const [fixedPriceError, setFixedPriceError] = useState<string | null>(null);
 
   const parsedFixedPrice = evaluateExpression(fixedPrice);
@@ -66,7 +71,7 @@ export function SecurityForm({ security, onSubmit, onCancel }: SecurityFormProps
 
     setFixedPriceError(null);
     // One save at a time: a second submit during the request is dropped.
-    void submitGuard.run(() => onSubmit({ name, symbol, securityType, fixedPriceMicros }));
+    void submitGuard.run(() => onSubmit({ name, symbol, securityType, fixedPriceMicros, promptPrices }));
   };
 
   return (
@@ -109,7 +114,7 @@ export function SecurityForm({ security, onSubmit, onCancel }: SecurityFormProps
               setHasFixedPrice(event.target.checked);
               setFixedPriceError(null);
             }}
-            className="h-4 w-4 text-fg-accent focus:ring-fg-accent border-border rounded"
+            className="h-4 w-4"
           />
           <span>Fixed price</span>
         </label>
@@ -135,6 +140,27 @@ export function SecurityForm({ security, onSubmit, onCancel }: SecurityFormProps
           </div>
         )}
       </div>
+
+      {/* A fixed-price security is never in the prices due list, so the
+          choice has no effect there. The stored value stays as it is. */}
+      {!hasFixedPrice && (
+        <div className="space-y-1">
+          <label className="flex items-center gap-2 text-sm text-fg">
+            <input
+              type="checkbox"
+              checked={!promptPrices}
+              onChange={(event) => setPromptPrices(!event.target.checked)}
+              aria-describedby="security-no-prompt-hint"
+              className="h-4 w-4"
+            />
+            <span>Don&apos;t prompt for prices</span>
+          </label>
+          <p id="security-no-prompt-hint" className="pl-6 text-xs text-fg-tertiary">
+            For a fund priced only on statements. It stays out of the prices
+            due list and keeps its last price until you enter a new one.
+          </p>
+        </div>
+      )}
 
       <div className="flex justify-end gap-3 pt-4">
         <Button type="button" variant="secondary" onClick={onCancel}>

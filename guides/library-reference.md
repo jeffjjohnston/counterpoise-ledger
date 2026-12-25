@@ -224,6 +224,15 @@ enforces every level regardless of what the client shows
   shows for an account (an investment account uses its market value plus
   the balance of its cash child). `computeNetWorth()`: the dashboard total.
   The net worth history route in Rust checks its result against this
+- `/lib/account-groups.ts` - `groupByType()` and `groupBySubtype()`: the
+  groups of the accounts page, its mobile cards and
+  `useAccountKeyboardNav`, which must agree so that the arrow keys walk the
+  list on screen. Built on `Object.groupBy`; a row with no subtype goes
+  under "other"
+- `/lib/account-owners.ts` - `resolveAccountOwner()` (an account's owner
+  label, else its nearest ancestor's), `bookOwnerNames()` (each owner once,
+  without case) and `ownerColorClass()` (an owner's `text-owner-N` color, by
+  its place in the sorted names, so one owner keeps one color)
 - `/lib/csv.ts` - CSV export: `csvEscape()`, `datedCsvFilename()`,
   `triggerDownload()`
 - `/lib/merge-transactions.ts` - `mergeTransactionsForDisplay()` interleaves
@@ -344,7 +353,10 @@ Database code that the server and `ledger-cli` both run:
 - `dump.rs` - `dump()` and `load()`: the portable JSON dump that moves the
   data between a file and a Durable Object. `dump_json()` writes the same
   dump as text a row at a time; use it to store a dump, because a tree of
-  JSON values takes several times the memory of its text. `load()` reads a
+  JSON values takes several times the memory of its text. It sizes its
+  buffer exactly with a counting pass (`dump_len()`); `dump_into()` writes
+  into a buffer the caller sized, as the Worker export does to leave room
+  for `age::encrypt_in_place()`. `load()` reads a
   dump into a new file, and `dump::import()` reads one into a migrated database
   with no user, as the admin import route does
 - `sync_floor.rs` - `SYNC_FLOOR_BOOK_ID` and the floor marker that a
@@ -407,7 +419,9 @@ Shared server modules:
   `post_without_redirects()` is the POST of a client that sends a key (the
   weekly review, TypeSafe): it hands back a 3xx instead of following it. On
   wasm32 it calls `fetch` itself with `redirect: "manual"`, since reqwest
-  cannot refuse a redirect there
+  cannot refuse a redirect there. `run_ai()` runs a model through the
+  Worker's Workers AI binding, and `has_ai()` tells whether there is one:
+  natively there never is
 - `hosted.rs` - `start()`, the Worker's version of the native start: it
   checks the version, the zone and the migrations, asks
   for the stepped lot rebuild when trades exist and no lot does, and returns an `App`:
@@ -499,6 +513,7 @@ One module per route area. `routes/mod.rs` registers each entry of
 | `/rust-api/cli/src/import_moneydance/mod.rs` | Moneydance import orchestration, run by `ledger-cli import-moneydance` and `npm run import:moneydance` |
 | `/rust-api/server/src/mcp/` | The MCP server: the tool registry, the stdio and HTTP transports, WebMCP, and one handler module per tool group. See [mcp-server.md](mcp-server.md) |
 | `/rust-api/server/src/oauth/` | OAuth 2.1 for `/api/mcp`, on when `COUNTERPOISE_PUBLIC_URL` is set. See [mcp-server.md](mcp-server.md#oauth-for-custom-connectors) |
+| `/rust-api/server/src/routes/passkeys.rs` | Passkey sign-in (WebAuthn), on when `COUNTERPOISE_PASSKEY_RP_ID` is set. See [api-contract.md](api-contract.md#passkey-sign-in). It uses the patched `rust-api/vendor/webauthn-rs-core` |
 | `/rust-api/server/mcp-tools.json` | The source of each MCP tool's name, title, description, annotations and input schema |
 | `/rust-api/server/src/openapi/` | The source of `openapi/openapi.json` |
 | `/rust-api/server/src/security.rs` | The only copy of the session gate, the cross-origin write check and the security headers: `protect()` adds the headers (HSTS when `ENABLE_HSTS=true`), the cross-origin write check, the API gate (401 for an `/api/` request without credentials, before the router), and the gate for unmatched paths (404 for `/api/`, a redirect to `/login` for a page without a session). `page_gate()` is that page decision alone, which the Worker also runs |

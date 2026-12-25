@@ -30,7 +30,8 @@ describe("MCP weekly review tool", () => {
     it("returns the state of a book that has not opted in", async () => {
       const { data, isError } = await callTool("get_weekly_review", { bookId });
       expect(isError).toBe(false);
-      expect(data).toEqual({ configured: false, enabled: false, latest: null, running: null, lastFailure: null, notes: [] });
+      // today: the date in the app's zone, against which a note expires.
+      expect(data).toEqual({ configured: false, enabled: false, latest: null, running: null, lastFailure: null, today: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), notes: [] });
     });
 
     it("lists the notes of the book", async () => {

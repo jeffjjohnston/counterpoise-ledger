@@ -31,6 +31,16 @@ export function formatPeriod(start: string, end: string): string {
   return startMonth === endMonth ? `${from} – ${endDay}` : `${from} – ${MONTHS[endMonth - 1]} ${endDay}`;
 }
 
+/**
+ * The text of a link to a transaction of an item: "Costco, Oct 5", or
+ * "Transaction on Oct 5" without a payee. Never the ID: it means nothing to the user.
+ */
+export function transactionLabel(date: string, payee: string | null): string {
+  const [, month, day] = date.split("-").map(Number);
+  const when = `${MONTHS[month - 1]} ${day}`;
+  return payee ? `${payee}, ${when}` : `Transaction on ${when}`;
+}
+
 /** The settings section sends this window event after a successful save. */
 export const WEEKLY_REVIEW_SETTINGS_EVENT = "counterpoise:weekly-review-settings";
 

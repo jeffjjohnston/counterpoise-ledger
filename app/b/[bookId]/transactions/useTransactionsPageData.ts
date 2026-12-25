@@ -26,6 +26,7 @@ import type {
   DisplayTransaction,
   TransactionWithSplits,
 } from "@/types";
+import type { ResponseOf } from "@/types/openapi";
 
 const PAGE_SIZE = REGISTER_PAGE_SIZE;
 /**
@@ -133,15 +134,15 @@ async function fetchRefreshSnapshot(context: RefreshContext, request: RefreshReq
   // too: on a cold load these requests are already on their way.
   const urls = registerSnapshotUrls(bookId, accountId, today, showUpcoming);
   const init = { signal };
-  const accountList = apiGet<AccountWithBalance[]>(urls.accounts, init);
+  const accountList = apiGet<ResponseOf<"listAccounts">>(urls.accounts, init);
   if (pickAccount) {
     const target = preferredAccountId(flattenAccounts(await accountList), bookId);
     if (target !== null) return { redirectTo: target } as const;
   }
   // The optional panels start now and are awaited below, with the page.
   const panels = Promise.all([
-    apiGet<AccountMarketValue[]>(urls.accountValues, init).catch(() => []),
-    apiGet<Array<{ id: number; name: string }>>(urls.payees, init).catch(() => []),
+    apiGet<ResponseOf<"listAccountMarketValues">>(urls.accountValues, init).catch(() => []),
+    apiGet<ResponseOf<"listPayees">>(urls.payees, init).catch(() => []),
     urls.projected ? apiGet<DisplayTransaction[]>(urls.projected, init).catch(() => []) : Promise.resolve([]),
     apiGet<DisplayTransaction[]>(urls.pending, init).catch(() => []),
   ]);

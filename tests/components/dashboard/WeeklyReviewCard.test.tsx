@@ -17,7 +17,7 @@ const review = {
   summary: "Costco was entered twice.", error: null, model: "claude-opus-5-5",
   startedAt: "2026-10-12T05:00:00Z", completedAt: "2026-10-12T05:01:00Z",
   items: [
-    { id: 1, kind: "check", category: "duplicate", title: "Costco $142.10 twice", detail: "Two equal rows.", transactionIds: [10, 11], transactions: [{ id: 10, accountId: 3 }, { id: 11, accountId: null }], recurringRuleId: null, dismissedAt: null },
+    { id: 1, kind: "check", category: "duplicate", title: "Costco $142.10 twice", detail: "Two equal rows.", transactionIds: [10, 11, 12], transactions: [{ id: 10, accountId: 3, date: "2026-10-05", payee: "Costco" }, { id: 11, accountId: null, date: "2026-10-06", payee: null }, { id: 12, accountId: null, date: null, payee: null }], recurringRuleId: null, dismissedAt: null },
     { id: 2, kind: "insight", category: "spending_change", title: "Groceries up 30%", detail: "Above your average.", transactionIds: [], transactions: [], recurringRuleId: null, dismissedAt: null },
     { id: 3, kind: "check", category: "missed_payment", title: "Rent not seen", detail: "Expected on the 1st.", transactionIds: [], transactions: [], recurringRuleId: 4, dismissedAt: null },
   ],
@@ -36,7 +36,7 @@ const savedNote = {
 };
 
 function state(overrides: Partial<WeeklyReviewState> = {}): WeeklyReviewState {
-  return { configured: true, enabled: true, latest: review as unknown as WeeklyReviewState["latest"], running: null, lastFailure: null, ...overrides };
+  return { configured: true, enabled: true, latest: review as unknown as WeeklyReviewState["latest"], running: null, lastFailure: null, today: "2026-10-13", ...overrides };
 }
 
 /** The state as the server gives it: a dismissed item is not in the list. */
@@ -70,8 +70,12 @@ describe("WeeklyReviewCard", () => {
     expect(screen.getByRole("heading", { name: "Check" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Insights" })).toBeInTheDocument();
     // The register opens on the account first; without it, it jumps to the favorite account.
-    expect(screen.getByRole("link", { name: /transaction 10/i })).toHaveAttribute("href", "/b/1/transactions?accountId=3&highlight=10");
-    expect(screen.getByRole("link", { name: /transaction 11/i })).toHaveAttribute("href", "/b/1/transactions?highlight=11");
+    // A link names the payee and the date, never the ID: the ID means nothing to the user.
+    expect(screen.getByRole("link", { name: "Costco, Oct 5" })).toHaveAttribute("href", "/b/1/transactions?accountId=3&highlight=10");
+    expect(screen.getByRole("link", { name: "Transaction on Oct 6" })).toHaveAttribute("href", "/b/1/transactions?highlight=11");
+    // A deleted transaction has nothing to open.
+    expect(screen.getByText("Deleted transaction")).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: /transaction|costco/i })).toHaveLength(2);
   });
 
   it("renders nothing when the server is not configured", async () => {
@@ -314,6 +318,39 @@ describe("WeeklyReviewCard", () => {
     expect(field).toHaveValue("Keep this");
     fireEvent.keyDown(field, { key: "Escape" });
     await waitFor(() => expect(field).not.toBeInTheDocument());
+  });
+
+  it("takes the first date of a note from the server's today, not the browser's", async () => {
+    mockFetch(() => state({ today: "2031-06-15" }));
+    render(<WeeklyReviewCard bookId="1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add note to Costco $142.10 twice" }));
+    const date = screen.getByLabelText("Applies until");
+    expect(date).toHaveAttribute("min", "2031-06-15");
+    fireEvent.change(date, { target: { value: "2031-06-14" } });
+    expect(date).toBeInvalid();
+  });
+
+  it("asks before Add note on another item or the same item closes a draft", async () => {
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    mockFetch(() => state());
+    render(<WeeklyReviewCard bookId="1" />);
+    const costco = await screen.findByRole("button", { name: "Add note to Costco $142.10 twice" });
+    const rent = screen.getByRole("button", { name: "Add note to Rent not seen" });
+    fireEvent.click(costco);
+    const field = screen.getByLabelText("Note for later reviews");
+    fireEvent.change(field, { target: { value: "Keep this" } });
+    fireEvent.click(rent);
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    fireEvent.click(costco);
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
+    expect(field).toHaveValue("Keep this");
+    expect(rent).toHaveAttribute("aria-expanded", "false");
+    confirm.mockReturnValue(true);
+    fireEvent.click(rent);
+    await waitFor(() => expect(rent).toHaveAttribute("aria-expanded", "true"));
+    expect(field).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Note for later reviews")).toHaveValue("");
   });
 
   it("Cancel and Escape close the form and give the focus back to Add note", async () => {

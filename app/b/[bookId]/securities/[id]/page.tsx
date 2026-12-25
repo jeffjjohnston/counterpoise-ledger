@@ -10,7 +10,7 @@ import { StockSplitEditForm } from "@/components/securities/StockSplitEditForm";
 import { PriceHistoryChart } from "@/components/securities/PriceHistoryChart";
 import { PriceHistoryEditForm } from "@/components/securities/PriceHistoryEditForm";
 import { SecurityLotsTable, type OpenLot } from "@/components/securities/SecurityLotsTable";
-import { formatCurrency, formatDate } from "@/lib/wasm-client";
+import { formatCurrency, formatDate, getEffectiveDate } from "@/lib/wasm-client";
 import { cn } from "@/lib/utils";
 import { useBookId } from "@/hooks/useBookId";
 import { useBookRole } from "@/components/BookRoleProvider";
@@ -18,22 +18,21 @@ import { useLiveReload } from "@/components/BookChangesProvider";
 import { useLatestRequest } from "@/hooks/useLatestRequest";
 import { ApiError, apiGet, apiPut, apiDelete, toMessage } from "@/lib/api-client";
 import { useToast } from "@/components/ui/ToastProvider";
+import {
+  TRANSACTION_CONFLICT_MESSAGE,
+  deleteTransactionRequest,
+  isTransactionConflict,
+  putTransaction,
+} from "@/lib/transaction-requests";
+import type { TransactionWithSplits } from "@/types";
 import type { Security } from "@/types/db";
 import { usePageTitle } from "@/hooks/usePageTitle";
+import type { ResponseOf, SecurityAccountPosition, SecurityDetailSecurity } from "@/types/openapi";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { LoadingRegion } from "@/components/ui/LoadingRegion";
 
-type SecurityDetail = Security & {
-  latestPriceMicros: number | null;
-  latestPriceDate: string | null;
-};
-
-type PositionByAccount = {
-  accountId: number;
-  accountName: string;
-  isActive: boolean;
-  sharesMicros: number;
-  costBasisCents: number;
-  marketValueCents: number | null;
-};
+type SecurityDetail = SecurityDetailSecurity;
+type PositionByAccount = SecurityAccountPosition;
 
 type SecuritySplit = {
   id: number;
@@ -173,8 +172,8 @@ function usePagedList() {
       const current = state.current;
       current.generation++;
       current.replacing++;
-      let finish = () => {};
-      current.settled = new Promise<void>((resolve) => { finish = resolve; });
+      const { promise, resolve: finish } = Promise.withResolvers<void>();
+      current.settled = promise;
       let open = true;
       return {
         isLatest,
@@ -195,6 +194,19 @@ function usePagedList() {
     },
     settled: () => state.current.settled,
   }), [replaceRequest]);
+}
+
+/** The values of the stock split editor, from the transaction read when it opened. */
+function stockSplitFormValues(split: SecuritySplit, transaction: TransactionWithSplits) {
+  const row = transaction.investmentSplits.find((candidate) => candidate.id === split.id);
+  return {
+    ...split,
+    // The list shows the effective date, and the form keeps that.
+    transactionDate: getEffectiveDate(transaction),
+    transactionDescription: transaction.description,
+    splitNumerator: row?.splitNumerator ?? split.splitNumerator,
+    splitDenominator: row?.splitDenominator ?? split.splitDenominator,
+  };
 }
 
 export default function SecurityDetailPage() {
@@ -219,6 +231,19 @@ export default function SecurityDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [showEditModal, setShowEditModal] = useState(false);
   const [editingSplit, setEditingSplit] = useState<SecuritySplit | null>(null);
+  // The transaction of the stock split in the editor, read when the editor
+  // opens. The form shows its values and the save sends its updatedAt, so a
+  // change that another member made after this read is refused (409), not
+  // overwritten. The list row has no updatedAt to send.
+  const [splitTransaction, setSplitTransaction] = useState<TransactionWithSplits | null>(null);
+  const editingSplitTransaction =
+    editingSplit && splitTransaction?.id === editingSplit.transactionId ? splitTransaction : null;
+  // Each opening reads again. The read of an earlier opening is dropped, so
+  // the form never mounts with old values beside a newer updatedAt.
+  const openSplitEditor = (split: SecuritySplit) => {
+    setSplitTransaction(null);
+    setEditingSplit(split);
+  };
   const [editingPrice, setEditingPrice] = useState<SecurityPriceHistoryRow | null>(null);
   const [activeTab, setActiveTab] = useState<string>("priceHistory");
   const loadMorePricesRef = useRef<HTMLDivElement>(null);
@@ -239,9 +264,9 @@ export default function SecurityDetailPage() {
 
   const fetchSecurityDetail = useCallback(async () => {
     const isLatest = detailRequest();
-    let data: { security: SecurityDetail; positionsByAccount?: PositionByAccount[] };
+    let data: ResponseOf<"getSecurityDetail">;
     try {
-      data = await apiGet<typeof data>(`/api/b/${bookId}/securities/${securityId}/detail`);
+      data = await apiGet<ResponseOf<"getSecurityDetail">>(`/api/b/${bookId}/securities/${securityId}/detail`);
     } catch (fetchError) {
       if (isLatest()) throw fetchError;
       return;
@@ -343,7 +368,7 @@ export default function SecurityDetailPage() {
     const isLatest = lotsRequest();
     let data: OpenLot[];
     try {
-      data = await apiGet<OpenLot[]>(`/api/b/${bookId}/securities/${securityId}/lots`);
+      data = await apiGet<ResponseOf<"listSecurityLots">>(`/api/b/${bookId}/securities/${securityId}/lots`);
     } catch (fetchError) {
       if (isLatest()) throw fetchError;
       return;
@@ -555,49 +580,84 @@ export default function SecurityDetailPage() {
     }
   };
 
+  useEffect(() => {
+    if (!editingSplit) return;
+    const controller = new AbortController();
+    apiGet<TransactionWithSplits>(`/api/b/${bookId}/transactions/${editingSplit.transactionId}`, {
+      signal: controller.signal,
+    })
+      .then(setSplitTransaction)
+      .catch((e) => {
+        if (controller.signal.aborted) return;
+        toast.error(toMessage(e, "Failed to load the stock split"));
+        setEditingSplit(null);
+      });
+    return () => controller.abort();
+  }, [bookId, editingSplit, toast]);
+
+  /** Another member changed the stock split: close the editor and show the latest. */
+  const stockSplitConflict = async () => {
+    toast.error(TRANSACTION_CONFLICT_MESSAGE);
+    setEditingSplit(null);
+    await Promise.all([fetchSecurityDetail(), fetchSplits(0, false)]);
+  };
+
   const handleUpdateStockSplit = async (data: {
     date: string;
     description: string;
     splitNumerator: number;
     splitDenominator: number;
   }) => {
-    if (!editingSplit) {
+    if (!editingSplitTransaction) {
       return;
     }
 
-    // Deliberately not caught here: StockSplitEditForm's own try/catch around
-    // this call is what clears its `isSubmitting` state and shows the
-    // failure. Catching (and not rethrowing) at this level would resolve the
-    // child's await instead of rejecting it, so its catch would never run and
-    // the form would stay disabled forever with no way to retry.
-    await apiPut(`/api/b/${bookId}/transactions/${editingSplit.transactionId}`, {
-      date: data.date,
-      description: data.description,
-      investmentSplits: [
-        {
-          securityId: security?.id,
-          action: "split",
-          sharesMicros: 0,
-          priceMicros: 0,
-          feesCents: 0,
-          splitNumerator: data.splitNumerator,
-          splitDenominator: data.splitDenominator,
-        },
-      ],
-    });
+    // Only a conflict is caught here: StockSplitEditForm's own try/catch
+    // around this call is what clears its `isSubmitting` state and shows
+    // any other failure. Catching (and not rethrowing) it at this level would
+    // resolve the child's await instead of rejecting it, so its catch would
+    // never run and the form would stay disabled with no way to retry. A
+    // conflict closes the form instead.
+    try {
+      await putTransaction(bookId, editingSplitTransaction, {
+        date: data.date,
+        description: data.description,
+        investmentSplits: [
+          {
+            securityId: security?.id,
+            action: "split",
+            sharesMicros: 0,
+            priceMicros: 0,
+            feesCents: 0,
+            splitNumerator: data.splitNumerator,
+            splitDenominator: data.splitDenominator,
+          },
+        ],
+      });
+    } catch (e) {
+      if (!isTransactionConflict(e)) throw e;
+      await stockSplitConflict();
+      return;
+    }
 
     setEditingSplit(null);
     await Promise.all([fetchSecurityDetail(), fetchSplits(0, false)]);
   };
 
   const handleDeleteStockSplit = async () => {
-    if (!editingSplit) {
+    if (!editingSplitTransaction) {
       return;
     }
 
-    // Deliberately not caught here — see handleUpdateStockSplit above.
+    // Only a conflict is caught here — see handleUpdateStockSplit above.
     // StockSplitEditForm.handleDelete's own catch clears `isDeleting`.
-    await apiDelete(`/api/b/${bookId}/transactions/${editingSplit.transactionId}`);
+    try {
+      await deleteTransactionRequest(bookId, editingSplitTransaction);
+    } catch (e) {
+      if (!isTransactionConflict(e)) throw e;
+      await stockSplitConflict();
+      return;
+    }
     setEditingSplit(null);
     await Promise.all([fetchSecurityDetail(), fetchSplits(0, false)]);
   };
@@ -644,12 +704,12 @@ export default function SecurityDetailPage() {
   if (loading) {
     return (
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="animate-pulse space-y-4">
-          <div className="h-8 w-48 bg-surface-tertiary rounded" />
-          <div className="h-32 bg-surface-tertiary rounded-lg" />
-          <div className="h-64 bg-surface-tertiary rounded-lg" />
-          <div className="h-64 bg-surface-tertiary rounded-lg" />
-        </div>
+        <LoadingRegion label="Loading the security" className="space-y-4">
+          <Skeleton className="h-8 w-48 rounded" />
+          <Skeleton className="h-32 rounded-lg" />
+          <Skeleton className="h-64 rounded-lg" />
+          <Skeleton className="h-64 rounded-lg" />
+        </LoadingRegion>
       </div>
     );
   }
@@ -847,7 +907,7 @@ export default function SecurityDetailPage() {
                   .map((split) => (
                     <tr
                       key={split.id}
-                      onClick={canWrite ? () => setEditingSplit(split) : undefined}
+                      onClick={canWrite ? () => openSplitEditor(split) : undefined}
                       className={cn(
                         "hover:bg-surface-secondary transition-colors",
                         canWrite && "cursor-pointer"
@@ -872,7 +932,7 @@ export default function SecurityDetailPage() {
                             aria-label={`Edit stock split of ${formatDate(split.transactionDate)}`}
                             onClick={(e) => {
                               e.stopPropagation();
-                              setEditingSplit(split);
+                              openSplitEditor(split);
                             }}
                             className={ROW_EDIT_BUTTON}
                           >
@@ -1083,9 +1143,12 @@ export default function SecurityDetailPage() {
         onClose={() => setEditingSplit(null)}
         title="Edit Stock Split"
       >
-        {editingSplit && (
+        {editingSplit && !editingSplitTransaction && (
+          <p className="text-sm text-fg-tertiary">Loading stock split…</p>
+        )}
+        {editingSplit && editingSplitTransaction && (
           <StockSplitEditForm
-            split={editingSplit}
+            split={stockSplitFormValues(editingSplit, editingSplitTransaction)}
             onSubmit={handleUpdateStockSplit}
             onDelete={handleDeleteStockSplit}
             onCancel={() => setEditingSplit(null)}

@@ -4,6 +4,8 @@ import { TransactionForm } from "@/components/transactions/TransactionForm";
 import { ToastProvider } from "@/components/ui/ToastProvider";
 import type { AccountWithBalance } from "@/types";
 import * as accounting from "@/lib/wasm-client";
+import { apiInvestmentSplit, apiPosition, apiSecurity } from "@/tests/helpers/api-fixtures";
+import type { InvestmentPosition, SecurityListItem } from "@/types/openapi";
 
 const renderWithToast = (ui: React.ReactElement) =>
   render(<ToastProvider>{ui}</ToastProvider>);
@@ -28,8 +30,8 @@ const mockAccounts: AccountWithBalance[] = [
     isInvestmentCash: false,
     icon: null,
     isFavorite: false,
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
     balance: 0,
     hasTransactions: true,
   },
@@ -44,8 +46,8 @@ const mockAccounts: AccountWithBalance[] = [
     isInvestmentCash: true,
     icon: null,
     isFavorite: false,
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
     balance: 0,
     hasTransactions: true,
   },
@@ -60,8 +62,8 @@ const mockAccounts: AccountWithBalance[] = [
     isInvestmentCash: false,
     icon: null,
     isFavorite: false,
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
     balance: 0,
     hasTransactions: true,
   },
@@ -76,8 +78,8 @@ const mockAccounts: AccountWithBalance[] = [
     isInvestmentCash: false,
     icon: null,
     isFavorite: false,
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
     balance: 0,
     hasTransactions: true,
   },
@@ -92,8 +94,8 @@ const mockAccounts: AccountWithBalance[] = [
     isInvestmentCash: false,
     icon: null,
     isFavorite: false,
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
     balance: 0,
     hasTransactions: true,
   },
@@ -108,8 +110,8 @@ const mockAccounts: AccountWithBalance[] = [
     isInvestmentCash: true,
     icon: null,
     isFavorite: false,
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
     balance: 0,
     hasTransactions: true,
   },
@@ -125,15 +127,18 @@ const setup = () => {
 
 describe("TransactionForm investment mode", () => {
   const fetchMock = vi.fn();
+  /** Answers the securities list with `securities`, and the positions of an account with none. */
+  const answerWith = (securities: SecurityListItem[]) =>
+    fetchMock.mockImplementation(async (url: string) => ({
+      ok: true,
+      json: async () => (url.includes("/investments/positions") ? [] : securities),
+    }));
 
   beforeEach(() => {
     fetchMock.mockClear();
-    fetchMock.mockResolvedValue({
-      ok: true,
-      json: async () => [
-        { id: 10, name: "Acme Corp", symbol: "ACME", securityType: "stock" },
-      ],
-    });
+    answerWith([
+      apiSecurity({ id: 10, name: "Acme Corp", symbol: "ACME", securityType: "stock" }),
+    ]);
     vi.stubGlobal("fetch", fetchMock);
   });
 
@@ -430,8 +435,8 @@ describe("TransactionForm investment mode", () => {
           recurringRuleId: null,
           createdBy: null,
           updatedBy: null,
-          createdAt: new Date(),
-          updatedAt: new Date(),
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
           payee: null,
           splits: [
             {
@@ -452,7 +457,7 @@ describe("TransactionForm investment mode", () => {
             },
           ],
           investmentSplits: [
-            {
+            apiInvestmentSplit({
               id: 1,
               bookId: 1,
               transactionId: 123,
@@ -465,7 +470,7 @@ describe("TransactionForm investment mode", () => {
               feesCents: 0,
               splitNumerator: null,
               splitDenominator: null,
-            },
+            }),
           ],
         }}
       />
@@ -678,18 +683,15 @@ describe("TransactionForm investment mode", () => {
   it("prefills the price when a fixed-price security is selected", async () => {
     // A money market fund trades at its fixed NAV, so typing the price every
     // time is busywork the form already knows the answer to.
-    fetchMock.mockResolvedValue({
-      ok: true,
-      json: async () => [
-        {
-          id: 11,
-          name: "Vanguard Federal Money Market",
-          symbol: "VMFXX",
-          securityType: "mutual_fund",
-          fixedPriceMicros: 1_000_000,
-        },
-      ],
-    });
+    answerWith([
+      apiSecurity({
+        id: 11,
+        name: "Vanguard Federal Money Market",
+        symbol: "VMFXX",
+        securityType: "mutual_fund",
+        fixedPriceMicros: 1_000_000,
+      }),
+    ]);
     setup();
 
     fireEvent.click(screen.getByRole("button", { name: "Investment" }));
@@ -715,18 +717,15 @@ describe("TransactionForm investment mode", () => {
   it("keeps a saved transaction's own price when editing a fixed-price security", async () => {
     // The fixed price is today's rule, not a rewrite of what was recorded at
     // the time. Loading a transaction for edit must leave its price alone.
-    fetchMock.mockResolvedValue({
-      ok: true,
-      json: async () => [
-        {
-          id: 11,
-          name: "Vanguard Federal Money Market",
-          symbol: "VMFXX",
-          securityType: "mutual_fund",
-          fixedPriceMicros: 1_000_000,
-        },
-      ],
-    });
+    answerWith([
+      apiSecurity({
+        id: 11,
+        name: "Vanguard Federal Money Market",
+        symbol: "VMFXX",
+        securityType: "mutual_fund",
+        fixedPriceMicros: 1_000_000,
+      }),
+    ]);
 
     renderWithToast(
       <TransactionForm
@@ -746,8 +745,8 @@ describe("TransactionForm investment mode", () => {
           recurringRuleId: null,
           createdBy: null,
           updatedBy: null,
-          createdAt: new Date(),
-          updatedAt: new Date(),
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
           payee: null,
           splits: [
             {
@@ -769,7 +768,7 @@ describe("TransactionForm investment mode", () => {
             },
           ],
           investmentSplits: [
-            {
+            apiInvestmentSplit({
               id: 1,
               bookId: 1,
               transactionId: 124,
@@ -781,7 +780,7 @@ describe("TransactionForm investment mode", () => {
               feesCents: 0,
               splitNumerator: null,
               splitDenominator: null,
-            },
+            }),
           ],
         }}
       />
@@ -795,19 +794,16 @@ describe("TransactionForm investment mode", () => {
   it("labels the price field as fixed for a fixed-price security", async () => {
     // Prefilling silently would look like the form guessed. The label says why
     // the value is already there — and that overtyping it is unusual.
-    fetchMock.mockResolvedValue({
-      ok: true,
-      json: async () => [
-        {
-          id: 11,
-          name: "Vanguard Federal Money Market",
-          symbol: "VMFXX",
-          securityType: "mutual_fund",
-          fixedPriceMicros: 1_000_000,
-        },
-        { id: 10, name: "Acme Corp", symbol: "ACME", securityType: "stock" },
-      ],
-    });
+    answerWith([
+      apiSecurity({
+        id: 11,
+        name: "Vanguard Federal Money Market",
+        symbol: "VMFXX",
+        securityType: "mutual_fund",
+        fixedPriceMicros: 1_000_000,
+      }),
+      apiSecurity({ id: 10, name: "Acme Corp", symbol: "ACME", securityType: "stock" }),
+    ]);
     setup();
 
     fireEvent.click(screen.getByRole("button", { name: "Investment" }));
@@ -844,14 +840,14 @@ describe("TransactionForm investment mode", () => {
   });
 
   const twoSecurities = [
-    {
+    apiSecurity({
       id: 11,
       name: "Vanguard Federal Money Market",
       symbol: "VMFXX",
       securityType: "mutual_fund",
       fixedPriceMicros: 1_000_000,
-    },
-    { id: 10, name: "Acme Corp", symbol: "ACME", securityType: "stock" },
+    }),
+    apiSecurity({ id: 10, name: "Acme Corp", symbol: "ACME", securityType: "stock" }),
   ];
 
   const pickSecurity = async (symbol: string) => {
@@ -866,8 +862,8 @@ describe("TransactionForm investment mode", () => {
     );
   };
 
-  const enterInvestmentModeWith = async (securities: unknown[]) => {
-    fetchMock.mockResolvedValue({ ok: true, json: async () => securities });
+  const enterInvestmentModeWith = async (securities: SecurityListItem[]) => {
+    answerWith(securities);
     setup();
     fireEvent.click(screen.getByRole("button", { name: "Investment" }));
     await waitFor(() => {
@@ -948,13 +944,13 @@ describe("TransactionForm investment mode", () => {
 // account holds come first in the Security list.
 describe("TransactionForm investment mode, held securities", () => {
   const securities = [
-    { id: 10, name: "Acme Corp", symbol: "ACME", securityType: "stock" },
-    { id: 11, name: "Zeta Inc", symbol: "ZETA", securityType: "stock" },
+    apiSecurity({ id: 10, name: "Acme Corp", symbol: "ACME", securityType: "stock" }),
+    apiSecurity({ id: 11, name: "Zeta Inc", symbol: "ZETA", securityType: "stock" }),
   ];
   // Positions per investment account: Brokerage (1) holds ZETA, Retirement
   // (5) holds nothing.
-  const positions: Record<string, unknown[]> = {
-    "1": [{ securityId: 11, securityName: "Zeta Inc", securitySymbol: "ZETA", sharesMicros: 5_000_000 }],
+  const positions: Record<string, InvestmentPosition[]> = {
+    "1": [apiPosition({ securityId: 11, securityName: "Zeta Inc", securitySymbol: "ZETA", sharesMicros: 5_000_000 })],
     "5": [],
   };
   const fetchMock = vi.fn(async (url: string) => {

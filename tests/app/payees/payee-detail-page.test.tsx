@@ -4,6 +4,8 @@ import PayeeDetailPage from "@/app/b/[bookId]/payees/[id]/page";
 import { BookChangesProvider } from "@/components/BookChangesProvider";
 import { FakeWebSocket } from "@/tests/helpers/web-socket";
 import type { TransactionWithSplits } from "@/types";
+import type { Transaction as ApiTransaction } from "@/types/openapi";
+import { apiAccount, apiTransaction, apiTransactionPage } from "@/tests/helpers/api-fixtures";
 
 const mockPush = vi.fn();
 vi.mock("@/lib/navigation", async () =>
@@ -94,25 +96,8 @@ describe("PayeeDetailPage", () => {
     vi.unstubAllGlobals();
   });
 
-  const buildTransaction = (id: number): TransactionWithSplits => ({
-    id,
-    bookId: 1,
-    date: "2026-02-05",
-    description: `Transaction ${id}`,
-    checkNumber: null,
-    notes: null,
-    payeeId: 1,
-    isReconciled: false,
-    isFloating: false,
-    recurringRuleId: null,
-    createdBy: null,
-    updatedBy: null,
-    createdAt: new Date(),
-    updatedAt: new Date(),
-    payee: { id: 1, bookId: 1, name: "Blue Bottle", createdAt: new Date() },
-    splits: [],
-    investmentSplits: [],
-  });
+  const buildTransaction = (id: number): ApiTransaction =>
+    apiTransaction({ id, date: "2026-02-05", description: `Transaction ${id}`, payee: { id: 1, name: "Blue Bottle" } });
 
   it("lets a writer correct a conflicting name and save a payee with history", async () => {
     let name = "Blue Bottle";
@@ -128,7 +113,7 @@ describe("PayeeDetailPage", () => {
         return Response.json({ id: 1, name, transactionCount: 1 });
       }
       if (url.startsWith("/api/b/1/transactions?")) {
-        return Response.json({ transactions: [buildTransaction(101)], totalCount: 1 });
+        return Response.json(apiTransactionPage({ transactions: [buildTransaction(101)], totalCount: 1 }));
       }
       return Response.json([]);
     });
@@ -173,7 +158,7 @@ describe("PayeeDetailPage", () => {
       ) {
         return {
           ok: true,
-          json: async () => ({ transactions: [transaction], totalCount: 1 }),
+          json: async () => apiTransactionPage({ transactions: [transaction], totalCount: 1 }),
         } as Response;
       }
       if (url === "/api/b/1/accounts?includeInactive=true") {
@@ -222,12 +207,12 @@ describe("PayeeDetailPage", () => {
       const url = typeof input === "string" ? input : input.toString();
       const method = (init?.method ?? "GET").toUpperCase();
       if (method === "PUT") return { ok: true, json: async () => transaction } as Response;
-      if (method === "DELETE") return { ok: true, json: async () => ({}) } as Response;
+      if (method === "DELETE") return { ok: true, json: async () => ({ success: true }) } as Response;
       if (url === "/api/b/1/payees/1") {
         return { ok: true, json: async () => ({ id: 1, name: "Blue Bottle", transactionCount: 1 }) } as Response;
       }
       if (url.startsWith("/api/b/1/transactions?")) {
-        return { ok: true, json: async () => ({ transactions: [transaction], totalCount: 1 }) } as Response;
+        return { ok: true, json: async () => apiTransactionPage({ transactions: [transaction], totalCount: 1 }) } as Response;
       }
       if (url === "/api/b/1/accounts?includeInactive=true") return { ok: true, json: async () => [] } as Response;
       throw new Error(`Unexpected fetch url: ${url}`);
@@ -292,7 +277,7 @@ describe("PayeeDetailPage", () => {
       ) {
         return {
           ok: true,
-          json: async () => ({ transactions: firstPage, totalCount: 75 }),
+          json: async () => apiTransactionPage({ transactions: firstPage, totalCount: 75 }),
         } as Response;
       }
       if (
@@ -301,7 +286,7 @@ describe("PayeeDetailPage", () => {
       ) {
         return {
           ok: true,
-          json: async () => ({ transactions: secondPage, totalCount: 75 }),
+          json: async () => apiTransactionPage({ transactions: secondPage, totalCount: 75 }),
         } as Response;
       }
       if (url === "/api/b/1/accounts?includeInactive=true") {
@@ -399,7 +384,7 @@ describe("PayeeDetailPage", () => {
       ) {
         return {
           ok: true,
-          json: async () => ({ transactions: firstPage, totalCount: 75 }),
+          json: async () => apiTransactionPage({ transactions: firstPage, totalCount: 75 }),
         } as Response;
       }
       if (
@@ -412,7 +397,7 @@ describe("PayeeDetailPage", () => {
         }
         return {
           ok: true,
-          json: async () => ({ transactions: secondPage, totalCount: 75 }),
+          json: async () => apiTransactionPage({ transactions: secondPage, totalCount: 75 }),
         } as Response;
       }
       if (url === "/api/b/1/accounts?includeInactive=true") {
@@ -530,7 +515,7 @@ describe("PayeeDetailPage", () => {
       ) {
         return {
           ok: true,
-          json: async () => ({ transactions: firstPage, totalCount: 75 }),
+          json: async () => apiTransactionPage({ transactions: firstPage, totalCount: 75 }),
         } as Response;
       }
       if (
@@ -547,7 +532,7 @@ describe("PayeeDetailPage", () => {
         }
         return {
           ok: true,
-          json: async () => ({ transactions: secondPage, totalCount: 75 }),
+          json: async () => apiTransactionPage({ transactions: secondPage, totalCount: 75 }),
         } as Response;
       }
       if (url === "/api/b/1/accounts?includeInactive=true") {
@@ -638,7 +623,7 @@ describe("PayeeDetailPage", () => {
     }
 
     /** A fetch mock that reads the payee and its transactions at each request. */
-    function serve(data: { payee: () => unknown; transactions: () => TransactionWithSplits[] }) {
+    function serve(data: { payee: () => unknown; transactions: () => ApiTransaction[] }) {
       return vi.fn(async (input: RequestInfo | URL) => {
         const url = typeof input === "string" ? input : input.toString();
         if (url === "/api/b/1/payees/1") {
@@ -650,7 +635,7 @@ describe("PayeeDetailPage", () => {
         }
         if (url.startsWith("/api/b/1/transactions?")) {
           const rows = data.transactions();
-          return { ok: true, status: 200, json: async () => ({ transactions: rows, totalCount: rows.length }) } as Response;
+          return { ok: true, status: 200, json: async () => apiTransactionPage({ transactions: rows, totalCount: rows.length }) } as Response;
         }
         if (url === "/api/b/1/accounts?includeInactive=true") {
           return { ok: true, status: 200, json: async () => [] } as Response;
@@ -691,7 +676,7 @@ describe("PayeeDetailPage", () => {
           const captured = rows.slice(offset, offset + Number(params.get("limit")));
           const total = rows.length;
           if (holding) await new Promise<void>((resolve) => { held[String(offset)] = resolve; });
-          return { ok: true, status: 200, json: async () => ({ transactions: captured, totalCount: total }) } as Response;
+          return { ok: true, status: 200, json: async () => apiTransactionPage({ transactions: captured, totalCount: total }) } as Response;
         }
         return { ok: true, status: 200, json: async () => [] } as Response;
       }));
@@ -783,11 +768,11 @@ describe("PayeeDetailPage", () => {
         const url = typeof input === "string" ? input : input.toString();
         if (url === "/api/b/1/payees/1") return { ok: true, status: 200, json: async () => blueBottle(1) } as Response;
         if (url.startsWith("/api/b/1/transactions?")) {
-          return { ok: true, status: 200, json: async () => ({ transactions: [buildTransaction(101)], totalCount: 1 }) } as Response;
+          return { ok: true, status: 200, json: async () => apiTransactionPage({ transactions: [buildTransaction(101)], totalCount: 1 }) } as Response;
         }
         if (url === "/api/b/1/accounts?includeInactive=true") {
           if (accountsFail) return { ok: false, status: 500, json: async () => ({ error: "failed" }) } as Response;
-          return { ok: true, status: 200, json: async () => [{ id: 5, name: "Checking", type: "asset", children: [] }] } as Response;
+          return { ok: true, status: 200, json: async () => [apiAccount({ id: 5, name: "Checking" })] } as Response;
         }
         throw new Error(`Unexpected fetch url: ${url}`);
       });
@@ -807,13 +792,17 @@ describe("PayeeDetailPage", () => {
     });
 
     it("loads as many rows as the list shows after a save", async () => {
+      // The page makes a new observer on each render that changes the list,
+      // and only an observer made after the first page has the sentinel to
+      // watch. Keep the callback of the observer that watches the sentinel:
+      // the callback of an older observer holds the empty list, and does not
+      // load more.
       let observerCallback: IntersectionObserverCallback | null = null;
       vi.stubGlobal("IntersectionObserver", vi.fn(function (
         this: { observe: () => void; unobserve: () => void },
         callback: IntersectionObserverCallback
       ) {
-        observerCallback = callback;
-        this.observe = () => {};
+        this.observe = () => { observerCallback = callback; };
         this.unobserve = () => {};
       }) as unknown as typeof IntersectionObserver);
       const rows = Array.from({ length: 75 }, (_, index) => buildTransaction(index + 1));
@@ -829,13 +818,18 @@ describe("PayeeDetailPage", () => {
           const params = new URL(url, "http://localhost").searchParams;
           const offset = Number(params.get("offset"));
           const page = rows.slice(offset, offset + Number(params.get("limit")));
-          return { ok: true, status: 200, json: async () => ({ transactions: page, totalCount: rows.length }) } as Response;
+          return { ok: true, status: 200, json: async () => apiTransactionPage({ transactions: page, totalCount: rows.length }) } as Response;
         }
         return { ok: true, status: 200, json: async () => [] } as Response;
       }));
 
       renderLive();
-      await waitFor(() => expect(screen.getByTestId("transaction-count")).toHaveTextContent("50"));
+      // The list can show its 50 rows before the effect that makes the
+      // sentinel's observer has run.
+      await waitFor(() => {
+        expect(screen.getByTestId("transaction-count")).toHaveTextContent("50");
+        expect(observerCallback).not.toBeNull();
+      });
       const intersect = observerCallback as IntersectionObserverCallback | null;
       await act(async () => {
         intersect?.([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);

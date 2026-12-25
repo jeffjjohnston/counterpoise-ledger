@@ -213,6 +213,7 @@ export function NoteIndicator({ notes }: NoteIndicatorProps) {
             onContextMenu={(e) => e.stopPropagation()}
           >
             {/* noteHtml drops raw HTML and unsafe link targets. */}
+            {/* eslint-disable-next-line @eslint-react/dom-no-dangerously-set-innerhtml */}
             <div ref={contentRef} className="note-content" dangerouslySetInnerHTML={{ __html: html }} />
           </div>,
           host

@@ -31,7 +31,7 @@ function resetCounts() {
   rendered.listRenders = 0;
 }
 
-const now = new Date();
+const now = "2026-01-01T00:00:00.000Z";
 const account = (id: number, name: string, type: "asset" | "expense") => ({
   id,
   bookId: 1,
@@ -112,7 +112,7 @@ describe("register row rendering", () => {
 
   it("renders no row when the ⋯ trigger opens the menu and Escape closes it", () => {
     renderList();
-    const triggers = screen.getAllByRole("button", { name: "Transaction actions" });
+    const triggers = screen.getAllByRole("button", { name: /^Actions for / });
     resetCounts();
 
     fireEvent.click(triggers[1]);
@@ -177,5 +177,35 @@ describe("register row rendering", () => {
     expect(rowOf(1).textContent).toContain("10.00");
     expect(rowOf(2).textContent).toContain("35.00");
     expect(rowOf(3).textContent).toContain("65.00");
+  });
+
+  it("renders only the new rows when a load more appends older rows", () => {
+    // The first page holds rows 2 and 3. Row 1 costs 10.00, so the balance
+    // before row 2 is -10.00.
+    const firstPage = [transactions[2], transactions[1]];
+    const { rerender } = render(
+      <TransactionList
+        transactions={firstPage}
+        accounts={accounts}
+        selectedAccountId={1}
+        startingBalance={-1000}
+        {...handlers}
+      />
+    );
+    resetCounts();
+
+    // The next page brings row 1, and the balance before it is 0.
+    rerender(
+      <TransactionList
+        transactions={[...firstPage, transactions[0]]}
+        accounts={accounts}
+        selectedAccountId={1}
+        startingBalance={0}
+        {...handlers}
+      />
+    );
+    expect(rendered.notes).toEqual(["1"]);
+    expect(rowOf(1).textContent).toContain("10.00");
+    expect(rowOf(3).textContent).toContain("60.00");
   });
 });
